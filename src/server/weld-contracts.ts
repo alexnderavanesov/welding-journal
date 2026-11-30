@@ -398,6 +398,13 @@ export type DocumentGenerationDataRequest = {
   lines?: string[]
 }
 
+export type DocumentGenerationSelection = DocumentGenerationDataRequest & {
+  type: import('@/lib/generated-document-types').ManualGeneratedDocumentType
+  documentLabel: string
+  /** null confirms no file was published. An unreadable file uses the built-in form. */
+  templateVersion?: string | null
+}
+
 export type DocumentGenerationScopeOptions = {
   projects: string[]
   subtitles: string[]
@@ -406,7 +413,11 @@ export type DocumentGenerationScopeOptions = {
 
 export type DocumentGenerationDataResult = {
   rows: WeldRow[]
-  scopeOptions: DocumentGenerationScopeOptions
+  totalRows: number
+  groupCount: number
+  wdiTotal: number
+  firstTitle: string
+  revision: string
 }
 
 export type WeldDataUsageSummary = {

@@ -34,7 +34,6 @@ export {
   buildDerivedReportCacheKey,
   buildWeldDataUsageSummaryFromRows,
   canPaginateReportSource,
-  getDocumentGenerationData,
   getReportContextSelect,
   getWeldColumnFilterOptionSourceFilters,
   getWeldDataUsageSummary,

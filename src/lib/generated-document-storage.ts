@@ -7,6 +7,7 @@ import {
   listRemoteGeneratedDocumentHistoryGrid,
   resetRemoteGeneratedDocumentSequence,
   saveRemoteGeneratedDocuments,
+  saveDocumentGenerationSelection,
   type RemoteGeneratedDocument,
   type RemoteGeneratedDocumentHistoryFilterOptionsRequest,
   type RemoteGeneratedDocumentHistoryGridRequest,
@@ -28,6 +29,12 @@ export async function saveGeneratedDocuments(inputs: SaveGeneratedDocumentInput[
   return records
 }
 
+export async function saveGeneratedSelection(data: Parameters<typeof saveDocumentGenerationSelection>[0]['data']) {
+  const result = await saveDocumentGenerationSelection({ data })
+  notifyGeneratedDocumentStorageChanged()
+  return result
+}
+
 export async function loadGeneratedDocumentHistoryGrid(request: RemoteGeneratedDocumentHistoryGridRequest) {
   return listRemoteGeneratedDocumentHistoryGrid({ data: request })
 }
@@ -47,7 +54,9 @@ export async function resetGeneratedDocumentSequence(type: SaveGeneratedDocument
 }
 
 export async function loadGeneratedDocumentRows(id: number) {
-  return getRemoteGeneratedDocumentRows({ data: { id } })
+  const result = await getRemoteGeneratedDocumentRows({ data: { id } })
+  if (result instanceof Response) return (await import('./generated-document-row-stream')).readDocumentRowsResponse(result)
+  return result
 }
 
 export async function loadGeneratedDocument(id: number) {

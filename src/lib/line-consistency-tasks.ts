@@ -6,7 +6,7 @@ import { isCancelledControlValue } from '@/lib/report-value-utils'
 import { encodeIdentityKey } from '@/lib/identity-key'
 import { calculateLineProgram, getLineProgramRowDemand, isLineProgramCalculationRow, isLineProgramControlRow, parseLineProgramPercent } from '@/lib/line-program-calculation'
 import { DEFAULT_SYSTEM_INDEX_SETTINGS, type SystemIndexSettings } from './system-index-settings'
-import { applyPstoChainPolicy, type PstoLinePolicy } from './psto-chain-policy'
+import { getPstoChainPolicyChanges, type PstoLinePolicy } from './psto-chain-policy'
 import { getPstoLineIdentityKey } from './psto-line-assignment'
 
 type LineMetadataFieldKey = Exclude<LineConsistencyTask['fieldKey'], 'controlPresence' | 'pstoPresence'>
@@ -49,12 +49,22 @@ export function buildLineConsistencyTasks(rows: WeldRow[], accepted: ReadonlySet
     const line = normalizeDisplayValue(representativeRow.line)
     if (!line) continue
 
+    const weldRows: WeldRow[] = []
+    const supportRows: WeldRow[] = []
+    for (const row of groupRows) {
+      if (isTConnectionType(row.connectionType)) {
+        supportRows.push({
+          ...row,
+          weldControlPercent: getSupportControlPercent(row.supportUzkControlPercent, parseLineProgramPercent(row.weldControlPercent)),
+          pvkControlPercent: getSupportControlPercent(row.supportPvkControlPercent, parseLineProgramPercent(row.pvkControlPercent === undefined ? row.weldControlPercent : row.pvkControlPercent)),
+        })
+      } else {
+        weldRows.push(row)
+      }
+    }
     for (const support of [false, true]) for (const field of LINE_CONSISTENCY_FIELDS) {
-      const metadataRows = groupRows.filter(row => isTConnectionType(row.connectionType) === support).map(row => !support ? row : ({ ...row,
-        weldControlPercent: getSupportControlPercent(row.supportUzkControlPercent, parseLineProgramPercent(row.weldControlPercent)),
-        pvkControlPercent: getSupportControlPercent(row.supportPvkControlPercent, parseLineProgramPercent(row.pvkControlPercent === undefined ? row.weldControlPercent : row.pvkControlPercent)),
-      }))
-      if (!metadataRows.length || support && ['category', 'groupName'].includes(field.key) && groupRows.some(row => !isTConnectionType(row.connectionType))) continue
+      const metadataRows = support ? supportRows : weldRows
+      if (!metadataRows.length || support && (field.key === 'category' || field.key === 'groupName') && weldRows.length) continue
       if (field.key === 'pvkControlPercent' && metadataRows.every((row) => row.pvkControlPercent === undefined)) continue
       const values = getDistinctLineValues(metadataRows, field.key)
       if (values.length < 2 && !values.includes('пусто')) continue
@@ -86,8 +96,8 @@ export function buildLineConsistencyTasks(rows: WeldRow[], accepted: ReadonlySet
       })
     }
 
-    const duplicateRows = groupRows.filter(row =>
-      !isTConnectionType(row.connectionType) && (parseLineProgramPercent(row.weldControlPercent) === 100 ? isLineProgramControlRow(row) : isLineProgramCalculationRow(row)) &&
+    const duplicateRows = weldRows.filter(row =>
+      (parseLineProgramPercent(row.weldControlPercent) === 100 ? isLineProgramControlRow(row) : isLineProgramCalculationRow(row)) &&
       getLineProgramRowDemand(row, 'common').duplicate)
     if (duplicateRows.length) tasks.push({
       kind: 'line-consistency', key: `line-consistency:controlPresence:${encodeIdentityKey([representativeRow.projectTitle, representativeRow.subtitleCode, line])}`,
@@ -113,9 +123,10 @@ function buildPstoPresenceTasksForLine(groupRows: WeldRow[], representativeRow: 
   const nonEmptyStates = [rowsWithPsto, rowsCancelled, rowsWithoutPsto].filter((rows) => rows.length > 0)
   const canonical = Boolean(policy?.programState && policy.programState !== 'mixed')
   const inconsistentRows = canonical ? groupRows.filter(row => {
-    const expected = applyPstoChainPolicy(row, policy!, settings)
-    return isControlEnabledValue(row.pstoRequired) !== isControlEnabledValue(expected.pstoRequired) ||
-      isCancelledControlValue(row.pstoRequired) !== isCancelledControlValue(expected.pstoRequired) ||
+    const expected = getPstoChainPolicyChanges(row, policy!, settings)
+    const expectedRequired = 'pstoRequired' in expected ? expected.pstoRequired : row.pstoRequired
+    return isControlEnabledValue(row.pstoRequired) !== isControlEnabledValue(expectedRequired) ||
+      isCancelledControlValue(row.pstoRequired) !== isCancelledControlValue(expectedRequired) ||
       String(row.pstoExceptionBasis ?? '') !== String(expected.pstoExceptionBasis ?? '')
   }) : [...rowsCancelled, ...rowsWithoutPsto]
   if (canonical ? !inconsistentRows.length : nonEmptyStates.length <= 1) return []

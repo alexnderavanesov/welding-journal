@@ -1319,13 +1319,22 @@ test('document grid parity: F2/Enter toggle row and full-header selection once; 
   }
   const all = grid.getByRole('checkbox', { name: 'Выбрать все документы', exact: true })
   const selectionHeader = grid.locator('.ag-header-cell[col-id^="ag-Grid-SelectionColumn"]')
-  expect(await checkboxPaint(all)).toEqual(await checkboxPaint(checkbox))
+  const expectMatchingSelection = async (checked: boolean) => {
+    await expect(all).toBeChecked({ checked })
+    await expect(checkbox).toBeChecked({ checked })
+    await expect(all).toHaveJSProperty('indeterminate', false)
+    // The grid updates the header and row on separate paints.
+    await expect(async () => {
+      expect(await checkboxPaint(all)).toEqual(await checkboxPaint(checkbox))
+    }).toPass({ intervals: [16, 32], timeout: 300 })
+  }
+  await expectMatchingSelection(false)
   for (const target of [selectionHeader, all]) {
     await target.focus()
     await target.press('F2')
     await expect(all).toBeChecked()
     await expect(grid.getByText('Выбрано: 250', { exact: true })).toBeVisible()
-    expect(await checkboxPaint(all)).toEqual(await checkboxPaint(checkbox))
+    await expectMatchingSelection(true)
     // Presentation checks focus both inputs; restore the intended key target.
     await target.focus()
     await target.press('Enter')

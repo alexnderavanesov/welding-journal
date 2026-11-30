@@ -27,7 +27,7 @@ async function resultRows(response: Response) {
   return payload.result!
 }
 
-test('a locally empty method/result filter keeps access to the next registry portion', async ({ page }, info) => {
+test('a locally empty method/result filter keeps access to the next registry portion', async ({ page, browserName }, info) => {
   test.setTimeout(120000)
   const probe = process.env.LNK_LAYOUT_MEASURE === '1' ? await createSmoothnessProbe(page, info) : undefined
   const ids = await withLineProgramFixture(async db => {
@@ -132,6 +132,15 @@ test('a locally empty method/result filter keeps access to the next registry por
   await writeFile(info.outputPath('narrow-list-geometry.json'), JSON.stringify({ baselineLabels, geometry }, null, 2))
   await page.screenshot({ path: info.outputPath('loaded-result-900.png') })
   expect(geometry.centerReachesRow, 'The selected result must not be clipped by its card').toBe(true)
+
+  let releaseComposition!: () => void
+  const compositionGate = new Promise<void>(resolve => { releaseComposition = resolve })
+  if (!baselineLabels) {
+    await page.route(url => rpcName(url.toString()).startsWith('getSystemDocumentDateContext_'), async route => {
+      await compositionGate
+      await route.continue()
+    }, { times: 1 })
+  }
   for (const viewport of [{ width: 900, height: 700 }, { width: 720, height: 600 }, { width: 1600, height: 1000 }]) {
     await page.setViewportSize(viewport)
     const entry = dialog.getByRole('button', { name: new RegExp(`^${line} · ${targetJoint}(?:\\s|$)`) })
@@ -151,6 +160,29 @@ test('a locally empty method/result filter keeps access to the next registry por
     const save = (baselineLabels ? dialog : card).getByRole('button', { name: 'Сохранить изменения', exact: true })
     await save.scrollIntoViewIfNeeded()
     await expect(save).toBeInViewport()
+    if (!baselineLabels && viewport.width === 900) {
+      // A multi-joint document adds a position editor once its composition arrives.
+      // The operator may already have scrolled to Save while that read was pending.
+      const movePosition = card.getByText('Изменить заключение только этого стыка', { exact: true })
+      await expect(movePosition).toHaveCount(0)
+      releaseComposition()
+      await expect(movePosition).toBeVisible()
+      await expect(save).toBeInViewport({ ratio: 1 })
+
+      await card.getByRole('button', { name: 'вырез', exact: true }).click()
+      await expect(save).toBeEnabled()
+      const reset = card.getByRole('button', { name: 'Отменить изменения', exact: true })
+      await reset.focus()
+      // macOS WebKit includes buttons in native keyboard traversal with Option+Tab.
+      await page.keyboard.press(browserName === 'webkit' && process.platform === 'darwin' ? 'Alt+Tab' : 'Tab')
+      await expect(save).toBeFocused()
+      await expect(save).toBeInViewport({ ratio: 1 })
+      await save.click()
+      const confirmation = page.getByRole('dialog', { name: 'Подтвердить изменения результатов' })
+      await confirmation.getByRole('button', { name: 'Вернуться к редактированию' }).click()
+      await reset.click()
+      await expect(save).toBeDisabled()
+    }
     await search.scrollIntoViewIfNeeded()
     await search.click()
     await expect(search).toBeFocused()

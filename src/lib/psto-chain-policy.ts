@@ -33,23 +33,28 @@ export function getPstoChainRoot(joint: unknown, settings: SystemIndexSettings) 
 }
 
 export function getPstoChainDecision(policy: PstoLinePolicy | undefined, joint: unknown, settings: SystemIndexSettings) {
-  return policy?.exceptions?.get(getPstoChainRoot(joint, settings))
+  const exceptions = policy?.exceptions
+  if (exceptions?.size) return exceptions.get(getPstoChainRoot(joint, settings))
 }
 
 /** The line policy governs future work. Its withdrawal must not cancel a
  * performed joint or the TVMT/repeats still required by that joint's own work. */
 export function applyPstoChainPolicy(row: WeldRow, policy: PstoLinePolicy, settings: SystemIndexSettings): WeldRow {
+  return { ...row, ...getPstoChainPolicyChanges(row, policy, settings) }
+}
+
+/** The dispatcher compares the affected fields on every joint of a line. */
+export function getPstoChainPolicyChanges(row: WeldRow, policy: PstoLinePolicy, settings: SystemIndexSettings) {
   const state = getPstoProgramState(policy)
   if (state === 'mixed') throw new Error('Назначение ПСТО линии противоречиво. Уточните программу линии перед изменением исключений.')
   const exception = getPstoChainDecision(policy, row.joint, settings)
   const required = exception?.required ?? state === 'assigned'
   if (!required && getControlAssignmentPerformedHistory(row, 'pstoRequired')) {
-    return { ...row, pstoExceptionBasis: exception?.basis ?? null }
+    return { pstoExceptionBasis: exception?.basis ?? null }
   }
   const cancelled = !required && (state === 'cancelled' || exception?.required === false ||
     getControlAssignmentRemovalHistory(row, 'pstoRequired') || isPstoCancelledValue(row.pstoRequired))
   return {
-    ...row,
     pstoRequired: required ? 'да' : cancelled ? 'отменен' : null,
     pstoExceptionBasis: exception?.basis ?? null,
     pstoCancellationDate: !required && state === 'cancelled' ? policy.cancellationDate || null : null,

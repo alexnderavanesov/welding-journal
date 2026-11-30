@@ -1358,6 +1358,8 @@ test('document period recovery: operator changes the start date and narrows the 
   }
   await page.goto('/documents'); await visible(page.locator('[data-document-history-grid] .ag-row'))
   await capture(()=>page.getByRole('tab',{name:'Формирование'}).click())
+  const periodEnd = page.getByLabel('по',{exact:true})
+  if (await periodEnd.inputValue() !== '2026-11-30') await capture(()=>periodEnd.fill('2026-11-30'))
   const snapshot=async()=>({text:(await page.locator('main').innerText()).split('\n').filter(t=>/стык|показаны первые|ошибк|не удалось|пусто|выбер|период/i.test(t)).slice(-26),
     generateEnabled:await button(page,/^Сформировать(?: \(\d+\))?$/).isEnabled(),alerts:await page.getByRole('alert').allTextContents()})
   await capture(()=>page.getByLabel('Период с',{exact:true}).fill('2026-08-04'))
@@ -1365,21 +1367,13 @@ test('document period recovery: operator changes the start date and narrows the 
   const lineOptions=page.locator('details').filter({has:page.locator('summary').filter({hasText:'Линии'})})
   await lineOptions.locator('summary').click()
   await lineOptions.getByPlaceholder('Поиск').fill(line)
-  const canNarrowByLine=await lineOptions.locator('label').filter({hasText:line}).getByRole('checkbox').count()===1
+  await expect(lineOptions.locator('label').filter({hasText:line}).getByRole('checkbox')).toHaveCount(1)
   await lineOptions.locator('summary').click()
-  const retry = button(page.getByRole('alert'),'Повторить загрузку')
-  if (await retry.isVisible()) {
-    await capture(()=>retry.click())
-    await expect(page.getByRole('alert')).toContainText('Не удалось загрузить стыки для документа')
-  }
+  expect(responses.at(-1)?.status).toBe(200)
+  expect(broad.text).toContain('Лист «Бланк»: показаны первые 3 из 17000')
+  expect(broad.generateEnabled).toBe(true)
   await capture(()=>page.getByLabel('по',{exact:true}).fill('2026-08-04'))
   await visible(page.getByText(/показаны первые 3 из 1000/))
   const recovered=await snapshot()
-  await writeFile(info.outputPath('period-recovery.json'),JSON.stringify({responses,broad,canNarrowByLine,recovered},null,2))
-  if (responses[1].status === 200) expect(broad.text).toContain('Лист «Бланк»: показаны первые 3 из 17000')
-  else {
-    expect(broad.alerts.join(' ')).toContain('Не удалось загрузить стыки для документа')
-    expect(broad.text.join(' ')).not.toMatch(/не найдено|первые 0 из 0/)
-    expect(broad.generateEnabled).toBe(false)
-  }
+  await writeFile(info.outputPath('period-recovery.json'),JSON.stringify({responses,broad,recovered},null,2))
 })

@@ -21,18 +21,28 @@ function encodeIds(ids: number[]) {
   return prefix + runs.join(',')
 }
 
-function decodeIds(value: string) {
-  const encoded = value.slice(prefix.length), ids: number[] = []
-  if (!encoded) return ids
-  for (const run of encoded.split(',')) {
-    if (!/^[0-9a-z]+(?::[0-9a-z]+)?$/.test(run)) throw new Error('Некорректные данные статистики. Обновите отчёт.')
-    const [first, count] = run.split(':'), start = parseInt(first, 36), length = count === undefined ? 1 : parseInt(count, 36)
-    if (!Number.isSafeInteger(start) || !Number.isSafeInteger(length) || length < 1 || !Number.isSafeInteger(start + length - 1)) {
+function* decodeIds(value: string, ids: number[]) {
+  const runs = /([0-9a-z]+)(?::([0-9a-z]+))?(?:,|$)/gy
+  runs.lastIndex = prefix.length
+  if (value.endsWith(',')) throw new Error('Некорректные данные статистики. Обновите отчёт.')
+  let nextPause = 16384
+  while (runs.lastIndex < value.length) {
+    const run = runs.exec(value)
+    if (!run) throw new Error('Некорректные данные статистики. Обновите отчёт.')
+    const first = parseInt(run[1], 36)
+    const length = run[2] === undefined ? 1 : parseInt(run[2], 36)
+    if (!Number.isSafeInteger(first) || !Number.isSafeInteger(length) || length < 1 || !Number.isSafeInteger(first + (length - 1))) {
       throw new Error('Некорректные данные статистики. Обновите отчёт.')
     }
-    for (let n = 0; n < length; n++) ids.push(start + n)
+    for (let copied = 0; copied < length;) {
+      const end = Math.min(length, copied + nextPause - ids.length)
+      while (copied < end) ids.push(first + copied++)
+      if (ids.length === nextPause) {
+        yield
+        nextPause += 16384
+      }
+    }
   }
-  return ids
 }
 
 export function packStatisticsResult(result: StatisticsServerResult): StatisticsResultPayload {
@@ -46,13 +56,43 @@ export function packStatisticsResult(result: StatisticsServerResult): Statistics
   }) }
 }
 
-export function unpackStatisticsResult(payload: StatisticsResultPayload | StatisticsServerResult): StatisticsServerResult {
-  // Existing local caches/test providers may already contain decoded results.
+function* decodeStatisticsResult(payload: StatisticsResultPayload | StatisticsServerResult): Generator<void, StatisticsServerResult> {
   if (!('format' in payload)) return payload
   if (payload.format !== STATISTICS_TRANSPORT) throw new Error('Обновите страницу статистики.')
-  return JSON.parse(payload.data, (_key, value: unknown) => {
+  const pending: { value: string; ids: number[] }[] = []
+  const result = JSON.parse(payload.data, (_key, value: unknown) => {
     if (value && typeof value === 'object' && '$statisticsIds' in value && Object.keys(value).length === 1 &&
-      typeof value.$statisticsIds === 'string' && value.$statisticsIds.startsWith(prefix)) return decodeIds(value.$statisticsIds)
+      typeof value.$statisticsIds === 'string' && value.$statisticsIds.startsWith(prefix)) {
+      const ids: number[] = []
+      pending.push({ value: value.$statisticsIds, ids })
+      return ids
+    }
     return value
   }) as StatisticsServerResult
+  for (const group of pending) {
+    yield* decodeIds(group.value, group.ids)
+    yield
+  }
+  return result
+}
+
+export function unpackStatisticsResult(payload: StatisticsResultPayload | StatisticsServerResult): StatisticsServerResult {
+  const decoder = decodeStatisticsResult(payload)
+  let step = decoder.next()
+  while (!step.done) step = decoder.next()
+  return step.value
+}
+
+export async function unpackStatisticsResultInBrowser(payload: StatisticsResultPayload | StatisticsServerResult) {
+  const decoder = decodeStatisticsResult(payload)
+  let deadline = performance.now() + 8
+  let step = decoder.next()
+  while (!step.done) {
+    if (performance.now() >= deadline) {
+      await new Promise(resolve => setTimeout(resolve, 0))
+      deadline = performance.now() + 8
+    }
+    step = decoder.next()
+  }
+  return step.value
 }

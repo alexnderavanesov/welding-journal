@@ -10,14 +10,13 @@ const { loadTemplate, generationRows, saveDocuments, preview } = vi.hoisted(() =
   loadTemplate: vi.fn(), generationRows: vi.fn(), saveDocuments: vi.fn(), preview: vi.fn(),
 }))
 
-// Keep the real page, date/row filtering, naming and generation-plan grouping.
-// Only RPC/file parsing and AG's browser layout are outside this unit test.
+// Exercise template readiness and the exact selection passed between the two RPCs.
 vi.mock('@/lib/document-template-storage', async original => ({
   ...await original<typeof import('@/lib/document-template-storage')>(),
   loadDocumentTemplate: loadTemplate,
   createWeldingJournalDocumentPreview: preview,
 }))
-vi.mock('@/server/weld-read-api', () => ({ getDocumentGenerationData: generationRows }))
+vi.mock('@/server/weld-read-api', () => ({ getDocumentGenerationData: generationRows, getDocumentGenerationScopeOptions: async () => ({ projects: ['Проект'], subtitles: ['Шифр'], lines: ['L1', 'L2'] }) }))
 vi.mock('@/components/documents-history-grid', () => ({ DocumentsHistoryGrid: () => <div data-testid="template-history-grid" /> }))
 vi.mock('@/lib/use-system-document-template-availability', () => ({ useSystemDocumentTemplateAvailability: () => new Set() }))
 vi.mock('@/lib/security-context', () => ({
@@ -26,7 +25,7 @@ vi.mock('@/lib/security-context', () => ({
 }))
 vi.mock('@/lib/confirm-action-context', () => ({ useConfirmAction: () => async () => false }))
 vi.mock('@/lib/generated-document-storage', () => ({
-  saveGeneratedDocuments: saveDocuments,
+  saveGeneratedSelection: saveDocuments,
   deleteGeneratedDocument: vi.fn(), downloadGeneratedDocument: vi.fn(), downloadGeneratedDocumentArchive: vi.fn(),
   loadGeneratedDocumentHistoryGrid: vi.fn(), loadGeneratedDocumentHistoryFilterOptions: vi.fn(), loadGeneratedDocumentRows: vi.fn(),
 }))
@@ -42,7 +41,9 @@ function deferred<T>() {
   return { promise, resolve, reject }
 }
 
+const splitModes = new Map<string, 'project' | 'line'>()
 function template(id: 'weldingJournal' | 'checklist' | 'zni', version: string, splitMode: 'project' | 'line'): StoredDocumentTemplate {
+  splitModes.set(version, splitMode)
   return { id, version, fileName: `${id}-${version}.xlsx`, fileType: 'xlsx', fileSize: 1,
     uploadedAt: '2026-11-01T00:00:00.000Z', fileData: new ArrayBuffer(1), fields: [], markerCount: 0, locations: [], warnings: [],
     options: { [id]: { officialOnly: false, goodOnly: false, actualOnly: false, splitMode } } }
@@ -60,16 +61,17 @@ const tab = (name: 'История' | 'Формирование') => fireEvent.c
 describe('DocumentsPage template readiness', () => {
   beforeEach(() => {
     window.localStorage.clear(); window.sessionStorage.clear()
+    splitModes.clear()
     loadTemplate.mockReset(); generationRows.mockReset(); saveDocuments.mockReset(); preview.mockReset()
     loadTemplate.mockResolvedValue(undefined)
     preview.mockResolvedValue(null)
-    saveDocuments.mockResolvedValue([])
+    saveDocuments.mockResolvedValue({ count: 1, firstTitle: 'ЖСР' })
     const now = new Date(), month = `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, '0')}-01`
-    generationRows.mockResolvedValue({
+    generationRows.mockImplementation(async ({ data }) => ({
       rows: [1, 2].map(id => ({ id, rowVersion: `v${id}`, projectTitle: 'Проект', subtitleCode: 'Шифр', line: `L${id}`,
         joint: `F${id}`, weldDate: month, officiality: 'действующий', revisionActuality: 'актуальная', wdi: 1 })) as WeldRow[],
-      scopeOptions: { projects: ['Проект'], subtitles: ['Шифр'], lines: ['L1', 'L2'] },
-    })
+      totalRows: 2, groupCount: splitModes.get(data.templateVersion) === 'line' ? 2 : 1, wdiTotal: 2, firstTitle: 'Тест', revision: 'preview-version',
+    }))
   })
   afterEach(() => { for (const client of clients.splice(0)) client.clear() })
 
@@ -117,7 +119,8 @@ describe('DocumentsPage template readiness', () => {
     act(() => window.dispatchEvent(new Event(DOCUMENT_TEMPLATE_STORAGE_EVENT)))
     expect(loadTemplate).not.toHaveBeenCalled()
     tab('Формирование')
-    await waitFor(() => expect(generationRows).toHaveBeenCalledTimes(1))
+    await waitFor(() => expect(loadTemplate).toHaveBeenCalledTimes(1))
+    expect(generationRows).not.toHaveBeenCalled()
     expect(loadTemplate).toHaveBeenCalledWith('weldingJournal')
     expect(generate()).toBeDisabled()
     fireEvent.click(generate())
@@ -136,10 +139,7 @@ describe('DocumentsPage template readiness', () => {
     expect(generate()).toHaveTextContent('Сформировать (2)')
     fireEvent.click(generate())
     await waitFor(() => expect(saveDocuments).toHaveBeenCalledTimes(1))
-    expect(saveDocuments.mock.calls[0][0]).toEqual([
-      expect.objectContaining({ type: 'weldingJournal', weldJointIds: [1] }),
-      expect.objectContaining({ type: 'weldingJournal', weldJointIds: [2] }),
-    ])
+    expect(saveDocuments.mock.calls[0][0]).toMatchObject({ selection: { type: 'weldingJournal', templateVersion: 'reopened' }, revision: 'preview-version' })
   })
 
   it('cannot generate a new document type using the previous template while its own file is still loading', async () => {
@@ -166,10 +166,7 @@ describe('DocumentsPage template readiness', () => {
     expect(generate()).toHaveTextContent('Сформировать (2)')
     fireEvent.click(generate())
     await waitFor(() => expect(saveDocuments).toHaveBeenCalledTimes(1))
-    expect(saveDocuments.mock.calls[0][0]).toEqual([
-      expect.objectContaining({ type: 'zni', weldJointIds: [1] }),
-      expect.objectContaining({ type: 'zni', weldJointIds: [2] }),
-    ])
+    expect(saveDocuments.mock.calls[0][0]).toMatchObject({ selection: { type: 'zni', templateVersion: 'current' }, revision: 'preview-version' })
   })
 
   it('does not let an older template notification response overwrite the latest loaded options', async () => {
@@ -189,7 +186,7 @@ describe('DocumentsPage template readiness', () => {
     expect(generate()).toHaveTextContent('Сформировать (2)')
     fireEvent.click(generate())
     await waitFor(() => expect(saveDocuments).toHaveBeenCalledTimes(1))
-    expect(saveDocuments.mock.calls[0][0]).toHaveLength(2)
+    expect(saveDocuments.mock.calls[0][0].selection.templateVersion).toBe('newer')
   })
 
   it('keeps the built-in form available when the completed read confirms that no custom template exists', async () => {
@@ -199,16 +196,15 @@ describe('DocumentsPage template readiness', () => {
     expect(screen.getByText('Системная форма')).toBeInTheDocument()
     fireEvent.click(generate())
     await waitFor(() => expect(saveDocuments).toHaveBeenCalledTimes(1))
-    expect(saveDocuments.mock.calls[0][0]).toEqual([
-      expect.objectContaining({ type: 'weldingJournal', weldJointIds: [1, 2] }),
-    ])
+    expect(saveDocuments.mock.calls[0][0]).toMatchObject({ selection: { type: 'weldingJournal', templateVersion: null }, revision: 'preview-version' })
   })
 
   it('falls back after a rejected template read and retries the current file on the next entry', async () => {
     const failed = deferred<StoredDocumentTemplate>()
     loadTemplate.mockReturnValueOnce(failed.promise).mockResolvedValueOnce(template('weldingJournal', 'recovered', 'line'))
     open(); tab('Формирование')
-    await waitFor(() => expect(generationRows).toHaveBeenCalledTimes(1))
+    await waitFor(() => expect(loadTemplate).toHaveBeenCalledTimes(1))
+    expect(generationRows).not.toHaveBeenCalled()
     expect(generate()).toBeDisabled()
     fireEvent.click(generate())
     expect(saveDocuments).not.toHaveBeenCalled()
@@ -218,10 +214,7 @@ describe('DocumentsPage template readiness', () => {
     expect(generate()).toHaveTextContent(/^Сформировать$/)
     fireEvent.click(generate())
     await waitFor(() => expect(saveDocuments).toHaveBeenCalledTimes(1))
-    expect(saveDocuments.mock.calls[0][0]).toEqual([
-      expect.objectContaining({ type: 'weldingJournal', weldJointIds: [1, 2],
-        expectedVersions: [{ id: 1, version: 'v1' }, { id: 2, version: 'v2' }] }),
-    ])
+    expect(saveDocuments.mock.calls[0][0]).toMatchObject({ selection: { type: 'weldingJournal', templateVersion: undefined }, revision: 'preview-version' })
     tab('История'); tab('Формирование')
     await waitFor(() => expect(generate()).toBeEnabled())
     expect(loadTemplate).toHaveBeenCalledTimes(2)
@@ -233,7 +226,8 @@ describe('DocumentsPage template readiness', () => {
     const abandoned = deferred<StoredDocumentTemplate>(), reopened = deferred<StoredDocumentTemplate>()
     loadTemplate.mockReturnValueOnce(abandoned.promise).mockReturnValueOnce(reopened.promise)
     const first = open(); tab('Формирование')
-    await waitFor(() => expect(generationRows).toHaveBeenCalledTimes(1))
+    await waitFor(() => expect(loadTemplate).toHaveBeenCalledTimes(1))
+    expect(generationRows).not.toHaveBeenCalled()
     expect(generate()).toBeDisabled()
     first.unmount()
     act(() => window.dispatchEvent(new Event(DOCUMENT_TEMPLATE_STORAGE_EVENT)))
@@ -254,9 +248,6 @@ describe('DocumentsPage template readiness', () => {
     expect(generate()).toHaveTextContent('Сформировать (2)')
     fireEvent.click(generate())
     await waitFor(() => expect(saveDocuments).toHaveBeenCalledTimes(1))
-    expect(saveDocuments.mock.calls[0][0]).toEqual([
-      expect.objectContaining({ type: 'weldingJournal', weldJointIds: [1] }),
-      expect.objectContaining({ type: 'weldingJournal', weldJointIds: [2] }),
-    ])
+    expect(saveDocuments.mock.calls[0][0]).toMatchObject({ selection: { type: 'weldingJournal', templateVersion: 'fresh' }, revision: 'preview-version' })
   })
 })

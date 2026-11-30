@@ -252,6 +252,8 @@ test('PSTO retains a historical row whose only treatment facts are in a repeat',
     await db.query(`insert into psto_repeat_cycles(weld_joint_id,sequence,psto_request,psto_result,tvmt_request,tvmt_result)
       values($1,2,'HISTORICAL-PSTO','проведено','HISTORICAL-TVMT','годен')`, [id])
   })
+  // This extra fixture invalidates the publication prepared by beforeEach.
+  expect(isDispatcherTaskIndexFresh(await ensureDispatcherTaskIndexFresh())).toBe(true)
   for (const filter of [{}, { pstoCycleSummary: 'Повтор #2' }] as Record<string,string>[]) {
     const page = await listReportPage('heatTreatment', normalizeWeldPageRequest({ projectTitle: project,
       columnFilters: { joint: '=HISTORY-ONLY', ...filter }, includeTotals: true,

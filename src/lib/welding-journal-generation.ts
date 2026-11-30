@@ -1,15 +1,15 @@
 import type { StoredDocumentTemplate, WeldingJournalTemplateOptions } from '@/lib/document-template-storage'
-import { buildDocumentTemplateName } from '@/lib/document-template-storage'
+import { buildDocumentTemplateName, type DocumentTemplateNameConfig } from '@/lib/document-template-name'
 import type { WeldRow } from '@/lib/dispatcher-types'
 import { isUnofficialJoint } from '@/lib/joint-display'
 import { isRevisionNotActual } from '@/lib/revision-actuality'
-import { saveGeneratedDocuments, type StoredGeneratedDocument } from '@/lib/generated-document-storage'
+import type { StoredGeneratedDocument } from '@/lib/generated-document-storage'
 import { parseDateLikeToIso } from '@/lib/date-format'
 import {
   makeUniqueDocumentNames,
   splitWeldingJournalRecords,
 } from '@/lib/welding-journal-document-splitting'
-import { WELDING_JOURNAL_DOCUMENT_MIME_TYPE } from '@/lib/welding-journal-document'
+import { WELDING_JOURNAL_DOCUMENT_MIME_TYPE } from '@/lib/document-generation'
 import {
   buildFinalStatusRowsContext,
   calculateFinalStatusInRows,
@@ -67,7 +67,7 @@ export function prepareWeldingJournalDocumentRows({
   filters?: WeldingJournalGenerationFilters
   finalStatusContext?: FinalStatusRowsContext
 }) {
-  const effectiveFinalStatusContext = finalStatusContext ?? buildFinalStatusRowsContext(contextRows)
+  const effectiveFinalStatusContext = options.goodOnly ? finalStatusContext ?? buildFinalStatusRowsContext(contextRows) : undefined
   return sourceRows
     .filter((row) => {
       const weldDate = parseDateLikeToIso(row.weldDate)
@@ -95,6 +95,7 @@ export function buildWeldingJournalGenerationPlan({
   documentLabel = getGeneratedDocumentProfile(type).label,
   rows,
   template,
+  nameConfig = template?.constructorConfig?.nameConfig,
   options,
   periodFrom,
   periodTo,
@@ -103,7 +104,8 @@ export function buildWeldingJournalGenerationPlan({
   type?: ManualGeneratedDocumentType
   documentLabel?: string
   rows: WeldRow[]
-  template: StoredDocumentTemplate | null
+  template?: StoredDocumentTemplate | null
+  nameConfig?: DocumentTemplateNameConfig
   options: WeldingJournalTemplateOptions
   periodFrom: string
   periodTo: string
@@ -115,7 +117,7 @@ export function buildWeldingJournalGenerationPlan({
     groups.map((group) =>
       normalizedManualTitle ||
       buildDocumentTemplateName({
-        config: template?.constructorConfig?.nameConfig,
+        config: nameConfig,
         records: group,
         periodFrom,
         periodTo,
@@ -137,26 +139,29 @@ export function buildWeldingJournalGenerationPlan({
 }
 
 export async function saveWeldingJournalGenerationPlan(plan: WeldingJournalGenerationPlan) {
-  return saveGeneratedDocuments(
-    plan.groups.map((groupRows, index) => {
-      const title = plan.titles[index] ?? plan.documentLabel
-      return {
-        type: plan.type,
-        title,
-        fileName: ensureWeldingJournalXlsxFileName(title, plan.documentLabel),
-        mimeType: WELDING_JOURNAL_DOCUMENT_MIME_TYPE,
-        weldJointIds: groupRows.map((row) => row.id),
-        expectedVersions: groupRows.map((row) => ({
-          id: row.id,
-          version: String(row.rowVersion ?? ''),
-        })),
-        periodFrom: plan.periodFrom,
-        periodTo: plan.periodTo,
-        rowCount: groupRows.length,
-        wdiTotal: groupRows.reduce((sum, row) => sum + (Number(row.wdi) || 0), 0),
-      }
-    }),
-  )
+  const { saveGeneratedDocuments } = await import('@/lib/generated-document-storage')
+  return saveGeneratedDocuments(buildWeldingJournalSaveInputs(plan))
+}
+
+export function buildWeldingJournalSaveInputs(plan: WeldingJournalGenerationPlan) {
+  return plan.groups.map((groupRows, index) => {
+    const title = plan.titles[index] ?? plan.documentLabel
+    return {
+      type: plan.type,
+      title,
+      fileName: ensureWeldingJournalXlsxFileName(title, plan.documentLabel),
+      mimeType: WELDING_JOURNAL_DOCUMENT_MIME_TYPE,
+      weldJointIds: groupRows.map((row) => row.id),
+      expectedVersions: groupRows.map((row) => ({
+        id: row.id,
+        version: String(row.rowVersion ?? ''),
+      })),
+      periodFrom: plan.periodFrom,
+      periodTo: plan.periodTo,
+      rowCount: groupRows.length,
+      wdiTotal: groupRows.reduce((sum, row) => sum + (Number(row.wdi) || 0), 0),
+    }
+  })
 }
 
 export function formatWeldingJournalGenerationSuccess(
@@ -189,12 +194,14 @@ function matchesSelection(value: unknown, selectedValues: string[] | undefined) 
   return selectedValues.includes(String(value ?? '').trim())
 }
 
-function compareWeldingJournalRows(left: WeldRow, right: WeldRow) {
+const naturalOrder = new Intl.Collator('ru', { numeric: true })
+export function compareWeldingJournalRows(left: WeldRow, right: WeldRow) {
   const leftDate = parseDateLikeToIso(left.weldDate) ?? ''
   const rightDate = parseDateLikeToIso(right.weldDate) ?? ''
   return (
     leftDate.localeCompare(rightDate) ||
-    String(left.line ?? '').localeCompare(String(right.line ?? ''), 'ru', { numeric: true }) ||
-    String(left.joint ?? '').localeCompare(String(right.joint ?? ''), 'ru', { numeric: true })
+    naturalOrder.compare(String(left.line ?? ''), String(right.line ?? '')) ||
+    naturalOrder.compare(String(left.joint ?? ''), String(right.joint ?? '')) ||
+    left.id - right.id
   )
 }

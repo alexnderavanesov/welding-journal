@@ -14,6 +14,7 @@ import {
   weldJoints,
 } from '@/db/schema'
 import type { WeldRow } from '@/lib/dispatcher-types'
+import { parseWeldColumnChoiceFilter } from '@/lib/weld-column-choice-filter'
 import { ALL_LNK_FIELD_METHODS as LNK_METHODS } from '@/lib/lnk-report-config'
 import { matchSystemDocumentIdentityIds } from '@/lib/system-document-identity'
 import { filterLegacyCycleSummariesShadowedBySourcedDocuments } from '@/lib/system-document-index-sync'
@@ -232,6 +233,76 @@ export async function loadIndexedSystemDocumentHistoryGrid(
   })
 }
 
+/** Match stored metadata with the same trimming, case and empty-value rules
+ * as a registry choice filter. Most documents contain only one value. */
+function metadataChoicePredicate(key: string, values: string[]) {
+  const array = sql`"document_source"."metadata" -> ${key}`
+  const choices = sql.param(values.map(value => value.toLocaleLowerCase('ru-RU')))
+  const empty = values.includes('')
+  return sql`case when jsonb_typeof(${array}) = 'array' then
+    case jsonb_array_length(${array}) when 0 then ${empty}::boolean
+      when 1 then lower(btrim(${array} ->> 0)) = any(${choices}::text[])
+      else exists (select 1 from jsonb_array_elements_text(${array}) as item(value)
+        where lower(btrim(item.value)) = any(${choices}::text[])) end
+    else ${empty}::boolean end`
+}
+
+function locationRegistryFilter(filters: Record<string, string>, omittedKey?: string) {
+  const columnFilters = { ...filters }
+  const predicates: SQL[] = []
+  let sourcePredicate: SQL | undefined
+  for (const [field, key] of [['line', 'lines'], ['subtitle', 'subtitleCodes'], ['project', 'projects']]) {
+    if (field === omittedKey) continue
+    const choice = parseWeldColumnChoiceFilter(filters[field] ?? '')
+    if (!choice) continue
+    predicates.push(metadataChoicePredicate(key, choice.values))
+    // A typical line identifier contains a number. If that literal is absent
+    // from the stored JSON, skip parsing it. Escaped JSON and choices that
+    // could be a formatted JSON number, array or object take the exact path.
+    // The metadata predicate remains authoritative even after a text hit.
+    if (field === 'line' && choice.values.length === 1) {
+      const [line] = choice.values
+      const digits = line.match(/[0-9]{3,}/)?.[0]
+      if (digits && !line.startsWith('{') && !line.startsWith('[') && !/^[\d.eE+\s-]+$/.test(line)) {
+        sourcePredicate = sql`(strpos(${generatedDocuments.sourceMetadata}, ${digits}) > 0 or strpos(${generatedDocuments.sourceMetadata}, chr(92)) > 0)`
+      }
+    }
+    delete columnFilters[field]
+  }
+  if (predicates.length) return { columnFilters, predicate: sql.join(predicates, sql` and `), sourcePredicate }
+}
+
+/** These tabs request only primary and pre-heat-treatment stages. The exact
+ * number of a repeat cycle cannot affect this match. Read metadata directly
+ * so a grid scan does not enumerate every historic source position. */
+function lnkRegistryFilter(type: SystemDocumentType, filters: Record<string, string>, methodCounts = false) {
+  if (type !== 'lnkRequest' && type !== 'lnkConclusion') return
+  const stages = parseWeldColumnChoiceFilter(filters.stage ?? '')?.values
+  if (!stages?.length || stages.some(value => value !== 'До ТО' && value !== 'Основной')) return
+  const wantedStages = sql.param(stages.map(stage => stage.toLocaleLowerCase('ru-RU')))
+  const codes = sql`"document_source"."metadata" -> 'methodCodes'`
+  const stage = sql`case
+    when "document_source"."metadata" ->> 'sourceKind' = 'beforeHeatTreatment' then lower('До ТО') = any(${wantedStages}::text[])
+    when "document_source"."metadata" ->> 'sourceKind' in ('pstoRepeat', 'pstoCycle') then false
+    when ${codes} = '["ТВМТ"]'::jsonb then false
+    else lower('Основной') = any(${wantedStages}::text[]) end`
+  const columnFilters = { ...filters }
+  delete columnFilters.stage
+  delete columnFilters.method
+  if (methodCounts) return { columnFilters, predicate: stage }
+  const methods = parseWeldColumnChoiceFilter(filters.method ?? '')?.values
+  if (!methods?.length || methods.some(value => !LNK_METHODS.some(method => method.code === value))) return
+  const wantedMethods = sql.param(methods.map(method => method.toLocaleLowerCase('ru-RU')))
+  // Historic records may contain multiple or non-normalized codes. Follow
+  // the choice filter's lower(btrim(...)) rule on every individual value.
+  const method = sql`case when jsonb_typeof(${codes}) = 'array' then
+    case when jsonb_array_length(${codes}) = 1 then lower(btrim(${codes} ->> 0)) = any(${wantedMethods}::text[])
+      else exists (select 1 from jsonb_array_elements_text(${codes}) as code(value)
+        where lower(btrim(code.value)) = any(${wantedMethods}::text[])) end
+    else false end`
+  return { columnFilters, predicate: sql`(${stage}) and (${method})` }
+}
+
 export function buildIndexedSystemDocumentHistoryGridSql(request: IndexedSystemDocumentHistoryGridRequest, output = false) {
   const storageTypes = request.workflowArea
     ? workflowDocumentStorageTypes(request.type, request.workflowArea)
@@ -239,18 +310,22 @@ export function buildIndexedSystemDocumentHistoryGridSql(request: IndexedSystemD
   const sortExpressions = Object.fromEntries(SYSTEM_DOCUMENT_HISTORY_FILTER_KEYS.map(key => [key, documentHistoryTextSort(key)]))
   Object.assign(sortExpressions, { rowCount: sql`"rowCount"`, date: sql`nullif("date", '')::date` })
   const fields = [...new Set([...request.rowGroupCols, ...request.sortModel.map(item => item.colId)])]
-  // Metadata filters already parse each candidate to test membership. Global
-  // search also adds enough expressions to trigger costly JIT compilation on
-  // larger registries. Rehydrating a narrow result regressed these measured
-  // paths; preserve their original query. Selection restoration ignores both.
+  // The LNK tabs always apply method and stage choices. Keep just keys, order
+  // and versions for the complete match; hydrate display metadata for the
+  // returned block. Preserve the measured plans for other metadata searches.
+  const canScope = !request.selectionOnly && !request.search?.trim()
+  const location = canScope ? locationRegistryFilter(request.columnFilters) : undefined
+  const scope = canScope ? lnkRegistryFilter(request.type, location?.columnFilters ?? request.columnFilters) : undefined
+  const columnFilters = scope?.columnFilters ?? location?.columnFilters ?? request.columnFilters
   const keepFullProjection = !request.selectionOnly && (Boolean(request.search?.trim()) ||
-    ['method', 'stage', 'project', 'subtitle', 'line'].some(key => Boolean(request.columnFilters[key]?.trim())))
+    ['method', 'stage', 'project', 'subtitle', 'line'].some(key => Boolean(columnFilters[key]?.trim())))
   const compositionFilter = needsDocumentJointCompositionFilter(request)
+  const predicates = { metadata: and(location?.predicate, scope?.predicate), source: location?.sourcePredicate }
   const baseQuery = (ids?: SQL) => withDocumentJointCompositionFilter(
-    buildIndexedSystemDocumentHistoryBaseQuery(request.type, storageTypes, request.documentId, true, ids), 'documentId', compositionFilter)
+    buildIndexedSystemDocumentHistoryBaseQuery(request.type, storageTypes, request.documentId, true, ids, ids ? undefined : predicates), 'documentId', compositionFilter)
   return buildDocumentHistoryGridSql({
     baseQuery: baseQuery(),
-    columnFilters: request.columnFilters, filterKeys: SYSTEM_DOCUMENT_HISTORY_FILTER_KEYS,
+    columnFilters, filterKeys: SYSTEM_DOCUMENT_HISTORY_FILTER_KEYS,
     searchExpressions: { jointComposition: query => documentJointCompositionSearch(query, 'documentId', 'document_history') },
     output, request, idKind: 'system', sortExpressions,
     displayColumns: !request.cells || request.cells.columns.includes('jointComposition')
@@ -309,44 +384,42 @@ export async function queryIndexedSystemDocumentHistory(
   )
 }
 
-export async function loadIndexedSystemDocumentHistoryFilterOptions({
-  type,
-  documentId,
-  columnFilters,
-  fieldKey,
-  search,
-  gridSearch,
-}: {
+type IndexedSystemDocumentFilterOptionsRequest = {
   type: SystemDocumentType
   documentId?: number
   columnFilters: Record<string, string>
   fieldKey: SystemDocumentHistoryFilterKey
   search: string
   gridSearch?: string
-}): Promise<SqlDocumentHistoryFilterOptionsResult> {
-  const db = requireDb()
-  return db.transaction(async (tx) => {
-    await lockSystemDocumentIndex(tx, type)
-    await ensureSystemDocumentIndexInitializedInTransaction(tx, type)
-    const storageTypes = getSystemDocumentStorageTypes(type)
-    if (storageTypes.length === 0) return { options: [], hasMore: false }
+}
 
-    const baseQuery = withDocumentHistoryGridSearch(withDocumentJointCompositionFilter(
-      buildIndexedSystemDocumentHistoryBaseQuery(type, storageTypes, documentId), 'documentId',
-      needsDocumentJointCompositionFilter({ columnFilters, fieldKey, search: gridSearch })), gridSearch, SYSTEM_DOCUMENT_HISTORY_FILTER_KEYS,
-      { jointComposition: query => documentJointCompositionSearch(query, 'documentId', 'search_documents') })
-    const result = await tx.execute(buildDocumentHistoryFilterOptionsSqlQuery({
-      baseQuery,
-      columnFilters,
-      filterKeys: [...SYSTEM_DOCUMENT_HISTORY_FILTER_KEYS],
-      key: fieldKey,
-      search,
-      limit: DOCUMENT_HISTORY_FILTER_OPTION_LIMIT,
-    }))
-    return normalizeSqlDocumentHistoryFilterOptions(
-      result.rows,
-      DOCUMENT_HISTORY_FILTER_OPTION_LIMIT,
-    )
+export async function loadIndexedSystemDocumentHistoryFilterOptions(request: IndexedSystemDocumentFilterOptionsRequest): Promise<SqlDocumentHistoryFilterOptionsResult> {
+  return requireDb().transaction(async tx => {
+    await lockSystemDocumentIndex(tx, request.type)
+    await ensureSystemDocumentIndexInitializedInTransaction(tx, request.type)
+    const storageTypes = getSystemDocumentStorageTypes(request.type)
+    if (storageTypes.length === 0) return { options: [], hasMore: false }
+    const result = await tx.execute(buildIndexedSystemDocumentFilterOptionsSql(request, storageTypes))
+    return normalizeSqlDocumentHistoryFilterOptions(result.rows, DOCUMENT_HISTORY_FILTER_OPTION_LIMIT)
+  })
+}
+
+export function buildIndexedSystemDocumentFilterOptionsSql(
+  { type, documentId, columnFilters, fieldKey, search, gridSearch }: IndexedSystemDocumentFilterOptionsRequest,
+  storageTypes = getSystemDocumentStorageTypes(type),
+) {
+  const location = !gridSearch?.trim() ? locationRegistryFilter(columnFilters, fieldKey) : undefined
+  const locationOptions = !gridSearch?.trim() && ['project', 'subtitle', 'line'].includes(fieldKey)
+  const scope = !gridSearch?.trim() && (fieldKey === 'method' || locationOptions || (location && fieldKey !== 'stage'))
+    ? lnkRegistryFilter(type, location?.columnFilters ?? columnFilters, fieldKey === 'method') : undefined
+  const predicates = { metadata: and(location?.predicate, scope?.predicate), source: location?.sourcePredicate }
+  const baseQuery = withDocumentHistoryGridSearch(withDocumentJointCompositionFilter(
+    buildIndexedSystemDocumentHistoryBaseQuery(type, storageTypes, documentId, false, undefined, predicates), 'documentId',
+    needsDocumentJointCompositionFilter({ columnFilters, fieldKey, search: gridSearch })), gridSearch, SYSTEM_DOCUMENT_HISTORY_FILTER_KEYS,
+    { jointComposition: query => documentJointCompositionSearch(query, 'documentId', 'search_documents') })
+  return buildDocumentHistoryFilterOptionsSqlQuery({
+    baseQuery, columnFilters: scope?.columnFilters ?? location?.columnFilters ?? columnFilters, filterKeys: [...SYSTEM_DOCUMENT_HISTORY_FILTER_KEYS],
+    key: fieldKey, groupRepeatedValues: locationOptions || (Boolean(scope) && fieldKey === 'method'), search, limit: DOCUMENT_HISTORY_FILTER_OPTION_LIMIT,
   })
 }
 
@@ -2134,6 +2207,7 @@ export function buildIndexedSystemDocumentHistoryBaseQuery(
   documentId?: number,
   summaryOnly = false,
   documentIds?: SQL,
+  predicates?: { metadata?: SQL; source?: SQL },
 ) {
   const scope = documentId
     ? and(inArray(generatedDocuments.type, storageTypes), eq(generatedDocuments.id, documentId))
@@ -2248,12 +2322,13 @@ export function buildIndexedSystemDocumentHistoryBaseQuery(
           ${DOCUMENT_VERSION_SELECT} as "documentVersion",
           ${generatedDocuments.updatedAt} as "updatedAt"
         from ${generatedDocuments}
-        where ${documentIds ? and(scope, sql`${generatedDocuments.id} in (${documentIds})`) : scope}
+        where ${and(scope, predicates?.source, documentIds ? sql`${generatedDocuments.id} in (${documentIds})` : undefined)}
       ) as "document_record"
       -- Parse stored metadata once per document. Inlining this projection
       -- repeated text-to-jsonb parsing for every displayed/filter field.
       offset 0
     ) as "document_source"
+    ${predicates?.metadata ? sql`where ${predicates.metadata}` : sql``}
   `
 }
 

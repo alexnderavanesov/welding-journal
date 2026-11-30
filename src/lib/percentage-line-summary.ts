@@ -80,6 +80,8 @@ export type PercentageLineSummary = {
 
 
 export const PERCENTAGE_LINE_NEW_WELDER_WARNING_KEY_PREFIX = 'percentage-line-control:new-welder:'
+const stampOrder = /* @__PURE__ */ new Intl.Collator('ru', { numeric: true })
+
 export function getPercentageLineNewWelderWarningKey(summaryKey: string) {
   return `${PERCENTAGE_LINE_NEW_WELDER_WARNING_KEY_PREFIX}${summaryKey}`
 }
@@ -125,7 +127,7 @@ export function buildPercentageLineSummaries(
     const { calculations, calculationRows } = calculateLineProgramDetails(allRows, percent, pvkPercent, systemIndexSettings, approved, support)
     if (!calculationRows.length && !calculations.length) return []
     const stamps = calculations.map((stamp) => toSummary(group, stamp, rowById)).sort((a, b) =>
-      b.officialJointCount - a.officialJointCount || b.excessControls - a.excessControls || a.stamp.localeCompare(b.stamp, 'ru', { numeric: true }))
+      b.officialJointCount - a.officialJointCount || b.excessControls - a.excessControls || stampOrder.compare(a.stamp, b.stamp))
     const contextIds = new Set(calculations.flatMap(item => item.contextRowIds ?? item.rowIds))
     return [{ ...group, rows: allRows.filter(row => contextIds.has(row.id)), rowCount: calculationRows.length, stamps }]
   }).sort((a, b) => b.stamps.reduce((sum, s) => sum + s.requiredControls, 0) - a.stamps.reduce((sum, s) => sum + s.requiredControls, 0) ||

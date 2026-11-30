@@ -79,13 +79,27 @@ describe('compact indexed document grid projection', () => {
     expect(conditions.map(match => query.params[Number(match[1]) - 1])).toEqual([41, 41])
   })
 
-  it.each(['method', 'stage', 'project', 'subtitle', 'line'])('preserves the original source plan for active %s column filters', key => {
-    for (const filter of ['Фрагмент', buildWeldColumnValueFilter(['']), buildWeldColumnValueFilter(['A', 'B'])]) {
+  it.each(['method', 'stage', 'project', 'subtitle', 'line'])('preserves the original source plan for general %s column filters', key => {
+    const filters = ['Фрагмент']
+    if (key === 'method' || key === 'stage') filters.push(buildWeldColumnValueFilter(['']), buildWeldColumnValueFilter(['A', 'B']))
+    for (const filter of filters) {
       const value = request({ rowGroupCols: ['project'], sortModel: [{ colId: 'date', sort: 'desc' }] }, { [key]: filter })
       const current = compile(value), original = buildOriginalSystemDocumentGridQuery(value)
       expect(sourcePlan(current.sql)).toBe(sourcePlan(original.text))
       expect(current.params).toEqual(original.values)
       expect(projectedColumns(current.sql)).toBe('*')
+    }
+  })
+
+  it.each(['project', 'subtitle', 'line'])('checks every %s choice before paging with only versions and order retained', key => {
+    for (const values of [[''], ['A', 'B']]) {
+      const query = compile(request({}, { [key]: buildWeldColumnValueFilter(values) }))
+      expect(projectedColumns(query.sql)).toBe('"documentId", "documentVersion", "date", "title"')
+      const beforePage = query.sql.slice(0, query.sql.indexOf('"block_ids" as materialized'))
+      expect(beforePage).toContain('jsonb_array_elements_text(')
+      expect(beforePage).toContain('lower(btrim(item.value))')
+      expect(query.params).toContainEqual(values.map(value => value.toLowerCase()))
+      expect(query.sql).toContain('"generated_documents"."id" in (select "documentId" from "block_ids")')
     }
   })
 

@@ -6,3 +6,6 @@ export type DocumentGenerationRequest = {
   type: ManualGeneratedDocumentType
   rows: WeldRow[]
 }
+
+export const WELDING_JOURNAL_DOCUMENT_MIME_TYPE =
+  'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet'

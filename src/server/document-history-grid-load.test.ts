@@ -81,6 +81,30 @@ describe('document registry grid bounded query execution', () => {
     expect(query.params).toContainEqual(Array.from({ length: count }, (_, index) => index + 1))
   })
 
+  it.each([
+    { type: 'weldingJournal', search: 'ЖСР 9001', bounded: true },
+    { type: 'checklist', search: 'CL-9001', bounded: true },
+    { type: 'zni', search: 'Линия-00001', bounded: true },
+    { type: 'zni', search: '9001', bounded: false },
+    { type: 'checklist', search: '01.10.2026', bounded: false },
+    { type: 'weldingJournal', search: 'NaN', bounded: false },
+    { type: 'layeredVikLayers', search: 'F9001', bounded: false },
+  ] as const)('keeps a single exact grid result for $type / $search', async ({ type, search, bounded }) => {
+    const execute = vi.fn().mockResolvedValue({ rows: [{ rows: [], rowCount: 0, total: 0 }] })
+    const select = vi.fn(() => ({ from: () => ({ where: () => ({ limit: async () => [] }) }) }))
+    vi.mocked(requireDb).mockReturnValue({ select, execute } as unknown as ReturnType<typeof requireDb>)
+    await loadRemoteGeneratedDocumentHistoryGrid(normalizeGeneratedDocumentHistoryGridRequest({ ...block, type, search }))
+    expect(execute).toHaveBeenCalledTimes(1)
+    const query = new PgDialect().sqlToQuery(execute.mock.calls[0][0])
+    expect(query.sql.includes('history_search_scope as materialized')).toBe(bounded)
+    expect(query.sql).toContain('string_agg(md5(')
+    expect(query.sql).toContain('as "wdiTotal"')
+    if (bounded) {
+      expect(query.sql).toContain('not (select narrow from history_search_scope)')
+      expect(query.sql).toContain('any(array(select id from history_search_documents))')
+    }
+  })
+
   it.each(['block', 'group', 'selection'] as const)('keeps the indexed system %s path at three statements and preserves operation identity', async kind => {
     const metadata = {
       label: 'Повтор ПСТО', sourceKind: 'pstoCycle', cycleSequences: [2, 4], methodCode: 'ТВМТ', methodCodes: ['ТВМТ'],

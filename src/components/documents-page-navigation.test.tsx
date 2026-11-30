@@ -59,6 +59,7 @@ vi.mock('@/components/documents-history-grid', async () => {
 })
 
 vi.mock('@/server/weld-read-api', () => ({
+  getDocumentGenerationScopeOptions: async () => ({ projects: [], subtitles: [], lines: [] }),
   getDocumentGenerationData,
 }))
 
@@ -103,7 +104,7 @@ describe('DocumentsPage report navigation', () => {
     getDocumentGenerationData.mockReset()
     getDocumentGenerationData.mockResolvedValue({
       rows: [],
-      scopeOptions: { projects: [], subtitles: [], lines: [] },
+      totalRows: 0, groupCount: 0, wdiTotal: 0, revision: 'empty', firstTitle: '',
     })
     loadGeneratedDocumentHistoryGrid.mockReset()
     loadGeneratedDocumentHistoryGrid.mockResolvedValue({ rows: [], rowCount: 0, total: 0 })
@@ -114,6 +115,20 @@ describe('DocumentsPage report navigation', () => {
     loadSystemDocumentHistoryFilterOptions.mockReset()
     loadSystemDocumentHistoryFilterOptions.mockResolvedValue({ options: [], hasMore: false })
     downloadGeneratedDocument.mockReset()
+  })
+
+  it('displays a pending method count until its exact value arrives', async () => {
+    let finishCounts!: () => void
+    loadSystemDocumentHistoryFilterOptions.mockImplementationOnce(() => new Promise(resolve => {
+      finishCounts = () => resolve({ options: [], hasMore: false })
+    }))
+    const client = new QueryClient({ defaultOptions: { queries: { retry: false } } })
+    render(<QueryClientProvider client={client}><DocumentsPage welderStamps={[]} /></QueryClientProvider>)
+    fireEvent.click(await screen.findByRole('button', { name: 'Заключения ЛНК' }))
+    await waitFor(() => expect(loadSystemDocumentHistoryFilterOptions).toHaveBeenCalledTimes(1))
+    expect(screen.getByRole('tab', { name: /ВИК/ }).textContent).toContain('…')
+    finishCounts()
+    await waitFor(() => expect(screen.getByRole('tab', { name: /ВИК/ }).textContent).toContain('0'))
   })
 
   it.each(['Заявка ЛНК', 'Заключения ЛНК'])('applies the method column within %s and preserves scope when reset', async title => {

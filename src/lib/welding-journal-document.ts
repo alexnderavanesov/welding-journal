@@ -23,8 +23,8 @@ import {
   normalizeLayeredControlDate,
 } from '@/lib/layered-control-documents'
 
-export const WELDING_JOURNAL_DOCUMENT_MIME_TYPE =
-  'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet'
+import { WELDING_JOURNAL_DOCUMENT_MIME_TYPE } from '@/lib/document-generation'
+export { WELDING_JOURNAL_DOCUMENT_MIME_TYPE }
 
 const BASE_WELDING_JOURNAL_FIELD_KEYS: WeldFieldKey[] = [
   'projectTitle',

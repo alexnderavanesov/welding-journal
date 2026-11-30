@@ -111,6 +111,7 @@ export function buildDocumentHistoryFilterOptionsSqlQuery({
   columnFilters,
   filterKeys,
   key,
+  groupRepeatedValues = false,
   search = '',
   limit = DOCUMENT_HISTORY_FILTER_OPTION_LIMIT,
 }: {
@@ -118,6 +119,7 @@ export function buildDocumentHistoryFilterOptionsSqlQuery({
   columnFilters: Record<string, string>
   filterKeys: string[]
   key: string
+  groupRepeatedValues?: boolean
   search?: string
   limit?: number
 }) {
@@ -131,6 +133,13 @@ export function buildDocumentHistoryFilterOptionsSqlQuery({
     ? sql`position(${normalizedSearch} in lower("option_value"."value")) > 0`
     : sql`true`
 
+  // Methods and locations recur across documents. Count identical arrays
+  // before expanding them, retaining a single vote per value and document
+  // even when historical records contain duplicate or padded values.
+  const optionSource = groupRepeatedValues
+    ? sql`(select ${getHistoryFilterColumn(key)} as options, count(*) as documents from "document_history"
+        where ${where} group by ${getHistoryFilterColumn(key)}) as "option_document"`
+    : sql`"document_history" as "option_document"`
   return sql`
     with "document_history" as not materialized (
       ${baseQuery}
@@ -138,13 +147,13 @@ export function buildDocumentHistoryFilterOptionsSqlQuery({
     "option_count" as materialized (
       select
         "option_value"."value",
-        count(*)::integer as "count"
-      from "document_history" as "option_document"
+        ${groupRepeatedValues ? sql`sum("option_document".documents)` : sql`count(*)`}::integer as "count"
+      from ${optionSource}
       cross join lateral (
         select distinct btrim("raw_value") as "value"
-        from unnest(coalesce(${valueColumn}, array['']::text[])) as "raw_value"
+        from unnest(coalesce(${groupRepeatedValues ? sql`"option_document".options` : valueColumn}, array['']::text[])) as "raw_value"
       ) as "option_value"
-      where ${where}
+      where ${groupRepeatedValues ? sql`true` : where}
         and ${searchWhere}
       group by "option_value"."value"
     )

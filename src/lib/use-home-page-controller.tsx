@@ -4505,7 +4505,7 @@ export function useHomePageController(options: UseHomePageControllerOptions = {}
     },
     editing,
     suggestionRows: rows.length > 0 ? rows : undefined,
-    stampSelectOptions: (draft) => getWeldFormStampSelectOptions(draft),
+    stampSelectOptions: getWeldFormStampSelectOptions,
     getExternalSaveBlockReason: (draft) => {
       const stampReason = shouldValidateOfficialStampCompatibilityForSave(draft, editing?.record)
         ? getOfficialStampCompatibilitySaveBlockReason(draft, welderStamps, {

@@ -28,7 +28,10 @@ test('return after a real save retains the previous statistics until the fresh r
     const id = await withE2eDatabase(async db => (await db.query('select id from weld_joints where project_title=$1 and line=$2 and joint=$3', [SMOOTHNESS_PROJECT, 'SM-0001', 'F0001'])).rows[0].id)
     const navigation = page.getByRole('navigation', { name: 'Разделы программы' })
     await navigation.getByRole('button', { name: 'Сварочный журнал', exact: true }).click()
+    const filteredRows = page.waitForResponse(response =>
+      rpcName(response.url()).startsWith('readJournalGrid_') && Boolean(response.request().postData()?.includes('F0001')))
     await page.getByRole('searchbox', { name: 'Быстрый поиск по отчету' }).fill('F0001')
+    expect((await filteredRows).ok()).toBe(true)
     await editJournalJoint(page, id)
     const editor = page.getByRole('dialog').filter({ has: page.getByRole('heading', { name: 'Редактирование стыка', exact: true }) })
     await editor.getByLabel('Изометрия', { exact: true }).fill('STATISTICS-REFRESH')

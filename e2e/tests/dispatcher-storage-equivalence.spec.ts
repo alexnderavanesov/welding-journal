@@ -85,3 +85,32 @@ test('status batches keep null-safe stale-value protection and roll back atomica
   })).rejects.toBe(rollback)
   expect(await requireDb().select().from(weldJoints).where(inArray(weldJoints.id, ids))).toEqual([])
 })
+
+test('a uniform dispatcher batch preserves a concurrent status and rolls back all changes', async () => {
+  assertSafeE2eDatabaseUrl(E2E_DATABASE_URL)
+  const [{ requireDb }, { weldJoints }, { persistCalculatedFinalStatuses }] = await Promise.all([
+    import('../../src/db'), import('../../src/db/schema'), import('../../src/server/final-status-persistence'),
+  ])
+  const rollback = new Error('rollback uniform status fixture')
+  let ids: number[] = []
+  await expect(requireDb().transaction(async tx => {
+    const rows = await tx.execute<{ id: number }>(sql`
+      insert into ${weldJoints} (project_title) select 'E2E uniform status' from generate_series(1, 1100)
+      returning id
+    `)
+    ids = rows.rows.map(row => row.id)
+    const [changedId] = ids
+    await tx.update(weldJoints).set({ finalStatus: 'ремонт' }).where(eq(weldJoints.id, changedId))
+    const before = ids.map(id => ({ id, finalStatus: null }))
+    const after = ids.map(id => ({ id, finalStatus: 'годен' }))
+    const statusCounts = () => tx.select({ status: weldJoints.finalStatus, count: sql<number>`count(*)::integer` })
+      .from(weldJoints).where(inArray(weldJoints.id, ids)).groupBy(weldJoints.finalStatus)
+    await persistCalculatedFinalStatuses(tx, before, after)
+    expect(await statusCounts()).toEqual(expect.arrayContaining([{ status: 'годен', count: 1099 }, { status: 'ремонт', count: 1 }]))
+    await persistCalculatedFinalStatuses(tx, after, before)
+    expect(await statusCounts()).toEqual(expect.arrayContaining([{ status: null, count: 1099 }, { status: 'ремонт', count: 1 }]))
+    expect((await tx.select({ status: weldJoints.finalStatus }).from(weldJoints).where(eq(weldJoints.id, changedId)))[0].status).toBe('ремонт')
+    throw rollback
+  })).rejects.toBe(rollback)
+  expect(await requireDb().select({ id: weldJoints.id }).from(weldJoints).where(inArray(weldJoints.id, ids))).toEqual([])
+})

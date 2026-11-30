@@ -139,7 +139,6 @@ loadGeneratedDocumentAssignments,
 import {
 attachHeatTreatmentControlRelations,
 attachPreHeatTreatmentControlRelations,
-attachPstoRepeatCycleRelations,
 } from '@/server/heat-treatment-control-relations'
 import { readDispatcherPublication } from './dispatcher-publication-read'
 import { assertSecurityScope } from '@/server/security-functions'
@@ -148,7 +147,6 @@ WELD_PAGE_ALL_SIZE,
 WELD_PAGE_SIZE_OPTIONS,
 WELD_SNAPSHOT_BATCH_SIZE,
 type DocumentGenerationDataRequest,
-type DocumentGenerationDataResult,
 type WeldColumnFilterOption,
 type WeldColumnFilterOptionsRequest,
 type WeldDataUsageSummary,
@@ -553,53 +551,6 @@ export async function listWeldColumnFilterOptions({
   const data = normalizeWeldColumnFilterOptionsRequest(input)
   await assertSecurityScope('entry')
   return listColumnFilterOptions(data)
-}
-
-export async function getDocumentGenerationData({
-  data: input,
-}: {
-  data?: DocumentGenerationDataRequest
-}): Promise<DocumentGenerationDataResult> {
-  const data = normalizeDocumentGenerationDataRequest(input)
-  await assertSecurityScope('entry')
-  const db = requireDb()
-  const clauses: SQL[] = [sql`${weldJoints.weldDate} is not null`]
-  if (data.periodFrom) clauses.push(gte(weldJoints.weldDate, data.periodFrom))
-  if (data.periodTo) clauses.push(lte(weldJoints.weldDate, data.periodTo))
-  if (data.projects.length > 0) clauses.push(inArray(weldJoints.projectTitle, data.projects))
-  if (data.subtitles.length > 0) clauses.push(inArray(weldJoints.subtitleCode, data.subtitles))
-  if (data.lines.length > 0) clauses.push(inArray(weldJoints.line, data.lines))
-
-  // Every relation belongs to the same source snapshot, even during edits or deletion.
-  return db.transaction(async (db) => {
-    const rows = await db
-        .select(WELD_TABLE_SELECT)
-        .from(weldJoints)
-        .where(and(...clauses))
-        .orderBy(asc(weldJoints.weldDate), asc(weldJoints.line), asc(weldJoints.joint))
-    const projectRows = await db.selectDistinct({ value: weldJoints.projectTitle }).from(weldJoints)
-    const subtitleRows = await db.selectDistinct({ value: weldJoints.subtitleCode }).from(weldJoints)
-    const lineRows = await db.selectDistinct({ value: weldJoints.line }).from(weldJoints)
-
-    return {
-      rows: compactWeldRowsForTransport(
-        await attachGeneratedDocumentFields(
-          await attachDuplicateControlsToPage(
-            await attachPstoRepeatCycleRelations(
-              await attachPreHeatTreatmentControlRelations(
-                applyCurrentSystemWdi(rows, await loadServerOtherSettings(db)), db,
-              ), db,
-            ), db,
-          ), db,
-        ),
-      ),
-      scopeOptions: {
-        projects: getUniqueSortedTexts(projectRows.map((row) => row.value)),
-        subtitles: getUniqueSortedTexts(subtitleRows.map((row) => row.value)),
-        lines: getUniqueSortedTexts(lineRows.map((row) => row.value)),
-      },
-    }
-  }, { isolationLevel: 'repeatable read', accessMode: 'read only' })
 }
 
 export async function getWeldDataUsageSummary(): Promise<WeldDataUsageSummary> {

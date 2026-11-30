@@ -421,7 +421,7 @@ function requireTemplateId(value: unknown): DocumentTemplateId {
   return id
 }
 
-function toTemplateSummary(record: typeof documentTemplates.$inferSelect): RemoteDocumentTemplateSummary {
+export function toTemplateSummary(record: typeof documentTemplates.$inferSelect): RemoteDocumentTemplateSummary {
   const metadata = parseJson<DocumentTemplateMetadata>(record.metadata, {
     fields: [],
     markerCount: 0,

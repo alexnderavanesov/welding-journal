@@ -28,3 +28,14 @@ it('does not update unchanged or missing source rows, including reordered input'
     [{ id: 3, finalStatus: 'ремонт' }, { id: 2, finalStatus: 'ожидает НК' }, { id: 1, finalStatus: 'годен' }])).toBe(1)
   expect(new PgDialect().sqlToQuery(execute.mock.calls[0][0]).params).toEqual([[2], [null], ['ожидает НК']])
 })
+
+it('keeps the old-value guard and all IDs for a uniform bulk status change', async () => {
+  const previous = Array.from({ length: 2000 }, (_, index) => ({ id: index + 1, finalStatus: 'ожидает НК' }))
+  const target = previous.map(row => ({ id: row.id, finalStatus: null }))
+  const execute = vi.fn().mockResolvedValue(undefined)
+  expect(await persistCalculatedFinalStatuses({ execute }, previous, target)).toBe(previous.length)
+  expect(execute).toHaveBeenCalledTimes(1)
+  const query = new PgDialect().sqlToQuery(execute.mock.calls[0][0])
+  expect(query.params).toEqual([null, previous.map(row => row.id), 'ожидает НК'])
+  expect(query.sql).toContain('is not distinct from')
+})

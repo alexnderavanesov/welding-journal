@@ -4,7 +4,7 @@ import type { WeldFormSuggestion } from '@/lib/weld-form-suggestions'
 import type {
   ReportOutputRequest,
   ReportOutputSnapshot,
-  DocumentGenerationDataRequest,
+  DocumentGenerationSelection,
   DocumentGenerationDataResult,
   WeldColumnFilterOption,
   WeldColumnFilterOptionsRequest,
@@ -178,11 +178,14 @@ export const listWeldColumnFilterOptions = createServerFn({ method: 'GET' })
   })
 
 export const getDocumentGenerationData = createServerFn({ method: 'POST' })
-  .validator((data: DocumentGenerationDataRequest | undefined) => data)
+  .validator((data: DocumentGenerationSelection) => data)
   .handler(async ({ data }): Promise<DocumentGenerationDataResult> => {
-    const server = await import('@/server/weld-read')
-    return server.getDocumentGenerationData({ data })
+    const server = await import('./document-generation-selection')
+    return server.previewDocumentGeneration(data)
   })
+
+export const getDocumentGenerationScopeOptions = createServerFn({ method: 'GET' })
+  .handler(async () => (await import('./document-generation-selection')).loadDocumentGenerationScopeOptions())
 
 export const getWeldDataUsageSummary = createServerFn({ method: 'GET' })
   .handler(async (): Promise<WeldDataUsageSummary> => {

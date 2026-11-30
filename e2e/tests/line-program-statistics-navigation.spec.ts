@@ -220,3 +220,33 @@ test('поиск программы и сварщиков возвращаетс
     for (const frame of rapid) expect(frame.actual).toBe(frame.atFrame)
   }
 })
+
+test('сводка ЛНК открывает уникальные стыки всех методов и читает изменившийся состав при том же числе заявок', async ({ page }, info) => {
+  const project = 'E2E merged LNK ' + info.project.name
+  const address = '/statistics?' + new URLSearchParams({ tab: 'lnk', project, period: 'all' })
+  try {
+    await withLineProgramFixture(async db => {
+      await db.query(`insert into weld_joints(project_title,subtitle_code,line,joint,connection_type,weld_date,officiality,revision_actuality,
+        has_vik,vik_request,vik_request_date,has_rk,rk_request,rk_request_date,psto_required)
+        values ($1,'A','L','F9001','С17','2026-08-01','действующий','актуальная','да','V1','2026-08-02','да','R1','2026-08-02','нет'),
+          ($1,'A','L','F9002','С17','2026-08-01','действующий','актуальная','да','V2','2026-08-02',null,null,null,'нет'),
+          ($1,'A','L','F9003','С17','2026-08-01','действующий','актуальная','да',null,null,null,null,null,'нет')`, [project])
+    })
+    const assertDrilldown = async (included: string, excluded: string) => {
+      const card = page.getByRole('heading', { name: 'ЛНК', exact: true }).locator('xpath=ancestor::section[1]')
+      await card.getByRole('button', { name: 'Заявлено: 3', exact: true }).click()
+      await expect(page).toHaveURL(url => url.pathname === '/lnk')
+      for (const joint of ['F9001', included]) await expect(page.getByRole('gridcell', { name: joint, exact: true })).toBeVisible()
+      await expect(page.getByRole('gridcell', { name: excluded, exact: true })).toHaveCount(0)
+      await page.goBack()
+      await expect(page.getByTestId('statistics-linked-metric')).toContainText('ЛНК · Заявлено · стыков: 2')
+    }
+    await page.goto(address)
+    await assertDrilldown('F9002', 'F9003')
+    await withLineProgramFixture(db => db.query(`update weld_joints set vik_request=case when joint='F9003' then 'V3' end,
+      vik_request_date=case when joint='F9003' then date '2026-08-02' end
+      where project_title=$1 and joint in ('F9002','F9003')`, [project]))
+    await page.reload()
+    await assertDrilldown('F9003', 'F9002')
+  } finally { await cleanupLineProgramProjects([project]) }
+})

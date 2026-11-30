@@ -52,8 +52,8 @@ import {
 type WeldFilters,
 type WeldImportScopeRequest
 } from '@/server/weld-contracts'
-import { Column,and,asc,eq,exists,getTableColumns,ilike,inArray,notExists,notInArray,or,sql,type SQL,type SQLWrapper } from 'drizzle-orm'
-import { getControlMethodFilterColumnKey } from '@/server/weld-request-utils'
+import { Column,and,asc,eq,exists,getTableColumns,ilike,inArray,notExists,or,sql,type SQL,type SQLWrapper } from 'drizzle-orm'
+import { buildNumberArrayMatch, getControlMethodFilterColumnKey } from '@/server/weld-request-utils'
 import { buildNormalizedControlAvailabilityWhere } from './control-availability-sql'
 
 export const filterKeys = [
@@ -493,7 +493,8 @@ function isCanonicalWeldDate(value: string) {
 
 export function buildRowIdListWhere(filter: NonNullable<ReturnType<typeof parseRowIdListFilter>>) {
   if (filter.rowIds.length === 0) return filter.mode === 'exclude' ? sql`true` : sql`false`
-  return filter.mode === 'exclude' ? notInArray(weldJoints.id, filter.rowIds) : inArray(weldJoints.id, filter.rowIds)
+  const included = buildNumberArrayMatch(weldJoints.id, filter.rowIds)
+  return filter.mode === 'exclude' ? sql`not (${included})` : included
 }
 
 export function buildJointChainWhere(filter: NonNullable<ReturnType<typeof parseJointChainFilter>>) {

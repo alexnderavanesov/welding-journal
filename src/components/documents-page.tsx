@@ -6,6 +6,7 @@ import { CUSTOM_DOCUMENT_TYPES } from '@/lib/custom-document-types'
 import { useCustomDocumentNames } from '@/lib/custom-document-settings'
 import { overflowTitle } from '@/lib/overflow-title'
 import { Checkbox } from '@/components/ui/checkbox'
+import { DialogVirtualizedRows } from './dialog-virtualized-rows'
 import { DocumentConnectionsDialog } from './document-connections-dialog'
 import { userStorage } from '@/lib/user-storage'
 import { generatedDocumentGridValue, systemDocumentGridValue, formatDocumentDate as formatDate, formatDocumentUpdatedAt as formatGeneratedDocumentDate, formatDocumentWdi as formatWdi } from '@/lib/document-history-values'
@@ -81,6 +82,7 @@ import {
   loadGeneratedDocumentHistoryGrid,
   loadGeneratedDocumentHistoryFilterOptions,
   loadGeneratedDocumentRows,
+  saveGeneratedSelection,
   type StoredGeneratedDocument,
 } from '@/lib/generated-document-storage'
 import {
@@ -91,7 +93,7 @@ import { previewGeneratedDocumentNamePattern } from '@/lib/generated-document-na
 import type { WelderStampRecord } from '@/lib/welder-stamp-types'
 import { createCurrentGeneratedDocumentBlob } from '@/lib/welding-journal-document'
 import {
-  WELDING_JOURNAL_DOCUMENT_SPLIT_MODES,
+  WELDING_JOURNAL_DOCUMENT_SPLIT_MODES, makeUniqueDocumentNames,
 } from '@/lib/welding-journal-document-splitting'
 import {
   isManualGeneratedDocumentType,
@@ -103,11 +105,8 @@ import {
   type LayeredControlDocumentViewId,
 } from '@/lib/layered-control-documents'
 import {
-  buildWeldingJournalGenerationPlan,
+  normalizeWeldingJournalDocumentTitle,
   ensureWeldingJournalXlsxFileName,
-  formatWeldingJournalGenerationSuccess,
-  prepareWeldingJournalDocumentRows,
-  saveWeldingJournalGenerationPlan,
 } from '@/lib/welding-journal-generation'
 import {
   createCurrentSystemDocumentBlob,
@@ -140,7 +139,7 @@ import {
   scheduleWeldDataRefresh,
   WELD_JOINTS_QUERY_KEY,
 } from '@/lib/weld-query-utils'
-import { getDocumentGenerationData } from '@/server/weld-read-api'
+import { getDocumentGenerationData, getDocumentGenerationScopeOptions } from '@/server/weld-read-api'
 import { buildWeldColumnValueFilter, parseWeldColumnChoiceFilter } from '@/lib/weld-table-filtering'
 import {
   DOCUMENT_HISTORY_COLUMNS_STORAGE_KEY,
@@ -181,7 +180,7 @@ type DocumentsPageProps = {
   onOpenJointHistory?: (rowId: number) => void
 }
 
-const DOCUMENT_PREVIEW_ROW_LIMIT = 3
+const EMPTY_PREVIEW_ROWS: WeldRow[] = []
 const DOCUMENT_PREVIEW_SCALE = 1.2
 const DOCUMENT_PREVIEW_MIN_SCALE = 0.45
 const DOCUMENT_PREVIEW_MAX_SCALE = 1.8
@@ -478,11 +477,12 @@ export function DocumentsPage({
   const [templateLoad, setTemplateLoad] = useState<{
     scope: typeof templateScope
     ready: boolean
-    template: StoredDocumentTemplate | null
+    template: StoredDocumentTemplate | null | undefined
   } | null>(null)
   const templateReady = templateLoad?.scope === templateScope && templateLoad.ready
   const isDocumentTemplatePending = generationOpen && !templateReady
-  const activeDocumentTemplate = templateReady ? templateLoad.template : null
+  const activeDocumentTemplate = templateReady ? templateLoad.template ?? null : null
+  const templateVersion = templateReady && templateLoad.template === null ? null : activeDocumentTemplate?.version
   const activeDocumentProfile =
     documentTypeOptions.find((option) => option.type === activeGeneratedDocumentType) ?? documentTypeOptions[0]
   const activeDocumentOptions = useMemo(
@@ -499,24 +499,28 @@ export function DocumentsPage({
     () => ({
       periodFrom,
       periodTo,
+      type: activeGeneratedDocumentType,
+      documentLabel: activeDocumentProfile.label,
+      templateVersion,
       projects: selectedProjects,
       subtitles: selectedSubtitles,
       lines: selectedLines,
     }),
-    [periodFrom, periodTo, selectedLines, selectedProjects, selectedSubtitles],
+    [periodFrom, periodTo, selectedLines, selectedProjects, selectedSubtitles, activeGeneratedDocumentType, activeDocumentProfile.label, templateVersion],
   )
   const generationDataQuery = useQuery({
     queryKey: [...WELD_JOINTS_QUERY_KEY, 'document-generation', generationDataRequest],
     queryFn: () => getDocumentGenerationData({ data: generationDataRequest }),
-    enabled: isManualGeneratedDocumentView && activeWorkspaceTab === 'generation',
+    enabled: generationOpen && templateReady,
     staleTime: 15_000,
     placeholderData: keepPreviousData,
     retry: false,
     refetchOnWindowFocus: false,
     refetchOnReconnect: false,
   })
+  const templateChanged = generationDataQuery.error?.message.includes('Шаблон изменился')
   const sourceReady = generationDataQuery.isSuccess && !generationDataQuery.isPlaceholderData
-  const rows = sourceReady ? generationDataQuery.data.rows : []
+  const selection = sourceReady ? generationDataQuery.data : null
   const previewReady = sourceReady && !isDocumentTemplatePending
 
   const previousType = useRef(activeDocumentType)
@@ -564,7 +568,13 @@ export function DocumentsPage({
     return () => window.removeEventListener('keydown', handleKeyDown)
   }, [isPreviewFullscreen])
 
-  const scopeOptions = generationDataQuery.data?.scopeOptions ?? {
+  const scopeQuery = useQuery({
+    queryKey: [...WELD_JOINTS_QUERY_KEY, 'document-generation-options'],
+    queryFn: () => getDocumentGenerationScopeOptions(),
+    enabled: generationOpen, staleTime: 15_000, retry: false,
+    refetchOnWindowFocus: false, refetchOnReconnect: false,
+  })
+  const scopeOptions = scopeQuery.data ?? {
     projects: [],
     subtitles: [],
     lines: [],
@@ -588,7 +598,7 @@ export function DocumentsPage({
         })
         .catch(() => {
           // Preserve the existing fallback to the built-in form on read error.
-          if (isMounted && request === currentRequest) setTemplateLoad({ scope: templateScope, ready: true, template: null })
+          if (isMounted && request === currentRequest) setTemplateLoad({ scope: templateScope, ready: true, template: undefined })
         })
     }
 
@@ -611,70 +621,15 @@ export function DocumentsPage({
     }
   }, [queryClient])
 
-  const journalRows = useMemo(
-    () => {
-      if (!generationOpen || isDocumentTemplatePending) return []
-      return prepareWeldingJournalDocumentRows({
-        sourceRows: rows,
-        contextRows: rows,
-        periodFrom,
-        periodTo,
-        options: activeDocumentOptions,
-        filters: {
-          projects: selectedProjects,
-          subtitles: selectedSubtitles,
-          lines: selectedLines,
-        },
-      })
-    },
-    [
-      generationOpen,
-      isDocumentTemplatePending,
-      periodFrom,
-      periodTo,
-      rows,
-      selectedLines,
-      selectedProjects,
-      selectedSubtitles,
-      activeDocumentOptions,
-    ],
-  )
-
-  const generationPlan = useMemo(
-    () =>
-      buildWeldingJournalGenerationPlan({
-        type: activeGeneratedDocumentType,
-        documentLabel: activeDocumentProfile.label,
-        rows: journalRows,
-        template: activeDocumentTemplate,
-        options: activeDocumentOptions,
-        periodFrom,
-        periodTo,
-        manualTitle: manualFileName,
-      }),
-    [
-      journalRows,
-      manualFileName,
-      periodFrom,
-      periodTo,
-      activeDocumentOptions,
-      activeDocumentProfile.label,
-      activeDocumentTemplate,
-      activeGeneratedDocumentType,
-    ],
-  )
-  const journalDocumentGroups = generationPlan.groups
-  const documentTitles = generationPlan.titles.map((title) => previewGeneratedDocumentNamePattern(title))
-  const firstDocumentTitle = documentTitles[0] ?? activeDocumentProfile.label
+  const previewRows = selection?.rows ?? EMPTY_PREVIEW_ROWS
+  const rowCount = selection?.totalRows ?? 0
+  const groupCount = selection?.groupCount ?? 0
+  const manualTitle = normalizeWeldingJournalDocumentTitle(manualFileName)
+  const firstTitle = manualTitle && groupCount > 1 ? makeUniqueDocumentNames([manualTitle, manualTitle])[0] : manualTitle
+  const firstDocumentTitle = previewGeneratedDocumentNamePattern(firstTitle || selection?.firstTitle || activeDocumentProfile.label)
   const splitModeLabel =
     WELDING_JOURNAL_DOCUMENT_SPLIT_MODES.find((mode) => mode.value === activeDocumentOptions.splitMode)?.label ??
     'Проект'
-
-  const previewRows = useMemo(
-    () => journalRows.slice(0, DOCUMENT_PREVIEW_ROW_LIMIT),
-    [journalRows],
-  )
-  const wdiTotal = journalRows.reduce((sum, row) => sum + (Number(row.wdi) || 0), 0)
 
   useEffect(() => {
     let isActive = true
@@ -711,7 +666,7 @@ export function DocumentsPage({
   }, [activeDocumentTemplate, generationOpen, previewRows, welderStamps])
 
   const handleGenerateDocuments = async () => {
-    if (!previewReady || generationDataQuery.isFetching || journalDocumentGroups.length === 0 || isGenerating) return
+    if (!selection || !previewReady || generationDataQuery.isFetching || groupCount === 0 || isGenerating) return
     setIsGenerating(true)
     const accessGranted = await requireDocumentGenerationPassword(
       `формирование ${activeDocumentProfile.label}`,
@@ -722,24 +677,20 @@ export function DocumentsPage({
     }
     setGenerationNotice(null)
     try {
-      const savedDocuments = await saveWeldingJournalGenerationPlan(generationPlan)
+      const saved = await saveGeneratedSelection({ selection: generationDataRequest, revision: selection.revision, manualTitle })
       setOriginalFileName(manualFileName)
       setGenerationNotice({
         tone: 'success',
-        text: formatWeldingJournalGenerationSuccess(
-          savedDocuments,
-          firstDocumentTitle,
-          activeDocumentProfile.label,
-        ),
+        text: saved.count === 1
+          ? `${activeDocumentProfile.label} «${saved.firstTitle}» сформирован и добавлен в историю.`
+          : `Сформировано документов «${activeDocumentProfile.label}»: ${saved.count}. Документы добавлены в историю.`,
       })
     } catch (error) {
       setGenerationNotice({
         tone: 'error',
-        text: getDocumentActionErrorMessage(
-          error,
-          `Не удалось сформировать ${activeDocumentProfile.label}.`,
-        ),
+        text: getDocumentActionErrorMessage(error, `Не удалось сформировать ${activeDocumentProfile.label}.`),
       })
+      await generationDataQuery.refetch()
     } finally {
       setIsGenerating(false)
     }
@@ -960,7 +911,7 @@ export function DocumentsPage({
               <Button
                 type="button"
                 onClick={() => void handleGenerateDocuments()}
-                disabled={journalRows.length === 0 || isGenerating || generationDataQuery.isFetching || !previewReady}
+                disabled={rowCount === 0 || isGenerating || generationDataQuery.isFetching || !previewReady}
                 className="h-10 gap-2 px-4 sm:min-w-40"
               >
                 <FileSpreadsheet className="h-4 w-4" />
@@ -968,16 +919,16 @@ export function DocumentsPage({
                   ? 'Формирую'
                   : generationDataQuery.isFetching
                     ? 'Обновляю'
-                  : journalDocumentGroups.length > 1
-                    ? `Сформировать (${journalDocumentGroups.length})`
+                  : groupCount > 1
+                    ? `Сформировать (${groupCount})`
                     : 'Сформировать'}
               </Button>
             </div>
-            <div className="mt-1.5 truncate text-[11px] text-slate-400" {...(journalDocumentGroups.length > 1
+            <div className="mt-1.5 truncate text-[11px] text-slate-400" {...(groupCount > 1
               ? { title: ensureWeldingJournalXlsxFileName(firstDocumentTitle, activeDocumentProfile.label) }
               : overflowTitle(ensureWeldingJournalXlsxFileName(firstDocumentTitle, activeDocumentProfile.label)))}>
-              {journalDocumentGroups.length > 1
-                ? `Будет сформировано документов «${activeDocumentProfile.label}»: ${journalDocumentGroups.length}. Все документы появятся в истории.`
+              {groupCount > 1
+                ? `Будет сформировано документов «${activeDocumentProfile.label}»: ${groupCount}. Все документы появятся в истории.`
                 : `Итоговый файл: ${ensureWeldingJournalXlsxFileName(firstDocumentTitle, activeDocumentProfile.label)}`}
             </div>
           </div>
@@ -1059,6 +1010,7 @@ export function DocumentsPage({
                   )}
                 </div>
                 <div className="space-y-2">
+                  {scopeQuery.isError && <button type="button" className="text-xs text-sky-700" onClick={() => void scopeQuery.refetch()}>Повторить загрузку списка проектов, шифров и линий</button>}
                   <DocumentMultiFilter
                     label="Проекты"
                     options={scopeOptions.projects}
@@ -1084,8 +1036,8 @@ export function DocumentsPage({
               </div>
 
               <div className="grid grid-cols-2 gap-2">
-                <CompactMetricCard label="Стыков" value={previewReady ? journalRows.length : '—'} />
-                <CompactMetricCard label="WDI" value={previewReady ? formatWdi(wdiTotal) : '—'} />
+                <CompactMetricCard label="Стыков" value={previewReady ? rowCount : '—'} />
+                <CompactMetricCard label="WDI" value={previewReady ? formatWdi(selection?.wdiTotal ?? 0) : '—'} />
               </div>
             </aside>
             ) : null}
@@ -1109,7 +1061,7 @@ export function DocumentsPage({
                   <div className="text-sm font-semibold text-slate-900">Предпросмотр</div>
                   <div className="truncate text-xs text-slate-500">
                     {previewReady && <>{activeDocumentTemplate ? `Лист «${templateDocumentPreview?.sheetName ?? activeDocumentTemplate.constructorConfig?.sheetName ?? activeDocumentTemplate.sheetNames?.[0] ?? 'Excel'}»: ` : ''}
-                    показаны первые {previewRows.length} из {journalRows.length}</>}
+                    показаны первые {previewRows.length} из {rowCount}</>}
                   </div>
                   </div>
                 </div>
@@ -1156,9 +1108,13 @@ export function DocumentsPage({
               <div ref={previewViewportRef} className={`min-w-0 overflow-hidden ${isPreviewFullscreen ? 'flex min-h-0 flex-1 flex-col' : ''}`}>
                 {generationDataQuery.isError ? (
                   <div role="alert" className="m-3 rounded-md border border-rose-200 bg-rose-50 p-3 text-sm text-rose-800">
-                    <p>Не удалось загрузить стыки для документа. Можно повторить загрузку или уточнить период.</p>
-                    <Button type="button" variant="outline" size="sm" className="mt-2" disabled={generationDataQuery.isFetching}
-                      onClick={() => void generationDataQuery.refetch()}>Повторить загрузку</Button>
+                    <p>Не удалось загрузить стыки для документа. Можно выбрать линию, изменить даты или повторить загрузку.</p>
+                    {templateChanged && <p>{generationDataQuery.error.message}</p>}
+                    <Button type="button" variant="outline" size="sm" className="mt-2" disabled={generationDataQuery.isFetching || isDocumentTemplatePending}
+                      onClick={() => {
+                        if (templateChanged) window.dispatchEvent(new Event(DOCUMENT_TEMPLATE_STORAGE_EVENT))
+                        else void generationDataQuery.refetch()
+                      }}>Повторить загрузку</Button>
                   </div>
                 ) : !previewReady ? <DocumentPreviewLoading /> : activeDocumentTemplate ? (
                   isTemplatePreviewLoading ? (
@@ -1171,7 +1127,7 @@ export function DocumentsPage({
                     <SpreadsheetDocumentPreview
                       preview={templateDocumentPreview}
                       previewedRows={previewRows.length}
-                      totalRows={journalRows.length}
+                      totalRows={rowCount}
                       scale={previewScale}
                       onScaleChange={setPreviewScale}
                       fullscreen={isPreviewFullscreen}
@@ -1181,7 +1137,7 @@ export function DocumentsPage({
                   )
                 ) : (
                   <div className="min-w-0 overflow-hidden">
-                    <BasePreviewTable rows={previewRows} totalRows={journalRows.length} />
+                    <BasePreviewTable rows={previewRows} totalRows={rowCount} />
                   </div>
                 )}
               </div>
@@ -1815,7 +1771,7 @@ function SystemDocumentsPanel({
                 <span className={`rounded px-1.5 py-0.5 text-[10px] ${
                   isActive ? 'bg-sky-100 text-sky-700' : 'bg-slate-100 text-slate-500'
                 }`}>
-                  {documentCount}
+                  {methodOptionsQuery.data ? documentCount : methodOptionsQuery.isError ? '—' : '…'}
                 </span>
               </button>
             )
@@ -2041,25 +1997,20 @@ function DocumentMultiFilter({
           />
         </label>
 
-        <div className="mt-2 max-h-44 overflow-auto rounded-md border border-slate-200 bg-white">
+        <div className="mt-2 flex max-h-44 flex-col overflow-hidden rounded-md border border-slate-200 bg-white">
           {filteredOptions.length > 0 ? (
-            filteredOptions.map((option) => {
-              const isSelected = selectedSet.has(option)
-              return (
-                <label
-                  key={option}
-                  className="flex min-h-8 cursor-pointer items-center gap-2 border-b border-slate-100 px-2.5 py-1.5 last:border-b-0 hover:bg-slate-50"
-                >
-                  <Checkbox
-                    checked={isSelected}
-                    onChange={() => toggleValue(option)}
-                  />
-                  <span className="min-w-0 flex-1 truncate text-xs font-medium text-slate-700" {...overflowTitle(option)}>
-                    {option}
-                  </span>
+            <DialogVirtualizedRows
+              items={filteredOptions}
+              estimateRowHeight={32}
+              footer={null}
+              getItemKey={option => option}
+              renderItem={option => (
+                <label className="flex min-h-8 cursor-pointer items-center gap-2 px-2.5 py-1.5 hover:bg-slate-50">
+                  <Checkbox checked={selectedSet.has(option)} onChange={() => toggleValue(option)} />
+                  <span className="min-w-0 flex-1 truncate text-xs font-medium text-slate-700" {...overflowTitle(option)}>{option}</span>
                 </label>
-              )
-            })
+              )}
+            />
           ) : (
             <div className="px-2.5 py-3 text-center text-xs text-slate-400">нет значений</div>
           )}

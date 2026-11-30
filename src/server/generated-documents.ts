@@ -1,7 +1,7 @@
 import { auditSql, auditInsertedSql } from './audit-functions'
 import { DOCUMENT_JOINTS_REVISION, documentJointCompositionColumn, documentJointCompositionSearch, needsDocumentJointCompositionFilter, withDocumentJointCompositionFilter } from './document-joint-composition'
 import { createServerFn } from '@tanstack/react-start'
-import { and, asc, count, eq, gt, inArray, max, min, sql } from 'drizzle-orm'
+import { and, asc, count, eq, gt, inArray, max, min, sql, type SQL } from 'drizzle-orm'
 
 import { requireDb } from '@/db'
 import { appSettings, generatedDocuments, generatedDocumentWeldJoints, weldJoints } from '@/db/schema'
@@ -23,6 +23,7 @@ import { PROJECT_SETTING_KEYS } from '@/lib/project-settings-remote'
 import type { WeldInput } from '@/lib/weld-fields'
 import type { WeldRowVersionTarget } from '@/lib/weld-row-version'
 import { calculateWdi, isSystemWdiMode, withSystemWdi } from '@/lib/wdi'
+import { compareWeldingJournalRows } from '@/lib/welding-journal-generation'
 import { attachGeneratedDocumentFields } from '@/server/generated-document-row-fields'
 import { attachPreHeatTreatmentControlRelations, attachPstoRepeatCycleRelations } from '@/server/heat-treatment-control-relations'
 import {
@@ -46,12 +47,13 @@ import {
   type GeneratedDocumentsTransaction,
 } from '@/server/generated-document-number-sequence'
 import {
-  lockAndAssertInteractiveWeldVersions,
+  assertExpectedInteractiveWeldVersions,
   lockInteractiveWeldRows,
 } from '@/server/weld-row-version'
 import { buildNumberArrayMatch } from '@/server/weld-request-utils'
+import { WELD_ROW_VERSION_SELECT } from './weld-server-shared'
 import { DOCUMENT_VERSION_SELECT } from './document-version'
-import type { DocumentHistoryGridRequest, DocumentHistoryGridResult } from '@/lib/document-history-grid'
+import { DOCUMENT_HISTORY_GRID_BLOCK_LIMIT, type DocumentHistoryGridRequest, type DocumentHistoryGridResult } from '@/lib/document-history-grid'
 import { generatedDocumentGridValue } from '@/lib/document-history-values'
 import { buildDocumentHistoryGridSql, documentHistoryTextSort, normalizeDocumentHistoryGridRequest, normalizeDocumentHistoryGridResult, withDocumentHistoryGridSearch } from './document-history-grid'
 
@@ -165,16 +167,63 @@ export function isGeneratedDocumentHistoryFilterKey(value: unknown): value is Ge
   return LAYERED_DOCUMENT_HISTORY_FILTER_KEYS.includes(value as GeneratedDocumentHistoryFilterKey)
 }
 
+function isStandardGeneratedHistory(types: readonly GeneratedDocumentType[]) {
+  return types.every(type => type === 'weldingJournal' || type === 'checklist' || type === 'zni')
+}
+
+// Dates, counts and formatted WDI contain only digits, punctuation and the
+// letters of the non-finite numeric values. For other text a manual registry
+// can match only the document itself or a project/subtitle/line of a member.
+function buildGeneratedHistorySearchScope(types: readonly GeneratedDocumentType[], query?: string, documentId?: number) {
+  const text = (query ?? '').trim().slice(0, 200).toLocaleLowerCase('ru-RU')
+  if (!text || documentId || !isStandardGeneratedHistory(types)) return
+  const formattedCharacters = '0123456789., :#+-naninfinity'
+  if ([...text].every(character => formattedCharacters.includes(character))) return
+  const contains = (value: SQL) => sql`position(${text} in lower(${value})) > 0`
+  // Probe at most a block plus one. A large matching line/project or many
+  // matching titles use the full aggregate; no business result is truncated.
+  const limit = DOCUMENT_HISTORY_GRID_BLOCK_LIMIT
+  const storageTypes = sql.param(types)
+  return sql`with history_search_joints as materialized (
+    select j.id from weld_joints j where ${contains(sql`j.project_title`)} or
+      ${contains(sql`j.subtitle_code`)} or ${contains(sql`j.line`)} limit ${limit + 1}
+  ), history_search_documents as materialized (
+    select d.id from generated_documents d where d.type = any(${storageTypes}::text[]) and (
+      ${contains(sql`d.title`)} or ${contains(sql`d.specialists -> 'first' ->> 'name'`)} or
+      ${contains(sql`d.specialists -> 'second' ->> 'name'`)} or d.id in (
+        select m.document_id from history_search_joints j join generated_document_weld_joints m on m.weld_joint_id = j.id
+      )) limit ${limit + 1}
+  ), history_search_scope as materialized (
+    select case when not exists (select 1 from generated_documents d where d.type = any(${storageTypes}::text[]) offset ${limit} limit 1) then false
+      when exists (select 1 from history_search_joints offset ${limit} limit 1) then false
+      else not exists (select 1 from history_search_documents offset ${limit} limit 1) end as narrow
+  )`
+
+}
+
+// Most documents have one project, subtitle and line. Read a single value
+// directly; keep individual substring checks across every multi-value field.
+const generatedTextSearch = Object.fromEntries(GENERATED_DOCUMENT_HISTORY_FILTER_KEYS.map(key => {
+  const column = sql.identifier('filter_' + key)
+  const isArray = key === 'project' || key === 'subtitle' || key === 'line'
+  return [key, (query: string) => {
+    const first = sql`position(${query} in lower((${column})[1])) > 0`
+    return isArray ? sql`case when cardinality(${column}) = 1 then ${first}
+      else exists (select 1 from unnest(${column}) as v(value) where position(${query} in lower(v.value)) > 0) end` : first
+  }] as const
+}))
+
 export async function loadRemoteGeneratedDocumentHistoryFilterOptions(
   data: ReturnType<typeof normalizeGeneratedDocumentHistoryFilterOptionsRequest>,
 ): Promise<SqlDocumentHistoryFilterOptionsResult> {
   const db = requireDb()
   const otherSettings = await loadGeneratedDocumentOtherSettings(db)
   const filterKeys = generatedDocumentHistoryFilterKeys(data.types)
+  const candidateScope = buildGeneratedHistorySearchScope(data.types, data.gridSearch, data.documentId)
   const baseQuery = withDocumentHistoryGridSearch(withDocumentJointCompositionFilter(
-    buildRemoteGeneratedDocumentHistoryBaseQuery(data, otherSettings), 'id',
+    buildRemoteGeneratedDocumentHistoryBaseQuery(data, otherSettings, candidateScope), 'id',
     data.types.some(isLayeredControlDocumentType) && needsDocumentJointCompositionFilter({ ...data, search: data.gridSearch })), data.gridSearch, filterKeys,
-    { jointComposition: query => documentJointCompositionSearch(query, 'id', 'search_documents') })
+    { ...(isStandardGeneratedHistory(data.types) && generatedTextSearch), jointComposition: query => documentJointCompositionSearch(query, 'id', 'search_documents') })
   const result = await db.execute(buildDocumentHistoryFilterOptionsSqlQuery({
     baseQuery,
     columnFilters: data.columnFilters,
@@ -211,11 +260,12 @@ function buildGeneratedDocumentHistoryGridSql(data: ReturnType<typeof normalizeG
     rowCount: sql`"rowCount"`, wdi: sql`"wdiTotal"`, updatedAt: sql`"updatedAt"`,
     period: sql`"periodFrom"`,
   })
+  const candidateScope = data.selectionOnly ? undefined : buildGeneratedHistorySearchScope(data.types, data.search, data.documentId)
   return buildDocumentHistoryGridSql({
-    baseQuery: withDocumentJointCompositionFilter(buildRemoteGeneratedDocumentHistoryBaseQuery(data, otherSettings), 'id',
+    baseQuery: withDocumentJointCompositionFilter(buildRemoteGeneratedDocumentHistoryBaseQuery(data, otherSettings, candidateScope), 'id',
       data.types.some(isLayeredControlDocumentType) && needsDocumentJointCompositionFilter(data)),
     columnFilters: data.columnFilters, filterKeys,
-    searchExpressions: { jointComposition: query => documentJointCompositionSearch(query, 'id', 'document_history') },
+    searchExpressions: { ...(isStandardGeneratedHistory(data.types) && generatedTextSearch), jointComposition: query => documentJointCompositionSearch(query, 'id', 'document_history') },
     output, request: data, idKind: 'generated', sortExpressions,
     displayColumns: (data.types?.some(isLayeredControlDocumentType) && !data.cells || data.cells?.columns.includes('jointComposition'))
       ? alias => documentJointCompositionColumn(alias, 'id') : undefined,
@@ -270,6 +320,26 @@ export async function loadRemoteGeneratedDocumentHistory(
 function buildRemoteGeneratedDocumentHistoryBaseQuery(
   data: Pick<ReturnType<typeof normalizeGeneratedDocumentHistoryRequest>, 'documentId' | 'types'>,
   otherSettings: OtherSettings,
+  candidateScope?: SQL,
+) {
+  const all = buildGeneratedHistoryRows(data, otherSettings)
+  if (!candidateScope) return all
+  // The unfiltered branch keeps its bulk join plan. An ID array on the other
+  // branch lets PostgreSQL use membership indexes for a short candidate list.
+  // Both branches, their selection and the final search share one snapshot.
+  const ids = sql`${generatedDocuments.id} = any(array(select id from history_search_documents))`
+  const selected = buildGeneratedHistoryRows(data, otherSettings, ids)
+  return sql`${candidateScope}
+    select * from (${all}) broad where not (select narrow from history_search_scope)
+    union all
+    select * from (${selected}) selected
+    where (select narrow from history_search_scope)`
+}
+
+function buildGeneratedHistoryRows(
+  data: Pick<ReturnType<typeof normalizeGeneratedDocumentHistoryRequest>, 'documentId' | 'types'>,
+  otherSettings: OtherSettings,
+  searchFilter?: SQL,
 ) {
   const currentWdi = buildCurrentWdiSqlExpression(otherSettings, {
     connectionType: weldJoints.connectionType,
@@ -368,12 +438,8 @@ function buildRemoteGeneratedDocumentHistoryBaseQuery(
         on ${generatedDocumentWeldJoints.documentId} = ${generatedDocuments.id}
       left join ${weldJoints}
         on ${weldJoints.id} = ${generatedDocumentWeldJoints.weldJointId}
-      where ${data.documentId
-        ? and(
-            inArray(generatedDocuments.type, data.types),
-            eq(generatedDocuments.id, data.documentId),
-          )
-        : inArray(generatedDocuments.type, data.types)}
+      where ${and(inArray(generatedDocuments.type, data.types),
+        data.documentId ? eq(generatedDocuments.id, data.documentId) : undefined, searchFilter)}
       group by ${generatedDocuments.id}
     ) as "document_aggregate"
   `
@@ -481,6 +547,36 @@ export const saveRemoteGeneratedDocuments = createServerFn({ method: 'POST' })
     })
   })
 
+export const saveDocumentGenerationSelection = createServerFn({ method: 'POST' })
+  .validator((data: { selection: import('./weld-contracts').DocumentGenerationSelection; revision: string; manualTitle: string }) => data)
+  .handler(async ({ data }) => {
+    await assertSecurityScope('documentGeneration')
+    const { readDocumentGenerationSelection, generationConflict } = await import('./document-generation-selection')
+    const { buildWeldingJournalSaveInputs, normalizeWeldingJournalDocumentTitle } = await import('@/lib/welding-journal-generation')
+    const { makeUniqueDocumentNames } = await import('@/lib/welding-journal-document-splitting')
+    const save = () => requireDb().transaction(async tx => {
+      const { plan, result, settings } = await readDocumentGenerationSelection(tx, data.selection, false)
+      if (!result.totalRows || result.revision !== data.revision) throw generationConflict()
+      const manualTitle = normalizeWeldingJournalDocumentTitle(data.manualTitle)
+      if (manualTitle) plan.titles = makeUniqueDocumentNames(plan.groups.map(() => manualTitle))
+      const sequence = await lockGeneratedDocumentNumberSequence(tx, plan.type)
+      const records = await saveGeneratedDocumentBatchInTransaction(tx, buildWeldingJournalSaveInputs(plan), sequence, settings)
+      await sequence.persist()
+      return { count: records.length, firstTitle: records[0].title }
+    }, { isolationLevel: 'repeatable read' })
+    // Disjoint selections can both be valid while competing for the same
+    // numbering counter. PostgreSQL 40001 guarantees the transaction rolled back.
+    for (let attempt = 0; ; attempt++) {
+      try {
+        return await save()
+      } catch (error) {
+        const cause = error as { cause?: { code?: string }; code?: string }
+        if ((cause?.cause?.code ?? cause?.code) !== '40001') throw error
+        if (attempt >= 1) throw generationConflict()
+      }
+    }
+  })
+
 export const getRemoteGeneratedDocumentSequence = createServerFn({ method: 'GET' })
   .validator((data: { type: GeneratedDocumentType }) => ({ type: requireGeneratedDocumentType(data?.type) }))
   .handler(async ({ data }) => {
@@ -533,11 +629,12 @@ async function saveGeneratedDocumentBatchInTransaction(
   otherSettings: OtherSettings,
 ): Promise<RemoteGeneratedDocument[]> {
   const selectedIds = [...new Set(data.flatMap((input) => input.weldJointIds))]
-  const currentRows = await lockAndAssertInteractiveWeldVersions(
-    tx,
-    selectedIds,
-    data.flatMap((input) => input.expectedVersions),
-  )
+  const currentRows = await tx.select({
+    id: weldJoints.id, line: weldJoints.line, joint: weldJoints.joint, rowVersion: WELD_ROW_VERSION_SELECT,
+    wdi: weldJoints.wdi, connectionType: weldJoints.connectionType,
+    d1: weldJoints.d1, d2: weldJoints.d2, t1: weldJoints.t1, t2: weldJoints.t2,
+  }).from(weldJoints).where(buildNumberArrayMatch(weldJoints.id, selectedIds)).orderBy(asc(weldJoints.id)).for('update')
+  assertExpectedInteractiveWeldVersions(selectedIds, data.flatMap(input => input.expectedVersions), currentRows)
   const currentRowsById = new Map(currentRows.map((row) => [row.id, row]))
   const existingAssignments: ExistingGeneratedDocumentAssignment[] = await tx
     .select({
@@ -802,15 +899,23 @@ export const getSavedDocumentCompositionPage = createServerFn({ method: 'GET' })
 
 export const getRemoteGeneratedDocumentRows = createServerFn({ method: 'GET' })
   .validator((data: { id: number }) => ({ id: requirePositiveId(data?.id, 'документа') }))
-  .handler(async ({ data }): Promise<WeldRow[]> => {
+  .handler(async ({ data }) => {
     await assertSecurityScope('entry')
-    return loadRemoteGeneratedDocumentRows(data.id)
+    const rows = await loadRemoteGeneratedDocumentRows(data.id)
+    if (rows.length <= 100) return rows
+    // Large histories exceed the RPC object serializer's reference limit. Project
+    // permissions before returning JSON, since middleware cannot inspect its body.
+    const { requireIdentity } = await import('./access-context')
+    const { redactOperationResult } = await import('./access-response')
+    const visible = redactOperationResult(await requireIdentity(), 'generated-documents.ts', 'getRemoteGeneratedDocumentRows', rows)
+    const { createDocumentRowsResponse } = await import('@/lib/generated-document-row-stream')
+    return createDocumentRowsResponse(visible)
   })
 
 export async function loadRemoteGeneratedDocumentRows(id: number): Promise<WeldRow[]> {
   return requireDb().transaction(async (db) => {
     const rows = await db
-      .select({ weld: weldJoints })
+      .select({ weld: weldJoints, type: generatedDocuments.type })
       .from(generatedDocumentWeldJoints)
       .innerJoin(
         generatedDocuments,
@@ -824,6 +929,9 @@ export async function loadRemoteGeneratedDocumentRows(id: number): Promise<WeldR
       .orderBy(asc(weldJoints.weldDate), asc(weldJoints.line), asc(weldJoints.joint))
     const otherSettings = await loadGeneratedDocumentOtherSettings(db)
     const currentRows = rows.map(({ weld }) => weld as unknown as WeldRow)
+    // The first rows promised by the manual preview use natural line and
+    // joint numbers. PostgreSQL's text collation can put F10 before F2.
+    if (isManualGeneratedDocumentType(rows[0]?.type)) currentRows.sort(compareWeldingJournalRows)
     const rowsWithControls = await attachPreHeatTreatmentControlRelations(
       isSystemWdiMode(otherSettings)
         ? currentRows.map((row) => withSystemWdi(row, otherSettings))
@@ -1139,16 +1247,17 @@ export async function refreshStaleGeneratedDocumentsInTransaction({
 }
 
 async function touchWeldingProfile(
-  db: Pick<ReturnType<typeof requireDb>, 'update'>,
+  db: Pick<GeneratedDocumentsTransaction, 'execute'>,
   weldJointIds: number[],
   now = new Date(),
 ) {
   const uniqueIds = [...new Set(weldJointIds)]
   if (uniqueIds.length === 0) return
-  await db
-    .update(weldJoints)
-    .set({ weldingUpdatedAt: now, updatedAt: now })
-    .where(buildNumberArrayMatch(weldJoints.id, uniqueIds))
+  // Document and membership writes above already verify the actor and record the
+  // audit trail. These two technical timestamps contribute no business fields.
+  await db.execute(sql`update ${weldJoints}
+    set welding_updated_at = ${now.toISOString()}, updated_at = ${now.toISOString()}
+    where ${buildNumberArrayMatch(weldJoints.id, uniqueIds)}`)
 }
 
 function requireGeneratedDocumentType(value: unknown): GeneratedDocumentType {

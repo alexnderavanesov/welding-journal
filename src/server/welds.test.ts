@@ -1,3 +1,4 @@
+import { buildRowIdListWhere } from './weld-server-shared'
 import { buildWeldReportPageFromRows, buildWeldColumnFilterOptionsFromRows } from './report-filter-reference.test-helper'
 import { getRkExposureSchemeState } from '@/lib/rk-exposure'
 import type { RkExposureTableSettings } from '@/lib/other-settings'
@@ -902,3 +903,17 @@ function row(values: Partial<WeldJoint>): WeldJoint {
     ...values,
   } as WeldJoint
 }
+
+
+it('binds the complete drilldown as one array for inclusion and exclusion', () => {
+  const dialect = new PgDialect()
+  const rowIds = Array.from({ length: 200000 }, (_, index) => index + 1)
+  for (const mode of ['include', 'exclude'] as const) {
+    const query = dialect.sqlToQuery(buildRowIdListWhere({ rowIds, mode }))
+    expect(query.params).toHaveLength(1)
+    expect(query.params[0]).toBe(rowIds)
+    expect(query.sql).toContain('= any($1::integer[])')
+    expect(query.sql.startsWith('not (')).toBe(mode === 'exclude')
+    expect(dialect.sqlToQuery(buildRowIdListWhere({ rowIds: [], mode })).sql).toBe(mode === 'include' ? 'false' : 'true')
+  }
+})

@@ -641,7 +641,7 @@ function hasFinalLnkResult(row: WeldInput, method: (typeof LNK_METHODS)[number])
 }
 
 function isFinalResult(value: unknown) {
-  const result = String(value ?? '').trim().toLocaleLowerCase('ru-RU')
+  const result = String(value ?? '').trim().toLowerCase()
   return result === 'годен' || result === 'ремонт' || result === 'вырез'
 }
 

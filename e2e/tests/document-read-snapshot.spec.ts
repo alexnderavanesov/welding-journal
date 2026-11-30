@@ -3,7 +3,7 @@ import { expect, test } from '@playwright/test'
 import { cleanupLineProgramProjects, withLineProgramFixture } from '../line-program-fixtures'
 import { readAcrossCommittedWrite } from '../interleaved-read'
 import { loadRemoteGeneratedDocumentRows } from '../../src/server/generated-documents'
-import { getDocumentGenerationData as raw_getDocumentGenerationData } from '../../src/server/weld-read'
+import { previewDocumentGeneration } from '../../src/server/document-generation-selection'
 
 const project = 'E2E document coherent source'
 test.afterEach(() => cleanupLineProgramProjects([project]))
@@ -22,7 +22,7 @@ for (const entry of ['history', 'generation'] as const) for (const action of ['c
   const expected = { id, line: 'OLD-LINE', jsrDocument: 'OLD-DOCUMENT',
     preHeatTreatmentControls: [expect.objectContaining({ conclusionName: 'OLD-VIK' })] }
   const read = () => entry === 'history' ? loadRemoteGeneratedDocumentRows(documentId)
-    : getDocumentGenerationData({ data: { projects: [project] } }).then(result => result.rows)
+    : preview({ type: 'weldingJournal', documentLabel: 'ЖСР', projects: [project] }).then(result => result.rows)
   expect(await read()).toEqual([expect.objectContaining(expected)])
   const snapshot = await readAcrossCommittedWrite(read,
     sql => sql.includes(entry === 'history' ? 'from "generated_document_weld_joints"' : 'from "weld_joints"') && sql.includes('"connection_type"'),
@@ -42,4 +42,4 @@ for (const entry of ['history', 'generation'] as const) for (const action of ['c
     preHeatTreatmentControls: [expect.objectContaining({ conclusionName: 'NEW-VIK' })] })])
 })
 
-const getDocumentGenerationData = asE2eOwner(raw_getDocumentGenerationData, 'documents.generate')
+const preview = asE2eOwner(previewDocumentGeneration, 'documents.generate')

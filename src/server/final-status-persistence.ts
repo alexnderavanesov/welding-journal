@@ -44,11 +44,25 @@ export async function persistCalculatedFinalStatuses(
     if (pendingChanges.length === 0) return
     const chunk = pendingChanges.splice(0, pendingChanges.length)
     changeCount += chunk.length
-    await auditSql(executor, [{ table: weldJoints, where: sql`${weldJoints.id} = any(${sql.param(chunk.map(change => change.id))}::integer[])` }], () => executor.execute(sql`
+    const ids = chunk.map(change => change.id)
+    const scope = [{ table: weldJoints, where: sql`${weldJoints.id} = any(${sql.param(ids)}::integer[])` }]
+    const first = chunk[0]
+    // Initial calculation often assigns the same status to a whole batch.
+    // Keep a single guarded UPDATE per batch, including for mixed histories.
+    if (chunk.length >= 1000 && chunk.every(row =>
+      row.previousFinalStatus === first.previousFinalStatus && row.finalStatus === first.finalStatus)) {
+      await auditSql(executor, scope, () => executor.execute(sql`
+        update ${weldJoints} set "final_status" = ${first.finalStatus}
+        where ${weldJoints.id} = any(${sql.param(ids)}::integer[])
+          and ${weldJoints.finalStatus} is not distinct from ${first.previousFinalStatus}
+      `))
+      return
+    }
+    await auditSql(executor, scope, () => executor.execute(sql`
       update ${weldJoints} as "target"
       set "final_status" = "changes"."final_status"
       from unnest(
-        ${sql.param(chunk.map(change => change.id))}::integer[],
+        ${sql.param(ids)}::integer[],
         ${sql.param(chunk.map(change => change.previousFinalStatus))}::text[],
         ${sql.param(chunk.map(change => change.finalStatus))}::text[]
       ) as "changes"("id", "previous_final_status", "final_status")

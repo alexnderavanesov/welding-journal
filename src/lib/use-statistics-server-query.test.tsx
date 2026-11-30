@@ -3,6 +3,7 @@ import { act, renderHook, waitFor } from '@testing-library/react'
 import { QueryClient, QueryClientProvider, focusManager, onlineManager } from '@tanstack/react-query'
 import { expect, it, vi } from 'vitest'
 import { useStatisticsServerQuery } from './use-statistics-server-query'
+import { packStatisticsResult } from './statistics-result-payload'
 import { scheduleWeldDataRefresh } from './weld-query-utils'
 import type { StatisticsServerRequest } from './statistics-server-summary'
 import { buildStatisticsServerResult } from './statistics-server-summary'
@@ -76,4 +77,29 @@ it('coalesces mounts, keeps stable keys, and refreshes only the active statistic
   } finally {
     hook.unmount(); client.clear(); focusManager.setFocused(undefined); onlineManager.setOnline(true)
   }
+})
+
+
+it('refreshes the same scope from the server and only reuses a byte-identical packed snapshot', async () => {
+  const client = new QueryClient({ defaultOptions: { queries: { gcTime: Infinity, retry: false } } })
+  const request: StatisticsServerRequest = { tab: 'lnk', unit: 'joints' }
+  const first = buildStatisticsServerResult({ rows: [], welderStamps: [], systemIndexSettings: DEFAULT_SYSTEM_INDEX_SETTINGS, request })
+  first.summary.methods[0].rowIds.good = [1, 2]
+  const changed = structuredClone(first)
+  changed.summary.methods[0].rowIds.good = [1, 3]
+  const packed = packStatisticsResult(first)
+  rpc.mockClear()
+  rpc.mockResolvedValueOnce(packed as never).mockResolvedValueOnce({ ...packed } as never).mockResolvedValueOnce(packStatisticsResult(changed) as never)
+  const wrapper = ({ children }: PropsWithChildren) => <QueryClientProvider client={client}>{children}</QueryClientProvider>
+  const hook = renderHook(() => useStatisticsServerQuery(request), { wrapper })
+  try {
+    await waitFor(() => expect(hook.result.current.isSuccess).toBe(true))
+    const previous = hook.result.current.data
+    await act(async () => { expect((await hook.result.current.refetch()).data).toBe(previous) })
+    await act(async () => { expect((await hook.result.current.refetch()).data).toEqual(changed) })
+    await waitFor(() => expect(hook.result.current.data).toEqual(changed))
+    expect(hook.result.current.data).not.toBe(previous)
+    expect(previous?.summary.methods[0].rowIds.good).toEqual([1, 2])
+    expect(rpc).toHaveBeenCalledTimes(3)
+  } finally { hook.unmount(); client.clear() }
 })

@@ -716,10 +716,16 @@ async function measureApplicationWorkflows({
     return { rows: usage.rowsCount, weldingTypes: usage.weldingTypes.length }
   })
   await record('documentGenerationOneProject', async () => {
-    const data = await weldRead.getDocumentGenerationData({
-      data: { projects: ['Project 01'] },
-    })
-    return { rows: data.rows.length, lines: data.scopeOptions.lines.length }
+    const { previewDocumentGeneration, loadDocumentGenerationScopeOptions } = await import('../src/server/document-generation-selection')
+    const { runWithAccess } = await import('../src/server/access-context')
+    // This isolated seed predates user accounts. Its local read-only measurement
+    // uses the same unredacted view as the historical owner benchmark.
+    const data = await runWithAccess({
+      id: 'benchmark', role: 'owner', name: 'Benchmark', email: 'benchmark@example.test', title: '', permissions: [], revision: 1,
+    }, 'getDocumentGenerationData', ['documents.generate'], () =>
+      previewDocumentGeneration({ projects: ['Project 01'], type: 'weldingJournal', documentLabel: 'ЖСР' }))
+    const scope = await loadDocumentGenerationScopeOptions()
+    return { rows: data.totalRows, previewRows: data.rows.length, lines: scope.lines.length }
   })
   await record('lnkContext', async () => {
     const rows = await weldRead.listWeldReportContextRows({ data: { report: 'lnk' } })

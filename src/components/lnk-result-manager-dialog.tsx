@@ -620,6 +620,7 @@ export function LnkResultManagerDialog({
                       onReplaceResult={onReplaceResult}
                       onClearResult={onClearResult}
                     />
+                  {resultSaveControls}
                   {(!selectedDocumentReference || (jointCount ?? 0) > 1) ? <details className="rounded-md border border-slate-200 bg-white p-3" open={!selectedConclusion || rootCauseTarget?.focus === 'name'}>
                     <summary className="cursor-pointer text-sm font-medium text-slate-700">
                       <span className="inline-flex items-center gap-2">Изменить заключение только этого стыка
@@ -692,7 +693,6 @@ export function LnkResultManagerDialog({
                   {selectedLayeredFeedback ? <p role={selectedLayeredFeedback.tone === 'error' ? 'alert' : 'status'} className={`mt-3 text-sm ${selectedLayeredFeedback.tone === 'error' ? 'text-rose-700' : 'text-emerald-700'}`}>
                     {selectedLayeredFeedback.message}
                   </p> : null}
-                  {resultSaveControls}
                   </ManagerEditSection>
                 </ManagerEditPanel>
               </div>

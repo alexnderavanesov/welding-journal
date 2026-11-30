@@ -1723,11 +1723,11 @@ function ControlStatisticsPanel({
   const lnkWaitingControl = lnkMethods.reduce((total, method) => total + method.waitingControl, 0)
   const lnkGood = lnkMethods.reduce((total, method) => total + method.good, 0)
   const lnkRejected = lnkMethods.reduce((total, method) => total + method.rejected, 0)
-  const lnkRowIds = useMemo(() => {
-    const merge = (field: keyof StatisticsMethodSummary['rowIds']) => isLnk ? mergeStatisticRowIds(lnkMethods.map(method => method.rowIds[field])) : []
-    return { requiredRequests: merge('requiredRequests'), createdRequests: merge('createdRequests'), requests: merge('requests'), closed: merge('closed'),
-      waitingRequest: merge('waitingRequest'), waitingControl: merge('waitingControl'), good: merge('good'), rejected: merge('rejected') }
-  }, [isLnk, lnkMethods])
+  // Only the clicked metric needs the sorted union of its method drilldowns.
+  const lnkRows = (field: keyof StatisticsMethodSummary['rowIds']): WorkflowRows => ({
+    metric: 'lnk-' + field,
+    groups: lnkMethods.map(method => method.rowIds[field]),
+  })
   const jointStateStatuses: ControlJointStateStatus[] = [
     { label: 'Годен', value: summary.good, unit, rowIds: stateRowIds.good },
     { label: 'Не годен', value: summary.rejected, unit, rowIds: stateRowIds.rejected },
@@ -1750,28 +1750,25 @@ function ControlStatisticsPanel({
             percent: summary.lnkRequestCoveragePercent,
             completed: summary.lnkCreatedRequests,
             total: summary.lnkRequiredRequests,
-            completedRowIds: lnkRowIds.createdRequests,
-            totalRowIds: lnkRowIds.requiredRequests,
+            completedRowIds: lnkRows('createdRequests'),
+            totalRowIds: lnkRows('requiredRequests'),
           }}
           closure={{
             percent: summary.lnkClosurePercent,
             completed: summary.lnkClosed,
             total: summary.lnkRequests,
-            completedRowIds: lnkRowIds.closed,
-            totalRowIds: lnkRowIds.requests,
+            completedRowIds: lnkRows('closed'),
+            totalRowIds: lnkRows('requests'),
           }}
           statuses={[
-            { label: 'Без заявки', value: lnkWaitingRequests, rowIds: lnkRowIds.waitingRequest, tone: 'amber' },
-            { label: 'Ожидает заключение', value: lnkWaitingControl, rowIds: lnkRowIds.waitingControl, tone: 'sky' },
-            { label: 'Годные', value: lnkGood, rowIds: lnkRowIds.good, tone: 'green' },
-            { label: 'Не годен', value: lnkRejected, rowIds: lnkRowIds.rejected, tone: 'rose' },
+            { label: 'Без заявки', value: lnkWaitingRequests, rowIds: lnkRows('waitingRequest'), tone: 'amber' },
+            { label: 'Ожидает заключение', value: lnkWaitingControl, rowIds: lnkRows('waitingControl'), tone: 'sky' },
+            { label: 'Годные', value: lnkGood, rowIds: lnkRows('good'), tone: 'green' },
+            { label: 'Не годен', value: lnkRejected, rowIds: lnkRows('rejected'), tone: 'rose' },
           ]}
           jointStateTotal={summary.totalRows}
           jointStateStatuses={jointStateStatuses}
-          onOpenRows={onOpenControlRows ? (ids, message) => {
-            const field = Object.entries(lnkRowIds).find(([, rows]) => rows === ids)?.[0]
-            onOpenControlRows(ids, message, field ? 'lnk-' + field : undefined)
-          } : undefined}
+          onOpenRows={onOpenControlRows}
           onOpenStateRows={onOpenStateRows}
           unit={unit}
         />
@@ -1925,10 +1922,16 @@ function ControlStatisticsPanel({
   )
 }
 
+type WorkflowRows = number[] | { metric: string; groups: number[][] }
+
+function hasWorkflowRows(rows: WorkflowRows) {
+  return Array.isArray(rows) ? rows.length > 0 : rows.groups.some(group => group.length > 0)
+}
+
 type ControlWorkflowStatus = {
   label: string
   value: number
-  rowIds: number[]
+  rowIds: WorkflowRows
   tone: 'amber' | 'sky' | 'rose' | 'green'
 }
 
@@ -2177,9 +2180,9 @@ function ControlWorkflowCard({
   title,
   unit,
 }: {
-  closure: { percent: number; completed: number; total: number; completedRowIds: number[]; totalRowIds: number[] }
+  closure: { percent: number; completed: number; total: number; completedRowIds: WorkflowRows; totalRowIds: WorkflowRows }
   control: 'lnk' | 'psto'
-  coverage: { percent: number; completed: number; total: number; completedRowIds: number[]; totalRowIds: number[] }
+  coverage: { percent: number; completed: number; total: number; completedRowIds: WorkflowRows; totalRowIds: WorkflowRows }
   jointStateStatuses: ControlJointStateStatus[]
   jointStateTotal: number
   onOpenRows?: StatisticsRowsOpenHandler
@@ -2192,8 +2195,11 @@ function ControlWorkflowCard({
 }) {
   const WorkflowIcon = control === 'psto' ? TimerReset : FlaskConical
   const openRows = onOpenRows
-    ? (rowIds: number[], label: string) =>
-        onOpenRows(rowIds, `Показаны стыки статистики «${title}: ${label}»: ${rowIds.length}.`)
+    ? (selection: WorkflowRows, label: string) => {
+        const ids = Array.isArray(selection) ? selection : mergeStatisticRowIds(selection.groups)
+        const key = Array.isArray(selection) ? undefined : selection.metric
+        onOpenRows(ids, `Показаны стыки статистики «${title}: ${label}»: ${ids.length}.`, key)
+      }
     : undefined
 
   return (
@@ -2297,14 +2303,14 @@ function WorkflowProgress({
 }: {
   completed: number
   completedLabel: string
-  completedRowIds: number[]
+  completedRowIds: WorkflowRows
   label: string
-  onOpenRows?: (rowIds: number[], label: string) => void
+  onOpenRows?: (rowIds: WorkflowRows, label: string) => void
   percent: number
   tone: 'sky' | 'emerald'
   total: number
   totalLabel: string
-  totalRowIds: number[]
+  totalRowIds: WorkflowRows
   unit: StatisticsUnit | 'positions'
 }) {
   const barClass = tone === 'emerald' ? 'bg-emerald-500' : 'bg-sky-500'
@@ -2327,8 +2333,8 @@ function WorkflowProgress({
   )
 }
 
-function WorkflowInlineLink({ label, onClick, rowIds, value }: { label: string; onClick?: () => void; rowIds: number[]; value: string }) {
-  if (!onClick || rowIds.length === 0) return <span>{label}: <strong className="text-slate-700">{value}</strong></span>
+function WorkflowInlineLink({ label, onClick, rowIds, value }: { label: string; onClick?: () => void; rowIds: WorkflowRows; value: string }) {
+  if (!onClick || !hasWorkflowRows(rowIds)) return <span>{label}: <strong className="text-slate-700">{value}</strong></span>
   return (
     <button type="button" className="inline-flex items-center gap-1 hover:text-sky-700" onClick={onClick}>
       {label}: <strong className="text-slate-700">{value}</strong><ArrowUpRight className="h-3 w-3" />
@@ -2343,8 +2349,8 @@ function WorkflowStatusButton({ label, onOpen, rowIds, tone, unit, value }: Cont
     rose: 'border-rose-100 bg-rose-50/65 text-rose-800',
     green: 'border-emerald-100 bg-emerald-50/65 text-emerald-800',
   }[tone]
-  const content = <><span className="min-w-0 font-medium leading-5">{label}</span><strong className="text-base tabular-nums">{formatStatisticValue(value, unit)}</strong>{rowIds.length > 0 ? <ArrowUpRight className="h-3.5 w-3.5" /> : null}</>
-  return onOpen && rowIds.length > 0 ? (
+  const content = <><span className="min-w-0 font-medium leading-5">{label}</span><strong className="text-base tabular-nums">{formatStatisticValue(value, unit)}</strong>{hasWorkflowRows(rowIds) ? <ArrowUpRight className="h-3.5 w-3.5" /> : null}</>
+  return onOpen && hasWorkflowRows(rowIds) ? (
     <button type="button" className={cn('grid min-h-12 grid-cols-[1fr_auto_auto] items-center gap-2 rounded-md border px-3 py-2.5 text-left text-sm transition-colors hover:brightness-95', toneClass)} onClick={onOpen}>{content}</button>
   ) : (
     <div className={cn('grid min-h-12 grid-cols-[1fr_auto] items-center gap-2 rounded-md border px-3 py-2.5 text-sm', toneClass)}>{content}</div>
