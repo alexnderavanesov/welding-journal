@@ -13,7 +13,7 @@ import {
   isDispatcherTaskDirectlyRelatedToJoint,
 } from '@/lib/dispatcher-task-row-codes'
 import { getRepeatedJointTaskTitle } from '@/lib/dispatcher-text'
-import type { RepeatedJointTask, WeldRow } from '@/lib/dispatcher-types'
+import { isLineScopedDispatcherTask, type RepeatedJointTask, type WeldRow } from '@/lib/dispatcher-types'
 
 type LinePictureOverviewProps = {
   row: WeldRow
@@ -192,7 +192,7 @@ function toggleSetValue(values: Set<string>, value: string) {
 function countAffectedJoints(tasks: readonly RepeatedJointTask[]) {
   const rowIds = new Set<number>()
   for (const task of tasks) {
-    if (task.kind === 'line-consistency') continue
+    if (task.kind === 'line-consistency' && isLineScopedDispatcherTask(task)) continue
     if (task.kind === 'percentage-line-control' && task.targetRowIds?.length) {
       for (const rowId of task.targetRowIds) rowIds.add(rowId)
       continue

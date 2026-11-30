@@ -1,13 +1,13 @@
 import { expect, test, type Request } from '@playwright/test'
 import { withE2eDatabase } from '../database'
-import { cleanupLineProgramProjects } from '../line-program-fixtures'
+import { cleanupLineProgramProjects, withLineProgramFixture } from '../line-program-fixtures'
 import { rpcName } from '../rpc'
 
 const project = 'E2E PREPAGE'
 test.afterEach(() => cleanupLineProgramProjects([project]))
 
 test('до ТО: страницы, поиск за первой страницей, совместные фильтры и повтор после ошибки', async ({ page }) => {
-  await withE2eDatabase(async db => {
+  await withLineProgramFixture(async db => {
     await db.query(`insert into weld_joints(project_title,subtitle_code,line,joint,weld_date,connection_type,has_vik,
       officiality,revision_actuality,vik_request,vik_request_date,vik_result,vik_conclusion,vik_conclusion_date)
       select $1,'PREPAGE','PREPAGE-L1','F'||lpad(n::text,3,'0'),'2026-09-01','С17','да',

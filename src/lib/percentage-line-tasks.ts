@@ -46,7 +46,7 @@ export function buildPercentageLineControlTasks(
       if (!sampleRow) continue
 
       if (!lineSummary.support && lineSummary.percent > 0 && lineSummary.percent < 100 && stampSummary.officialJointCount > 0 && participatingStampCount > 1 && stampSummary.key !== firstStampSummaryKey) {
-        tasks.push(buildNewWelderTask(sampleRow, stampSummary, lineSummary.stamps.length))
+        tasks.push(buildNewWelderTask(sampleRow, stampSummary, participatingStampCount))
       }
 
       if (stampSummary.missingControls > 0) {
@@ -68,7 +68,7 @@ export function buildPercentageLineControlTasks(
           kind: 'percentage-line-control', issue, demandKind: 'pvk',
           key: `percentage-line-control:pvk:${issue}:${stampSummary.key}:${demand.required}:${demand.coveredRowIds.length}`,
           row: sampleRow, projectTitle: stampSummary.projectTitle, subtitleCode: stampSummary.subtitleCode,
-          line: stampSummary.line, stamp: stampSummary.stamp,
+          line: stampSummary.line, stamp: stampSummary.stamp, controlPercent: demand.percent,
           title: issue === 'missing' ? 'Назначить ПВК по программе линии' : 'Проверить лишний ПВК',
           details: `${lineSummary.support ? 'Опоры · ' : ''}Линия ${stampSummary.line}${stampSummary.stamp ? `, клеймо ${stampSummary.stamp}` : ', по всей линии'}. ПВК ${demand.percent}%: расчётная норма ${demand.required}, к закрытию с учётом доступных стыков ${demand.actionableRequired}, зачтено ${demand.coveredRowIds.length}, выполнено ${demand.completedRowIds.length}. ${issue === 'missing' ? 'Доступный недобор' : 'Лишние назначения'}: ${count}. ${lineSummary.support ? 'Одна физическая опора с ремонтами занимает одно место; обязательные методы ремонта сохраняются.' : 'Сопутствующий ПВК, необходимый для послойной замены, защищён.'}`,
           targetRowIds: issue === 'missing' ? demand.candidateRowIds : demand.excessRowIds,
@@ -101,7 +101,7 @@ function buildNewWelderTask(
 ): PercentageLineControlTask {
   const detailParts = [
     `Линия ${summary.line}, контроль ${summary.percent}%, новое клеймо ${summary.stamp}.`,
-    `На процентной линии уже участвует ${lineStampCount} официальных клейм. Каждый новый сварщик увеличивает минимальный объем контроля по этой линии.`,
+    `На процентной линии уже участвует ${lineStampCount} официальных клейм. Базовый объём контроля рассчитывается отдельно по каждому официальному клейму.`,
     `По клейму ${summary.stamp} сейчас сварено ${summary.officialJointCount} стык(ов), базово требуется ${summary.baseRequiredControls} стык(ов) контроля.`,
     'Проверь, не ошибочно ли указано официальное клеймо. Если клеймо верное, можно принять это предупреждение.',
   ]
@@ -115,6 +115,7 @@ function buildNewWelderTask(
     subtitleCode: summary.subtitleCode,
     line: summary.line,
     stamp: summary.stamp,
+    controlPercent: summary.percent,
     title: 'Новый сварщик на процентной линии',
     details: detailParts.join(' '),
     requiredControls: summary.requiredControls,
@@ -156,6 +157,7 @@ function buildMissingControlTask(row: WeldRow, summary: PercentageLineStampSumma
     subtitleCode: summary.subtitleCode,
     line: summary.line,
     stamp: summary.stamp,
+    controlPercent: summary.percent,
     title,
     details: detailParts.join(' '),
     targetRowIds: summary.missingCandidateRowIds,
@@ -188,6 +190,7 @@ function buildExcessControlTask(row: WeldRow, summary: PercentageLineStampSummar
     subtitleCode: summary.subtitleCode,
     line: summary.line,
     stamp: summary.stamp,
+    controlPercent: summary.percent,
     title: 'Проверить лишний контроль процентной линии',
     details: detailParts.join(' '),
     targetRowIds: summary.excessCandidateRowIds,
@@ -218,6 +221,7 @@ function buildRejectedRowsControlTask(row: WeldRow, summary: PercentageLineStamp
     subtitleCode: summary.subtitleCode,
     line: summary.line,
     stamp: summary.stamp,
+    controlPercent: summary.percent,
     title: 'Проверить официальность на процентной линии',
     details: detailParts.join(' '),
     targetRowIds: summary.rejectedRowIds,
@@ -251,6 +255,7 @@ function buildSuspendWelderTask(
     subtitleCode: summary.subtitleCode,
     line: summary.line,
     stamp: summary.stamp,
+    controlPercent: summary.percent,
     title: 'Отстранить сварщика от работы',
     details: detailParts.join(' '),
     targetRowIds: summary.rejectedRowIds,

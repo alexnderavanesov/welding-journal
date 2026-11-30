@@ -3,6 +3,7 @@ import { get, type ClientRequest } from 'node:http'
 import type { Socket } from 'node:net'
 
 function expectedTestOrigin() {
+  if (process.env.E2E_DATABASE_PROFILE === 'precommit-performance') return 'http://127.0.0.1:3177'
   return process.env.E2E_DATABASE_PROFILE === 'release-access' ? 'http://127.0.0.1:3115' : 'http://127.0.0.1:3100'
 }
 

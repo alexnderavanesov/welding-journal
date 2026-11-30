@@ -1,4 +1,12 @@
-import { lazy, memo, Suspense, useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
+import { useWorkspaceNavigation, useWorkspaceParam } from '@/lib/workspace-navigation'
+import { deepEqual } from '@tanstack/react-router'
+import { useSearchHistory } from '@/lib/use-search-history'
+import { useStableEventCallback } from '@/lib/use-stable-event-callback'
+import { useWorkspaceFormGuard, useWorkspaceText, workspaceRecordId } from '@/lib/use-workspace-form-navigation'
+import { useAccess } from '@/lib/security-context'
+import { getTodayIsoDate } from '@/lib/date-format'
+import { createEmptyWelderStampFilters, filterWelderStampRecords } from '@/lib/welder-stamp-filters'
+import { memo, useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
 import { FileText, Plus, Stamp, UsersRound } from 'lucide-react'
 import { DialogHeader } from '@/components/dialog-header'
 import { ReportPageHeader } from '@/components/report-page-header'
@@ -11,12 +19,11 @@ import { WelderStampsRecordsTable } from '@/components/welder-stamps-records-tab
 import { WelderStampSuspensionsPanel } from '@/components/welder-stamp-suspensions-panel'
 import { hasWelderStampRangeFilters } from '@/lib/welder-stamp-filters'
 import {
-  buildWelderStampRegistrySummary,
-  matchesWelderStampRegistryStatus,
+  groupWelderStampRecordsByStatus,
   type WelderStampRegistryStatus,
 } from '@/lib/welder-stamp-registry-summary'
 import type { WelderStampFilters, WelderStampRecord, WelderStampSuspensionRecord } from '@/lib/welder-stamp-types'
-import { getReferenceTab } from '@/lib/reference-navigation'
+import { WelderStampExpandedDetails } from './welder-stamp-detail-panel'
 
 export type WelderStampsRegistryProps = {
   onTasksVisibilityChange?: (visible: boolean) => void
@@ -68,19 +75,40 @@ const REGISTRY_TABS = [
   { id: 'technologyCards', label: 'Технологические карты', Icon: FileText },
 ] as const
 
-const TechnologyCardsRegistry = lazy(() => import('@/components/technology-cards-registry').then(module => ({ default: module.TechnologyCardsRegistry })))
+const stampRangeFields = Object.keys(createEmptyWelderStampFilters()) as (keyof WelderStampFilters)[]
+const stampLocationKeys = ['tab', 'stamp', 'stampView', 'panel', 'permit', ...stampRangeFields]
+
+type CardsRegistryComponent = typeof import('./technology-cards-registry')['TechnologyCardsRegistry']
 
 export function WelderStampsRegistry({ header, taskPanels, onTasksVisibilityChange, ...props }: WelderStampsRegistryProps & { header?: ReactNode; taskPanels?: ReactNode }) {
-  const [activeTab, setActiveTab] = useState<typeof REGISTRY_TABS[number]['id']>(() => getReferenceTab(window.location.search))
-  const [cardsOpened, setCardsOpened] = useState(false)
+  const [activeTab] = useWorkspaceParam('tab', REGISTRY_TABS.map(tab => tab.id), 'registry')
+  const { params, update } = useWorkspaceNavigation(['q', 'filter'])
+  const filtersByTab = useRef(new Map<string, { q: string | null; filter: string | null }>())
+  function setActiveTab(tab: typeof activeTab) {
+    if (tab === activeTab) return
+    filtersByTab.current.set(activeTab, { q: params.get('q'), filter: params.get('filter') })
+    const filters = filtersByTab.current.get(tab)
+    update({ tab, q: filters?.q ?? null, filter: filters?.filter ?? null, card: null, specialist: null, panel: null, permit: null })
+  }
+  const [CardsRegistry, setCardsRegistry] = useState<CardsRegistryComponent>()
+  const [cardsFailure, setCardsFailure] = useState<{ cause: unknown } | null>(null)
   const [registryOpened, setRegistryOpened] = useState(activeTab === 'registry')
   useEffect(() => { if (activeTab === 'registry') setRegistryOpened(true) }, [activeTab])
   useEffect(() => { onTasksVisibilityChange?.(activeTab === 'registry') }, [activeTab, onTasksVisibilityChange])
-  useEffect(() => { if (activeTab === 'technologyCards') setCardsOpened(true) }, [activeTab])
+  useEffect(() => {
+    if (activeTab !== 'technologyCards' || CardsRegistry) return
+    let active = true
+    // Commit the loaded tab immediately, including during same-route history updates.
+    void import('./technology-cards-registry').then(module => {
+      if (active) setCardsRegistry(() => module.TechnologyCardsRegistry)
+    }, cause => { if (active) setCardsFailure({ cause }) })
+    return () => { active = false }
+  }, [activeTab, CardsRegistry])
   useEffect(() => {
     if ((props.suspensionEditorOpenSignal ?? 0) > 0) setActiveTab('registry')
   }, [props.suspensionEditorOpenSignal])
 
+  if (activeTab === 'technologyCards' && cardsFailure) throw cardsFailure.cause
   return (
     <div className="min-w-0 space-y-4">
       <div role="tablist" aria-label="Разделы справочников" className="sticky top-0 z-40 flex h-14 gap-1 overflow-x-auto rounded-lg border border-slate-200 bg-white p-1.5 shadow-sm shadow-slate-100">
@@ -113,7 +141,8 @@ export function WelderStampsRegistry({ header, taskPanels, onTasksVisibilityChan
         </div>}
       </div>
       <div id="stamp-panel-technologyCards" role="tabpanel" aria-labelledby="stamp-tab-technologyCards" hidden={activeTab !== 'technologyCards'}>
-        {cardsOpened && <Suspense fallback={<p className="text-sm text-slate-500">Загрузка ТК…</p>}><TechnologyCardsRegistry active={activeTab === 'technologyCards'} /></Suspense>}
+        {CardsRegistry ? <CardsRegistry active={activeTab === 'technologyCards'} /> :
+          activeTab === 'technologyCards' ? <p role="status" className="text-sm text-slate-500">Загрузка ТК…</p> : null}
       </div>
     </div>
   )
@@ -122,17 +151,17 @@ export function WelderStampsRegistry({ header, taskPanels, onTasksVisibilityChan
 const MemoizedWelderStampsRegistryContent = memo(WelderStampsRegistryContent)
 
 function WelderStampsRegistryContent({
-  records,
+  records: suppliedRecords,
   allRecords,
   suspensionRecords,
   draft,
   suspensionDraft,
   suspensionEditorOpenSignal = 0,
-  search,
-  filters,
+  search: suppliedSearch,
+  filters: suppliedFilters,
   editingId,
-  onSearchChange,
-  onFiltersChange,
+  onSearchChange: notifySearch,
+  onFiltersChange: notifyFilters,
   onDraftChange,
   onSuspensionDraftChange,
   onSave,
@@ -148,22 +177,57 @@ function WelderStampsRegistryContent({
   onDelete,
   onDeleteSuspension,
 }: WelderStampsRegistryProps) {
-  const [isEditorOpen, setIsEditorOpen] = useState(false)
+  const {params,update} = useWorkspaceNavigation(stampLocationKeys)
+  const {can}=useAccess()
+  const canEdit = can('references.edit')
+  const selectedRecordId=workspaceRecordId(params.get('stamp'))
+  const current = useMemo(() => selectedRecordId ? allRecords.find(record => record.id === selectedRecordId) : undefined, [allRecords, selectedRecordId])
+  const active=!params.has('tab') || params.get('tab')==='registry'
+  const [search, setSearch] = useWorkspaceText('stampQ')
+  const rangeValues = JSON.stringify(Object.fromEntries(stampRangeFields.map(key => [key, params.get(key) ?? ''])))
+  const filters = useMemo(() => JSON.parse(rangeValues) as WelderStampFilters, [rangeValues])
+  const suppliedMatches=search===suppliedSearch && Object.entries(filters).every(([k,v])=>suppliedFilters[k as keyof WelderStampFilters]===v)
+  const records=useMemo(()=>suppliedMatches ? suppliedRecords:filterWelderStampRecords(allRecords,search,filters),[suppliedMatches,search,filters,allRecords,suppliedRecords])
+  useEffect(()=>{if(active && search!==suppliedSearch)notifySearch(search)},[active,search,suppliedSearch,notifySearch])
+  useEffect(()=>{if(active && Object.entries(filters).some(([k,v])=>suppliedFilters[k as keyof WelderStampFilters]!==v))notifyFilters(filters)},[active,filters,suppliedFilters,notifyFilters])
+  const onSearchChange=(q:string)=>{ notifySearch(q);setSearch(q) }
+  const rangeHistory = useSearchHistory(rangeValues)
+  const onFiltersChange = (next: WelderStampFilters) => {
+    notifyFilters(next)
+    const cleared = (Object.keys(next) as (keyof WelderStampFilters)[]).some(key => filters[key] && !next[key])
+    const replace = rangeHistory.replace(cleared ? '' : JSON.stringify(next))
+    update(Object.fromEntries(Object.entries(next).map(([key, value]) => [key, value || null])), { replace })
+  }
+  const creating=params.get('panel')==='new-stamp'
+  const isEditorOpen=active && canEdit && (creating || params.get('stampView')==='edit' && !!current)
+  const editorIdentity=isEditorOpen ? creating?'new':String(selectedRecordId) : ''
+  const opened = useRef('')
+  const [originalDraft, setOriginalDraft] = useState<WelderStampRecord | null>(null)
+
   const [isEditorSaving, setIsEditorSaving] = useState(false)
   const editorSavingRef = useRef(false)
-  const [selectedRecordId, setSelectedRecordId] = useState<number | null>(null)
-  const [statusFilter, setStatusFilter] = useState<WelderStampRegistryStatus>('all')
-  const [editorFocusPermitId, setEditorFocusPermitId] = useState<string | null>(null)
+  const [statusFilter,setStatusFilter]=useWorkspaceParam('stampFilter',WELDER_STAMP_STATUS_OPTIONS.map(option=>option.id),'all')
+  const editorFocusPermitId=params.get('permit')
+  const dirtyEditor = isEditorOpen && originalDraft !== null && !deepEqual(originalDraft, draft)
+  const allowLeave=useWorkspaceFormGuard(dirtyEditor,isEditorSaving,['tab','stamp','stampView','panel'])
+  function rememberDraft() {
+    if (!originalDraft) setOriginalDraft(draft)
+  }
+  useEffect(()=>{
+    if (opened.current===editorIdentity) return
+    opened.current = editorIdentity
+    setOriginalDraft(null)
+    if (creating && isEditorOpen) onReset()
+    else if (isEditorOpen && current) onEdit(current)
+  },[editorIdentity,current,creating,isEditorOpen,onReset,onEdit])
   const hasRangeFilters = hasWelderStampRangeFilters(filters)
   const hasSearchOrRangeFilters = Boolean(search.trim()) || hasRangeFilters
-  const registrySummary = useMemo(
-    () => buildWelderStampRegistrySummary(records, { suspensions: suspensionRecords }),
-    [records, suspensionRecords],
+  const today = getTodayIsoDate()
+  const recordsByStatus = useMemo(
+    () => groupWelderStampRecordsByStatus(records, { suspensions: suspensionRecords, today }),
+    [records, suspensionRecords, today],
   )
-  const visibleRecords = useMemo(
-    () => records.filter((record) => matchesWelderStampRegistryStatus(record, statusFilter, { suspensions: suspensionRecords })),
-    [records, statusFilter, suspensionRecords],
-  )
+  const visibleRecords = recordsByStatus[statusFilter]
   const suspensionStampOptions = useMemo(
     () =>
       Array.from(
@@ -178,27 +242,12 @@ function WelderStampsRegistryContent({
 
 
 
-  useEffect(() => {
-    if (selectedRecordId !== null && !visibleRecords.some((record) => record.id === selectedRecordId)) setSelectedRecordId(null)
-  }, [selectedRecordId, visibleRecords])
-
-  function openCreateDialog() {
-    onReset()
-    setEditorFocusPermitId(null)
-    setIsEditorOpen(true)
-  }
-
-  const openEditDialog = useCallback((record: WelderStampRecord, focusPermitId?: string) => {
-    onEdit(record)
-    setEditorFocusPermitId(focusPermitId ?? null)
-    setIsEditorOpen(true)
-  }, [onEdit])
-
+  function openCreateDialog() { update({tab:'registry',panel:'new-stamp',stampView:null,permit:null}) }
+  const openEditDialog=useCallback((record:WelderStampRecord,focusPermitId?:string)=>{
+    if(canEdit) update({tab:'registry',stamp:String(record.id),stampView:'edit',panel:null,permit:focusPermitId??null})
+  },[canEdit,update])
   function closeEditorDialog() {
-    if (editorSavingRef.current) return
-    setIsEditorOpen(false)
-    setEditorFocusPermitId(null)
-    onReset()
+    if (!editorSavingRef.current) update({panel:null,stampView:null,permit:null})
   }
 
   async function saveAndCloseEditorDialog() {
@@ -207,7 +256,7 @@ function WelderStampsRegistryContent({
     setIsEditorSaving(true)
     try {
       const saved = await onSave()
-      if (saved) setIsEditorOpen(false)
+      if (saved) { allowLeave(); update({panel:null,stampView:null,permit:null}) }
       return saved
     } finally {
       editorSavingRef.current = false
@@ -215,15 +264,9 @@ function WelderStampsRegistryContent({
     }
   }
 
-  const selectRecord = useCallback((record: WelderStampRecord) => {
-    setSelectedRecordId(current => current === record.id ? null : record.id)
-  }, [])
-
-  const deleteRecord = useCallback((id: number) => {
-    onDelete(id)
-    setSelectedRecordId(current => current === id ? null : current)
-  }, [onDelete])
-
+  const selectRecord = useStableEventCallback((record: WelderStampRecord) => {
+    update({ tab: 'registry', stamp: record.id === selectedRecordId ? null : String(record.id), stampView: null })
+  })
   return (
     <section className="w-full min-w-0 max-w-full space-y-4 overflow-hidden rounded-md border border-slate-200 bg-white p-4 shadow-sm shadow-slate-100">
       <div className="flex flex-wrap items-start justify-between gap-3">
@@ -233,13 +276,13 @@ function WelderStampsRegistryContent({
             Здесь хранятся клейма НАКС, внутренние клейма и допуски по способу сварки, группе материалов, диаметрам и сроку действия.
           </p>
         </div>
-        <Button type="button" onClick={openCreateDialog}>
+        <Button type="button" disabled={!canEdit} onClick={openCreateDialog}>
           <Plus className="mr-2 h-4 w-4" />
           Добавить клеймо
         </Button>
       </div>
 
-      <WelderStampsFiltersPanel search={search} filters={filters} onSearchChange={onSearchChange} onFiltersChange={onFiltersChange} />
+      <WelderStampsFiltersPanel search={search} filters={filters} onSearchChange={onSearchChange} onFiltersChange={onFiltersChange} onFieldBlur={rangeHistory.finish} />
 
       <div className="grid gap-2 sm:grid-cols-2 lg:grid-cols-3 2xl:grid-cols-7" aria-label="Сводка по состоянию клейм">
         {WELDER_STAMP_STATUS_OPTIONS.map((option) => {
@@ -258,12 +301,20 @@ function WelderStampsRegistryContent({
               }`}
             >
               <span className="min-w-0 break-words text-xs font-semibold leading-4">{option.label}</span>
-              <span className="text-lg font-semibold tabular-nums">{registrySummary[option.id]}</span>
+              <span className="text-lg font-semibold tabular-nums">{recordsByStatus[option.id].length}</span>
             </button>
           )
         })}
       </div>
 
+      {active && current && !visibleRecords.some(record => record.id === current.id) && <div>
+        <div className="mb-2 flex items-center justify-between text-sm text-slate-600">
+          Выбранное клеймо за пределами текущего отбора
+          <Button size="sm" variant="ghost" onClick={() => selectRecord(current)}>Скрыть карточку</Button>
+        </div>
+        <WelderStampExpandedDetails record={current} onEdit={openEditDialog} onArchive={onArchive} onRestore={onRestore}
+          onArchivePermit={onArchivePermit} onRestorePermit={onRestorePermit} onDelete={onDelete} />
+      </div>}
       <div
         role="region"
         aria-label="Таблица клейм — горизонтальная прокрутка"
@@ -281,13 +332,15 @@ function WelderStampsRegistryContent({
           onRestore={onRestore}
           onArchivePermit={onArchivePermit}
           onRestorePermit={onRestorePermit}
-          onDelete={deleteRecord}
+          onDelete={onDelete}
         />
       </div>
 
       <div className="space-y-4 border-t border-slate-200 pt-4">
         <WelderStampSuspensionsPanel
-          records={suspensionRecords}
+          records={current && params.get('stampView') === 'suspensions' ? suspensionRecords.filter(s=>s.naksStamp===current.naksStamp) : suspensionRecords}
+          expandForStamp={!!current && params.get('stampView')==='suspensions'}
+          onExpandForStamp={current ? open=>update({stampView:open?'suspensions':null}) : undefined}
           stampOptions={suspensionStampOptions}
           draft={suspensionDraft}
           openEditorSignal={suspensionEditorOpenSignal}
@@ -299,6 +352,11 @@ function WelderStampsRegistryContent({
         />
       </div>
 
+      {active && params.has('stamp') && !current && <p role="status">
+        {allRecords.length ? 'Клеймо по ссылке не найдено.' : 'Клеймо по ссылке пока не найдено.'}
+        {' '}<button type="button" className="underline" onClick={() => update({ stamp: null, stampView: null, permit: null })}>Закрыть карточку</button>
+      </p>}
+      {active && (creating || params.get('stampView') === 'edit') && !canEdit && <p role="status">Доступ к редактированию клейм не предоставлен.</p>}
       {isEditorOpen ? (
         <LargeDialogShell onEscape={closeEditorDialog} maxWidthClassName="max-w-[1080px]" maxHeightClassName="max-h-[90vh]" overlayClassName="z-[80] bg-slate-950/30">
           <DialogHeader
@@ -315,9 +373,9 @@ function WelderStampsRegistryContent({
               editingId={editingId}
               initialFocusPermitId={editorFocusPermitId}
               records={allRecords}
-              onDraftChange={onDraftChange}
+              onDraftChange={(key, value) => { rememberDraft(); onDraftChange(key, value) }}
               onSave={saveAndCloseEditorDialog}
-              onReset={onReset}
+              onReset={() => { rememberDraft(); onReset() }}
             />
             </fieldset>
           </div>

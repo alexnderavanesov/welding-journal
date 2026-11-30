@@ -1,4 +1,4 @@
-import { memo, useLayoutEffect, useRef } from 'react'
+import { memo, useLayoutEffect, useMemo, useRef } from 'react'
 import { schemeDimensionEnds, type SchemeDimension, type SchemeAnchor } from '@/lib/line-schemes'
 import type { PdfCamera } from '@/lib/line-scheme-pdf-camera'
 import { formatSchemeDistance, schemeDimensionGeometry, schemeDimensionStyle, groupSchemeDimensionPaths, SCHEME_DIMENSION_EXTENT, SCHEME_POINT_PREVIEW } from '@/lib/line-scheme-dimensions'
@@ -12,12 +12,13 @@ type Props = { dimensions: SchemeDimension[]; anchors: SchemeAnchor[]; camera: P
  * precise, counter-rotated positioning as markers. Drag previews update only
  * dimensions connected to the moving point, once per animation frame. */
 export const LineSchemeDimensions = memo(function LineSchemeDimensions({ dimensions, anchors, camera, editable, editing, onMenu, onEdit, onMove }: Props) {
-  const root = useRef<HTMLDivElement>(null), pointsById = new Map(anchors.map(point => [point.key, point]))
-  const geometries = dimensions.flatMap(item => {
-    const a = pointsById.get(schemeDimensionEnds(item)[0]), b = pointsById.get(schemeDimensionEnds(item)[1])
-    return a && b ? [{ style: schemeDimensionStyle(item), geometry: schemeDimensionGeometry(a, b, item) }] : []
-  })
-  const groups = groupSchemeDimensionPaths(geometries)
+  const root = useRef<HTMLDivElement>(null)
+  const pointsById = useMemo(() => new Map(anchors.map(point => [point.key, point])), [anchors])
+  const groups = useMemo(() => groupSchemeDimensionPaths(dimensions.flatMap(item => {
+    const [from, to] = schemeDimensionEnds(item)
+    const a = pointsById.get(from), b = pointsById.get(to)
+    return a && b ? [{ id: item.id, style: schemeDimensionStyle(item), geometry: schemeDimensionGeometry(a, b, item) }] : []
+  })), [dimensions, pointsById])
   const paintRef = useRef<(item: SchemeDimension) => void>(() => {})
   useLayoutEffect(() => {
     const element = root.current, parent = element?.parentElement
@@ -26,27 +27,36 @@ export const LineSchemeDimensions = memo(function LineSchemeDimensions({ dimensi
     const connected = new Map<string, SchemeDimension[]>()
     // Two shared paths per bounded style and a linear label lookup bound setup;
     // the connected labels still move directly, without per-frame React state.
-    const pathsByStyle = new Map([...element.querySelectorAll<SVGGElement>('[data-dimension-style]')].map(group => [group.dataset.dimensionStyle!, { main: group.querySelector('[data-dimension-main]'), extensions: group.querySelector('[data-dimension-extensions]') }]))
     const labels = new Map([...element.querySelectorAll<HTMLDivElement>('[data-scheme-dimension]')].map(label => [label.dataset.schemeDimension!, label]))
-    const paths = new Map(dimensions.flatMap(item => {
-      const a = positions.get(schemeDimensionEnds(item)[0]), b = positions.get(schemeDimensionEnds(item)[1])
-      return a && b ? [[item.id, { style: schemeDimensionStyle(item), geometry: schemeDimensionGeometry(a, b, item) }] as const] : []
-    }))
+    // A dimension keeps its slot in both paths of its style during a drag.
+    // Separate buffers keep previews out of React's committed geometry.
+    const paths = new Map<string, { index: number; main: string[]; extensions: string[]; paint: () => void }>()
+    const pendingPaints = new Set<() => void>()
+    for (const node of element.querySelectorAll<SVGGElement>('[data-dimension-style]')) {
+      const group = groups.get(node.dataset.dimensionStyle!)!
+      const main = [...group.main], extensions = [...group.extensions]
+      const mainNode = node.querySelector('[data-dimension-main]')!, extensionsNode = node.querySelector('[data-dimension-extensions]')!
+      const paint = () => {
+        mainNode.setAttribute('d', main.join(' '))
+        extensionsNode.setAttribute('d', extensions.join(' '))
+      }
+      group.ids.forEach((id, index) => paths.set(id, { index, main, extensions, paint }))
+    }
     for (const item of dimensions) for (const id of schemeDimensionEnds(item)) { const list = connected.get(id) ?? []; list.push(item); connected.set(id, list) }
     const update = (item: SchemeDimension) => {
       const a = positions.get(schemeDimensionEnds(item)[0]), b = positions.get(schemeDimensionEnds(item)[1])
-      if (!a || !b) return
+      const slot = paths.get(item.id)
+      if (!slot || !a || !b) return
       const geometry = schemeDimensionGeometry(a, b, item)
-      paths.set(item.id, { style: schemeDimensionStyle(item), geometry })
+      slot.main[slot.index] = geometry.main
+      slot.extensions[slot.index] = geometry.extensions
+      pendingPaints.add(slot.paint)
       const label = labels.get(item.id)
       if (label) camera.moveMarker(label, geometry)
     }
     const paintPaths = () => {
-      for (const [key, group] of groupSchemeDimensionPaths(paths.values())) {
-        const nodes = pathsByStyle.get(key)
-        nodes?.main?.setAttribute('d', group.main.join(' '))
-        nodes?.extensions?.setAttribute('d', group.extensions.join(' '))
-      }
+      for (const paint of pendingPaints) paint()
+      pendingPaints.clear()
     }
     paintRef.current = item => { update(item); paintPaths() }
     const preview = (event: Event) => {
@@ -59,7 +69,7 @@ export const LineSchemeDimensions = memo(function LineSchemeDimensions({ dimensi
     }
     parent.addEventListener(SCHEME_POINT_PREVIEW, preview)
     return () => { parent.removeEventListener(SCHEME_POINT_PREVIEW, preview); paintRef.current = () => {} }
-  }, [dimensions, anchors, camera, editing.item?.id, editing.surface])
+  }, [dimensions, anchors, groups, camera, editing.item?.id, editing.surface])
   return <div ref={root} className="line-scheme-dimensions">
     <svg width="100%" height="100%" viewBox={`0 0 ${SCHEME_DIMENSION_EXTENT} ${SCHEME_DIMENSION_EXTENT}`} preserveAspectRatio="none" aria-hidden="true" className="absolute inset-0 overflow-visible">
       {[...groups].map(([key, group]) => <g key={key} data-dimension-style={key} fill="none" stroke={group.color}>

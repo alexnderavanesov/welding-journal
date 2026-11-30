@@ -6,7 +6,6 @@ import { createHash } from 'node:crypto'
 import { requireDb } from '@/db'
 import {
   dispatcherAcceptedWarnings,
-  dispatcherTaskIndexState,
   welderStampSuspensions,
   welderStamps,
   weldJoints,
@@ -21,7 +20,7 @@ import {
 } from '@/lib/report-common-config'
 import { normalizeStampForCompare } from '@/lib/welder-stamp-compatibility-utils'
 import { formatDisplayDate } from '@/lib/date-format'
-import { markDispatcherTaskIndexDirty } from '@/server/dispatcher-task-index-dirty'
+import { markWelderRegistryDispatcherDirty } from '@/server/dispatcher-task-index-dirty'
 import { assertSecurityScope } from '@/server/security-functions'
 import {
   assertWelderStampSuspensionsReferenceRegistry,
@@ -30,9 +29,8 @@ import {
 } from '@/lib/welder-stamp-persistence-validation'
 import { lockWelderStampRegistry } from '@/server/welder-stamp-registry-lock'
 import { getWelderStampDispatcherImpact, getWelderStampSuspensionDispatcherImpact } from '@/lib/welder-stamp-dispatcher-impact'
-import { loadDispatcherDirtyScopeSelection, loadWelderStampDispatcherScopes, parseDispatcherDirtyScopes } from './dispatcher-dirty-scope-selection'
+import { loadDispatcherDirtyScopeSelection, loadWelderStampDispatcherScopes } from './dispatcher-dirty-scope-selection'
 import { loadWelderQualificationImpactScopes } from './welder-qualification-impact'
-import { DISPATCHER_INDEX_LOCK_ID, DISPATCHER_INDEX_STATE_ID } from './dispatcher-task-index-constants'
 import type { DispatcherDirtyScope } from './dispatcher-task-index-dirty'
 import type { SystemDocumentSequenceTransaction } from './system-document-sequences'
 
@@ -237,19 +235,6 @@ export const saveWelderStampRecords = createServerFn({ method: 'POST' })
       return createRegistrySnapshot(savedStampRows, savedSuspensionRows)
     })
   })
-
-/** Keep the generic derived cache invalidation, even for name-only changes:
- * statistics and line summaries include current registry labels. Inspect dirty
- * metadata under the index lock so corrupt state falls back to a full rebuild
- * instead of being interpreted as reminder-only (or failing a JSONB append).
- */
-async function markWelderRegistryDispatcherDirty(tx: SystemDocumentSequenceTransaction, scopes: DispatcherDirtyScope[] | null) {
-  await tx.execute(sql`select pg_advisory_xact_lock(${DISPATCHER_INDEX_LOCK_ID})`)
-  const [state] = await tx.select({ dirtyScopes: dispatcherTaskIndexState.dirtyScopes, fullRebuild: dispatcherTaskIndexState.fullRebuild })
-    .from(dispatcherTaskIndexState).where(eq(dispatcherTaskIndexState.id, DISPATCHER_INDEX_STATE_ID)).limit(1)
-  const unsafe = state && parseDispatcherDirtyScopes(state.dirtyScopes, state.fullRebuild) === null
-  await markDispatcherTaskIndexDirty(tx, { scopes: scopes ?? [], fullRebuild: scopes === null || Boolean(unsafe) })
-}
 
 /** Validation and registry lock belong to the caller. Retained IDs are never deleted/recreated. */
 export async function persistWelderStampObjects(

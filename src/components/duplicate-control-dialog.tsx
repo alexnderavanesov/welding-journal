@@ -1,4 +1,5 @@
 import { memo, useMemo, useRef, useState, type Dispatch, type SetStateAction } from 'react'
+import { useWorkflowFormGuard } from '@/lib/use-workflow-draft-navigation'
 import { getDuplicateControlRequisiteErrors } from '@/lib/document-requisites'
 import { getDateInputValidationReason } from '@/lib/date-format'
 import { Check, ChevronDown, ChevronUp, Loader2, Pencil, Trash2 } from 'lucide-react'
@@ -143,6 +144,16 @@ export function DuplicateControlDialog({
   const saveInFlight = useRef(false)
   const [isSubmitting, setIsSubmitting] = useState(false)
   const saving = isSaving || isSubmitting
+  const original = useRef(draft)
+  if (original.current.id !== draft.id) original.current = draft
+  const edited = useMemo(() => {
+    const previous = original.current
+    return previous.rowIds.size !== draft.rowIds.size || [...draft.rowIds].some(id => !previous.rowIds.has(id))
+      || previous.methods.size !== draft.methods.size || [...draft.methods].some(method => !previous.methods.has(method))
+      || previous.result !== draft.result || previous.conclusion !== draft.conclusion
+      || previous.controlDate !== draft.controlDate || previous.conclusionDate !== draft.conclusionDate
+  }, [draft.rowIds, draft.methods, draft.result, draft.conclusion, draft.controlDate, draft.conclusionDate, draft.id])
+  useWorkflowFormGuard(edited, saving)
   const handleSave = async () => {
     if (saveInFlight.current || isSaving || saveBlockReason || selectedRowsLoading) return
     saveInFlight.current = true

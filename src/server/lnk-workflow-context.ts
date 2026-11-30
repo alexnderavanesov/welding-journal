@@ -120,6 +120,7 @@ export const LNK_WORKFLOW_ROW_SELECT = Object.fromEntries(
 ) as typeof WELD_TABLE_SELECT
 
 type LnkWorkflowRequestSummaryRow = {
+  documentId?: number | null
   name: string
   date: string
   hasPrimary: boolean
@@ -224,6 +225,21 @@ export async function getLnkWorkflowRequestSummary(
   }
 }
 
+export async function resolveBeforeHeatRequestAddress(input: { id: number } | { name: string; date: string }) {
+  await assertSecurityScope('entry')
+  const match = 'id' in input ? sql`d.id = ${input.id}` : sql`d.title = ${input.name} and d.period_from::text = ${input.date}`
+  const source = sql`d.type = 'system:lnkRequest' and d.source_metadata ~ ${'"sourceKind"\\s*:\\s*"beforeHeatTreatment"'}`
+  const result = await requireDb().execute<{ id: number; name: string; date: string }>(sql`
+    with target as (select d.title, d.period_from from generated_documents d where ${source} and ${match} limit 1)
+    select min(d.id) as id, t.title as name, t.period_from::text as date
+    from target t join generated_documents d on ${source} and d.title = t.title and d.period_from = t.period_from
+    where exists (select 1 from pre_heat_treatment_controls c where c.request_name = t.title and c.request_date = t.period_from)
+    group by t.title, t.period_from having count(*) = 1`)
+  const row = result.rows[0]
+  const identity = row && createRequestDocumentIdentity(row.name, row.date)
+  return identity ? { ...identity, documentId: row.id } : null
+}
+
 export function buildLnkResultRequestOptionsQuery(input: LnkWorkflowRequestSummaryRequest) {
   const request = normalizeLnkWorkflowRequestSummaryRequest(input)
   const methods = LNK_METHODS.filter(method => !request.methodCode || method.code === request.methodCode)
@@ -267,11 +283,16 @@ export function buildLnkWorkflowRequestSummaryQuery(
   `)
   const searchPattern = request?.search ? `%${request.search.toLocaleLowerCase('ru-RU')}%` : ''
   const resultLimit = request ? request.limit + 1 : null
+  // Title and date identify the existing operator workflow. Only advertise an
+  // indexed record when the primary request resolves to one saved document.
+  const primaryDocument = sql`d.type = 'system:lnkRequest' and coalesce(d.source_metadata, '') !~ ${'"sourceKind"\\s*:'}`
   const selectedPositionsCtes = request ? sql`,
     selected_request_identities as (
       select name, request_date
       from request_positions
       where is_primary
+        ${request.documentId ? sql`and exists (select 1 from generated_documents d where d.id = ${request.documentId}
+          and ${primaryDocument} and d.title = name and coalesce(d.period_from::text,'') = request_date)` : sql``}
         ${searchPattern ? sql`
           and lower(concat_ws(
             ' ',
@@ -330,6 +351,8 @@ export function buildLnkWorkflowRequestSummaryQuery(
     select
       summary.name,
       summary.request_date as date,
+      (select case when count(*) = 1 then min(d.id) end from generated_documents d
+       where ${primaryDocument} and d.title = summary.name and coalesce(d.period_from::text,'') = summary.request_date) as "documentId",
       summary.has_primary as "hasPrimary",
       summary.row_count as "rowCount",
       summary.position_count as "positionCount",
@@ -362,6 +385,7 @@ export function buildLnkWorkflowRequestDocumentSummary(
       .sort((left, right) => (methodOrder.get(left) ?? Number.MAX_SAFE_INTEGER) - (methodOrder.get(right) ?? Number.MAX_SAFE_INTEGER))
     return {
       ...identity,
+      ...(row.documentId ? { documentId: row.documentId } : {}),
       rowCount: Number(row.rowCount) || 0,
       positionCount: Number(row.positionCount) || 0,
       methodCodes,

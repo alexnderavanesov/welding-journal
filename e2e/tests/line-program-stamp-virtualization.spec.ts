@@ -222,7 +222,7 @@ test('dispatcher navigation mounts the requested far stamp without a calculation
   const finishTrace = await startProgramRevealTrace(page)
   try {
     await dispatcher.getByRole('button', { name: 'Назначить контроль', exact: true }).first().click()
-    await expect(page).toHaveURL(/\/line-program$/)
+    await expect(page).toHaveURL(location => location.pathname === '/line-program' && !!location.searchParams.get('lineId'))
     const workspace = page.getByRole('region', { name: `Стыки клейма V179 · ${line}`, exact: true })
     await expect(workspace).toBeFocused()
     await expect(workspace.getByRole('button', { name: 'F179001', exact: true })).toBeInViewport()
@@ -276,7 +276,7 @@ test('joint-picture quota action opens all line joints and highlights the select
   await expect(quotaToggle).toBeVisible()
   if (await quotaToggle.getAttribute('aria-expanded') !== 'true') await quotaToggle.click()
   await quota.getByRole('button', { name: 'Назначить контроль', exact: true }).click()
-  await expect(page).toHaveURL(/\/line-program$/)
+  await expect(page).toHaveURL(location => location.pathname === '/line-program' && !!location.searchParams.get('lineId'))
   const program = page.getByTestId('line-program')
   await expect(program.getByRole('button', { name: 'Все стыки линии', exact: true })).toHaveAttribute('aria-pressed', 'true')
   const selected = program.getByTestId('line-program-readonly-joint').filter({ has: page.getByRole('button', { name: 'F2', exact: true }) })

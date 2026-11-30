@@ -1,3 +1,4 @@
+import {useWorkspaceFormGuard} from '@/lib/use-workspace-form-navigation'
 import { Checkbox } from '@/components/ui/checkbox'
 import { type ClipboardEvent, useEffect, useMemo, useRef, useState } from 'react'
 import { ArrowDown, ArrowLeft, ArrowRight, ArrowUp, Plus, Save, Trash2, X } from 'lucide-react'
@@ -43,6 +44,7 @@ export function WdiTableEditorDialog({
   const [testDiameter, setTestDiameter] = useState('')
   const [testThickness, setTestThickness] = useState('')
   const isDirty = JSON.stringify(grid) !== JSON.stringify(initialGrid)
+  const approveClose = useWorkspaceFormGuard(isDirty, isSaving, ['tab','panel'])
   useSettingsDirty('other.table-editor', isDirty)
   const columnCount = Math.max(2, ...grid.map((row) => row.length))
   const normalizedGrid = normalizeGridWidth(grid, columnCount)
@@ -59,7 +61,7 @@ export function WdiTableEditorDialog({
       confirmLabel: 'Закрыть без сохранения',
       tone: 'warning',
     })
-    if (confirmed) onClose()
+    if (confirmed) { approveClose(); onClose() }
   }
 
 
@@ -116,7 +118,7 @@ export function WdiTableEditorDialog({
         uploadedAt: new Date().toISOString(),
       })
       setIsSaving(true)
-      if (await onSave(nextTable)) onClose()
+      if (await onSave(nextTable)) { approveClose(); onClose() }
     } catch (saveError) {
       setError((saveError as Error).message)
     } finally {
@@ -273,6 +275,7 @@ export function RkExposureTableEditorDialog({
   const [scrollTargetDiameterKey, setScrollTargetDiameterKey] = useState<string | null>(null)
   const matrixViewportRef = useRef<HTMLDivElement>(null)
   const isDirty = JSON.stringify(grid) !== JSON.stringify(initialGrid)
+  const approveClose = useWorkspaceFormGuard(isDirty, isSaving, ['tab','panel'])
   useSettingsDirty('processes.rk-editor', isDirty)
   const normalizedGrid = useMemo(() => normalizeGridWidth(grid, 4), [grid])
   const diameterGroups = useMemo(() => buildRkExposureMatrix(normalizedGrid), [normalizedGrid])
@@ -300,7 +303,7 @@ export function RkExposureTableEditorDialog({
       confirmLabel: 'Закрыть без сохранения',
       tone: 'warning',
     })
-    if (confirmed) onClose()
+    if (confirmed) { approveClose(); onClose() }
   }
 
 
@@ -471,7 +474,7 @@ export function RkExposureTableEditorDialog({
         uploadedAt: new Date().toISOString(),
       })
       setIsSaving(true)
-      if (await onSave(nextTable)) onClose()
+      if (await onSave(nextTable)) { approveClose(); onClose() }
     } catch (saveError) {
       setError((saveError as Error).message)
     } finally {

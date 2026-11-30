@@ -1,3 +1,4 @@
+import { useAppliedWorkspaceSearch } from '@/lib/use-search-history'
 import { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { useInfiniteQuery, useQuery, useQueryClient } from '@tanstack/react-query'
 import { X, RefreshCw, Save, Archive, Trash2, ExternalLink, Pencil, RotateCw, Ruler, Palette, Check } from 'lucide-react'
@@ -17,6 +18,7 @@ import { schemeError, type SchemeSession } from '@/lib/use-line-scheme-session'
 import { useDebouncedValue } from '@/lib/use-debounced-value'
 import { SCHEME_TEXT_RESIZE_CANCEL } from '@/lib/use-line-scheme-text-resize'
 import { useAccess } from '@/lib/security-context'
+import { useWorkspaceNavigation } from '@/lib/workspace-navigation'
 import { useContainedDialogFocus } from '@/lib/use-contained-dialog-focus'
 import { hasVisibleEscapePopup, isTopModalDialog } from '@/lib/modal-layer'
 import { selectSchemeItems, type SchemeObjectMenuHandler } from '@/lib/line-scheme-interaction'
@@ -30,10 +32,18 @@ const errorMessage = schemeError
 type Draft = { point: SchemePoint; change: SchemePointChange; added: boolean }
 type SchemeJointPages = { pages: { rows: SchemeJoint[]; total: number }[]; pageParams: unknown[] }
 
-export function LineSchemeDialog({ line, session, initialRevisionId, onManageFiles, onClose, onOpenJoint }: { line: SchemeLine; session: SchemeSession; initialRevisionId?: string; onManageFiles: () => void; onClose: () => void; onOpenJoint?: (id: number) => void }) {
+export function LineSchemeDialog({ line, session, initialRevisionId, onManageFiles, onClose, onOpenJoint, onChanged }: { line: Pick<SchemeLine, 'lineId' | 'projectTitle' | 'subtitleCode' | 'line'>; onChanged?: () => void; session: SchemeSession; initialRevisionId?: string; onManageFiles: () => void; onClose: () => void; onOpenJoint?: (id: number) => void }) {
   const { can } = useAccess(), client = useQueryClient()
   const { token, bundle, setBundle, lease, setLease, opening, error, setError } = session
-  const [revisionId, setRevisionId] = useState<string | null>(null), [page, setPage] = useState(1)
+  const { params, update } = useWorkspaceNavigation(['revision', 'sheet', 'schemeTab', 'unplaced'])
+  const requestedRevision = params.get('revision') || initialRevisionId
+  const revisionId = requestedRevision ? bundle?.revisions.find(item => item.id === requestedRevision)?.id ?? null : bundle?.activeRevisionId ?? bundle?.revisions.at(-1)?.id ?? null
+  const requestedSheet = Number(params.get('sheet'))
+  const pages = bundle?.revisions.find(item => item.id === revisionId)?.pageCount
+  const page = Number.isSafeInteger(requestedSheet) && requestedSheet > 0 && (!pages || requestedSheet <= pages) ? requestedSheet : 1
+  const setPage = (value: number) => update({ sheet: value === 1 ? null : String(value) })
+  const setRevisionId = (id: string | null) => update({ revision: id, sheet: null })
+  const confirmedClose = useRef(false)
   const [busy, setBusy] = useState(''), [notice, setNotice] = useState('')
   const [discardPrompt, setDiscardPrompt] = useState(false)
   const [removedJoints, setRemovedJoints] = useState<Map<number, SchemeJoint>>(new Map())
@@ -41,7 +51,9 @@ export function LineSchemeDialog({ line, session, initialRevisionId, onManageFil
   const [dimensionDraft, setDimensionDraft] = useState<Map<string, SchemeDimension>>(new Map()), [removedDimensions, setRemovedDimensions] = useState<Set<string>>(new Set())
   const [measuring, setMeasuring] = useState(false), [measureFrom, setMeasureFrom] = useState<string | null>(null)
   const [dimensionEditor, setDimensionEditor] = useState<SchemeDimension | null>(null)
-  const [dimensionInputDirty, setDimensionInputDirty] = useState(false), [sideTab, setSideTab] = useState<'joints' | 'dimensions' | 'annotations' | 'text'>('joints')
+  const [dimensionInputDirty, setDimensionInputDirty] = useState(false)
+  const sideTab = (['joints', 'dimensions', 'annotations', 'text'] as const).find(value => value === params.get('schemeTab')) ?? 'joints'
+  const setSideTab = (value: typeof sideTab) => update({ schemeTab: value === 'joints' ? null : value })
   const [dimensionSurface, setDimensionSurface] = useState<'list' | 'drawing'>('list')
   const dimensionBuffer = useRef<{ id: string; value: string } | null>(null)
   const [annotationDraft, setAnnotationDraft] = useState<Map<string, SchemeAnnotation>>(new Map()), [removedAnnotations, setRemovedAnnotations] = useState<Set<string>>(new Set())
@@ -56,7 +68,9 @@ export function LineSchemeDialog({ line, session, initialRevisionId, onManageFil
   const [pointMenu, setPointMenu] = useState<{ id: string; x: number; y: number; anchorElement: HTMLButtonElement } | null>(null)
   const [objectMenu, setObjectMenu] = useState<{ kind: 'annotation' | 'dimension'; id: string; x: number; y: number; anchorElement: HTMLElement } | null>(null)
   const focusSequence = useRef(0), selectedFocusSequence = useRef<number | null>(null)
-  const [text, setText] = useState(''), [unplaced, setUnplaced] = useState(false)
+  const [text, setText] = useAppliedWorkspaceSearch('jointQ')
+  const unplaced = params.get('unplaced') === '1'
+  const setUnplaced = (value: boolean) => update({ unplaced: value ? '1' : null })
   const [pdfControls, setPdfControls] = useState<HTMLDivElement | null>(null)
   const [closePrompt, setClosePrompt] = useState(false), [retry, setRetry] = useState<(() => Promise<void>) | null>(null)
   const [updatingDraft, setUpdatingDraft] = useState(false)
@@ -65,6 +79,8 @@ export function LineSchemeDialog({ line, session, initialRevisionId, onManageFil
   const [rotationDraft, setRotationDraft] = useState<Record<string, number>>({})
   const changeCount = Object.keys(rotationDraft).length + draft.size + removed.size + dimensionDraft.size + removedDimensions.size + annotationDraft.size + removedAnnotations.size
   const inputDirty = dimensionInputDirty || annotationInputDirty
+  const inputTab = dimensionInputDirty && dimensionEditor ? 'dimensions'
+    : annotationInputDirty && annotationEditor ? annotationEditor.shape === 'text' ? 'text' : 'annotations' : undefined
   const dirty = changeCount > 0 || inputDirty || !!placingAnnotation, revision = bundle?.revisions.find(item => item.id === revisionId)
   const current = !!revision && revisionId === bundle?.activeRevisionId
   const canEditDrawing = current && !bundle?.deleted && lease.owned && can('schemes.edit')
@@ -113,7 +129,12 @@ export function LineSchemeDialog({ line, session, initialRevisionId, onManageFil
     const ids = new Set(anchors.map(a => a.key))
     return [...result.values()].filter(item => schemeDimensionEnds(item).every(id => ids.has(id)))
   }, [pointsQuery.data, dimensionDraft, removedDimensions, anchors, page])
-  const displayedDimensions = dimensionEditor && !visibleDimensions.some(d => d.id === dimensionEditor.id) ? [...visibleDimensions, dimensionEditor] : visibleDimensions
+  const displayedDimensions = useMemo(() => dimensionEditor && !visibleDimensions.some(d => d.id === dimensionEditor.id)
+    ? [...visibleDimensions, dimensionEditor] : visibleDimensions, [visibleDimensions, dimensionEditor])
+  const drawingDimensions = useMemo(() => {
+    if (!dimensionsVisible) return []
+    return annotationsVisible ? displayedDimensions : displayedDimensions.filter(d => !d.fromAnnotationId && !d.toAnnotationId)
+  }, [dimensionsVisible, annotationsVisible, displayedDimensions])
   const selectedAnnotations = visibleAnnotations.filter(a => selectedAnnotationIds.has(a.id))
   const selectedPoints = visiblePoints.filter(point => selectedPointIds.has(point.id))
   const selectedAnchors = anchors.filter(a => a.kind === 'point' ? selectedPointIds.has(a.id) : selectedAnnotationIds.has(a.id))
@@ -186,10 +207,6 @@ export function LineSchemeDialog({ line, session, initialRevisionId, onManageFil
       if (alive.current) setBusy('')
     }
   }
-  useEffect(() => {
-    if (!bundle || revisionId) return
-    setRevisionId(bundle.revisions.some(item => item.id === initialRevisionId) ? initialRevisionId! : bundle.activeRevisionId ?? bundle.revisions.at(-1)?.id ?? null)
-  }, [bundle, initialRevisionId, revisionId])
   useEffect(() => {
     alive.current = true
     return () => {
@@ -299,13 +316,13 @@ export function LineSchemeDialog({ line, session, initialRevisionId, onManageFil
           setBundle(latest.bundle); setLease(latest.lease)
           if (!latest.bundle?.revisions.some(item => item.id === revision.id)) { setRevisionId(latest.bundle?.activeRevisionId ?? null); setPage(1) }
         } else setBundle(previous => previous && ({ ...previous, revisions: previous.revisions.map(item => item.id === revision.id ? { ...item, version: result.revisionVersion, pageRotations } : item) }))
-        discard(); setNotice('Разметка сохранена')
+        onChanged?.(); discard(); setNotice('Разметка сохранена')
         // A geometry-only save cannot change the list's placement badges or
         // filters. Avoid rereading every loaded infinite-query page. A replay
         // can follow another editor's changes, so it always refreshes the list.
         if (!closeAfter && (replay || placementChanged)) void client.invalidateQueries({ queryKey: ['line-scheme-joints', token] })
         if (!closeAfter && (replay || markupChanged)) void client.invalidateQueries({ queryKey: ['line-scheme-points', token, revision.id], refetchType: 'active' })
-        if (closeAfter) onClose()
+        if (closeAfter) { confirmedClose.current = true; onClose() }
       } catch (reason) { setError(errorMessage(reason)); setRetry(() => run) }
       finally { if (alive.current) setBusy('') }
     }
@@ -501,7 +518,7 @@ export function LineSchemeDialog({ line, session, initialRevisionId, onManageFil
   const accessText = opening ? 'Открываем схему…' : bundle?.deleted ? 'Линия удалена · только просмотр' : revision && !current ? 'Архив · только просмотр' : lease.owned && can('schemes.edit') ? 'Редактирование доступно' : !lease.owned && lease.name ? `Редактирует: ${lease.name} · только просмотр` : 'Только просмотр'
   const feedback = error || busy || notice || (measuring ? measureFrom ? 'Размер: выберите второй стык или обозначение' : 'Размер: выберите первый стык или обозначение' : selectedCount > 1 ? `Выбрано объектов: ${selectedCount} · Delete — убрать` : selectedJoint ? `Размещение: ${selectedJoint.label} · укажите место на чертеже` : selectedPoints.length > 1 ? `Выбрано точек: ${selectedPoints.length} · Delete — убрать со схемы` : selection ? `Выбран стык ${selection.joint.label}` : '')
   return <LargeDialogShell ariaLabel={`Схема линии ${line.line}`} maxWidthClassName="max-w-none" maxHeightClassName="max-h-none" panelClassName="line-scheme-shell" overlayClassName="z-[60] bg-slate-950/30">
-    <LineSchemeNavigationGuard dirty={dirty || !!placingAnnotation || !!placingLeaderId} busy={!!busy} uncertain={!!retry} onBlocked={setError} />
+    <LineSchemeNavigationGuard confirmedClose={confirmedClose} inputTab={inputTab} inputDirty={inputDirty || !!placingAnnotation || !!placingLeaderId || !!measureFrom} dirty={dirty || !!placingAnnotation || !!placingLeaderId || !!measureFrom} busy={!!busy} uncertain={!!retry} onBlocked={setError} />
     <div ref={focus} className="line-scheme-dialog" onKeyDownCapture={event => {
       if (!['Delete', 'Backspace'].includes(event.key) || event.defaultPrevented) return
       const target = event.target
@@ -519,7 +536,7 @@ export function LineSchemeDialog({ line, session, initialRevisionId, onManageFil
       <header className="line-scheme-heading">
         <div className="line-scheme-title min-w-0"><h2 className="truncate font-semibold">Схема линии {bundle?.line ?? line.line}</h2><p className="truncate text-xs text-slate-500">{bundle?.projectTitle ?? line.projectTitle} · {bundle?.subtitleCode ?? line.subtitleCode}</p></div>
         <div className="line-scheme-heading-document">
-          <Select searchable popupSize="wide" aria-label="Редакция PDF" className="h-8 w-full min-w-0 text-xs" value={revisionId ?? ''} disabled={dirty || !!busy || !!retry || !revision} onChange={event => { setRevisionId(event.target.value); setPage(1); setSelectedJoint(null); setSelectedPoint(null); setFocusPoint(null) }}><option value="" disabled>Нет PDF</option>{bundle?.revisions.map(item => <option key={item.id} value={item.id}>{item.id === bundle.activeRevisionId ? 'Основной' : 'Архив'}{item.changeNumber ? ` · Изм. ${item.changeNumber}` : ''} · {item.fileName.replace(/\.pdf$/i, '')}</option>)}</Select>
+          <Select searchable popupSize="wide" aria-label="Редакция PDF" className="h-8 w-full min-w-0 text-xs" value={revisionId ?? ''} disabled={dirty || !!busy || !!retry || !bundle?.revisions.length} onChange={event => { setRevisionId(event.target.value); setPage(1); setSelectedJoint(null); setSelectedPoint(null); setFocusPoint(null) }}><option value="" disabled>Нет PDF</option>{bundle?.revisions.map(item => <option key={item.id} value={item.id}>{item.id === bundle.activeRevisionId ? 'Основной' : 'Архив'}{item.changeNumber ? ` · Изм. ${item.changeNumber}` : ''} · {item.fileName.replace(/\.pdf$/i, '')}</option>)}</Select>
           <div className="line-scheme-heading-access">
             <span title={accessText} className={`line-scheme-access ${lease.owned && current && can('schemes.edit') ? 'is-editable' : ''}`}>{accessText}</span>
             {!lease.owned && (can('schemes.edit') || can('schemes.delete')) && <Button variant="ghost" size="sm" className="line-scheme-check-access" disabled={!!busy || opening} onClick={() => void acquire()}>Проверить доступ</Button>}
@@ -533,7 +550,7 @@ export function LineSchemeDialog({ line, session, initialRevisionId, onManageFil
           <Button variant="ghost" size="icon" aria-label="Закрыть схему" disabled={!!busy} onClick={close}><X size={18} /></Button>
           </div>
           <div role={error ? 'alert' : 'status'} className={`line-scheme-feedback ${error ? 'is-error' : ''}`}>
-            <span className="line-scheme-feedback-text" title={feedback || undefined}>{feedback}</span>
+            <span className="line-scheme-feedback-text" title={feedback || undefined}>{requestedRevision && bundle && !revision ? 'Выбранная редакция недоступна. Выберите другую редакцию.' : feedback}</span>
             {retry && !busy && <button className="shrink-0 text-sky-700 hover:underline" onClick={() => void retry()}>Повторить операцию</button>}
             {selectedJoint && !busy && <button className="shrink-0 text-sky-700 hover:underline" aria-label="Отменить размещение" onClick={() => { setSelectedJoint(null); setNotice('') }}>Отмена</button>}
             {measuring && !busy && <button className="shrink-0 text-sky-700 hover:underline" aria-label="Отменить размер" onClick={() => { setMeasuring(false); clearSelection() }}>Отмена</button>}
@@ -551,7 +568,7 @@ export function LineSchemeDialog({ line, session, initialRevisionId, onManageFil
           setPointMenu({ id: point.id, x: 'clientX' in event ? event.clientX : rect.left, y: 'clientY' in event ? event.clientY : rect.bottom, anchorElement: anchor })
         }} onSelect={selectPoint} onClear={clearSelection} onOpen={point => inspectJoint(point.joint)}
           annotations={drawingAnnotations} selectedAnnotationIds={selectedAnnotationIds} onObjectMenu={openObjectMenu} onSelectAnnotation={selectAnnotation} onMoveAnnotation={moveAnnotation} dimensionEditing={dimensionEditing}
-          measuring={measuring} dimensions={dimensionsVisible ? displayedDimensions.filter(d => annotationsVisible || !d.fromAnnotationId && !d.toAnnotationId) : []} focusDimension={dimensionFocus} onEditDimension={item => editDimension(item, 'drawing')} onMoveDimension={moveDimension} /></Suspense> : <div className="m-auto max-w-md p-8 text-center text-slate-500">{opening ? 'Загружаем данные…' : can('schemes.edit') ? 'Откройте «Файлы и архив», чтобы загрузить чертёж или выбрать сохранённую редакцию.' : 'Для этой линии PDF ещё не загружен.'}</div>}
+          measuring={measuring} anchors={anchors} dimensions={drawingDimensions} focusDimension={dimensionFocus} onEditDimension={item => editDimension(item, 'drawing')} onMoveDimension={moveDimension} /></Suspense> : <div className="m-auto max-w-md p-8 text-center text-slate-500">{opening ? 'Загружаем данные…' : can('schemes.edit') ? 'Откройте «Файлы и архив», чтобы загрузить чертёж или выбрать сохранённую редакцию.' : 'Для этой линии PDF ещё не загружен.'}</div>}
           {(pointsQuery.isFetching || pointsQuery.error || updatingDraft) && revision && <div className="line-scheme-load-note" role="status">{pointsQuery.error ? 'Не удалось загрузить точки. Нажмите «Обновить состояния».' : 'Загружаем состояния точек…'}</div>}
         </div>
         <aside className="line-scheme-joints">
@@ -592,7 +609,7 @@ export function LineSchemeDialog({ line, session, initialRevisionId, onManageFil
         ],
       } : objectMenu && objectMenuItems.length ? { ...objectMenu, heading: menuAnnotation ? selectedCount > 1 ? `Выбрано объектов: ${selectedCount}` : menuAnnotation.label : 'Размер', items: objectMenuItems } : null} />
       {discardPrompt && <ConfirmActionDialog title="Отменить изменения разметки?" description="Несохранённые изменения поворота листов, точек, обозначений и размеров будут отменены. Сохранённая разметка останется." confirmLabel="Отменить изменения" tone="warning" onClose={() => setDiscardPrompt(false)} onConfirm={() => void discardAndReload()} />}
-      {closePrompt && <SchemeClosePrompt dirty={dirty} uncertain={!!retry} canSave={editable && !retry && !inputDirty && !placingAnnotation} onSave={() => { setClosePrompt(false); void save(true) }} onDiscard={onClose} onCancel={() => setClosePrompt(false)} />}
+      {closePrompt && <SchemeClosePrompt dirty={dirty} uncertain={!!retry} canSave={editable && !retry && !inputDirty && !placingAnnotation} onSave={() => { setClosePrompt(false); void save(true) }} onDiscard={() => { confirmedClose.current = true; onClose() }} onCancel={() => setClosePrompt(false)} />}
     </div>
   </LargeDialogShell>
 }

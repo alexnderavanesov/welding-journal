@@ -3,6 +3,7 @@ import { OFFICIAL_STAMP_VALIDATION_FIELD_KEYS } from '@/lib/welder-stamp-compati
 import { assertWeldImportRowLimit } from '@/lib/weld-import-limits'
 import type { ImportStampInput } from '@/lib/import-stamp-review'
 import type { WeldInput } from '@/lib/weld-fields'
+import { normalizePstoLineIdentity, type PstoLineIdentity } from '@/lib/psto-line-assignment'
 import type { WeldRowVersionTarget } from '@/lib/weld-row-version'
 import type {
   WeldImportScopeRequest,
@@ -31,6 +32,19 @@ export const listWeldingJournalImportScope = createServerFn({ method: 'GET' })
     const server = await import('@/server/weld-import')
     return server.listWeldingJournalImportScope({ data })
   })
+
+export const getImportTargetPstoPolicies = createServerFn({ method: 'POST' })
+  .validator((data: { identities: PstoLineIdentity[] }) => {
+    if (!Array.isArray(data?.identities)) throw new Error('Не переданы целевые линии импорта.')
+    assertWeldImportRowLimit(data.identities.length)
+    return data.identities.map(identity => {
+      if (!identity || [identity.projectTitle, identity.subtitleCode, identity.line].some(value => typeof value !== 'string')) {
+        throw new Error('Проверьте проект, шифр и линию импорта.')
+      }
+      return normalizePstoLineIdentity(identity)
+    })
+  })
+  .handler(async ({ data }) => (await import('./weld-import')).readImportTargetPstoPolicies(data))
 
 export const massFillWeldJoints = createServerFn({ method: 'POST' })
   .validator((data: { records: WeldPayload[]; controlRequestRemovalToken?: string; expectedVersions: WeldRowVersionTarget[] }) => data)

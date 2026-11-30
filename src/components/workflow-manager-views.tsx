@@ -1,21 +1,20 @@
-import { lazy, Suspense, useCallback, useEffect, useId, useState, type ReactNode } from 'react'
+import { useWorkspaceParam } from '@/lib/workspace-navigation'
+import { useCallback, useEffect, useId, useState, type ReactNode } from 'react'
 import { FileText, List, ArrowRight } from 'lucide-react'
 import { Button } from './ui/button'
 import { useSystemDocumentContext } from '@/lib/use-system-document-context'
 import type { SystemDocumentReference } from '@/lib/system-document-types'
-import type { WorkflowDocumentsPanelProps } from './workflow-documents-panel'
-
-const DocumentsPanel = lazy(() => import('./workflow-documents-panel').then(module => ({ default: module.WorkflowDocumentsPanel })))
+import { WorkflowDocumentsPanel, type WorkflowDocumentsPanelProps } from './workflow-documents-panel'
 
 export function useWorkflowManagerView() {
-  const [tab, setTab] = useState<'joints' | 'documents'>('joints')
+  const [tab, setTab] = useWorkspaceParam('workTab', ['joints','documents'] as const, 'joints')
   const [target, setTarget] = useState<SystemDocumentReference | null>(null)
   const [openRequestId, setOpenRequestId] = useState(0)
   const openDocument = useCallback((reference: SystemDocumentReference) => {
     setTarget(reference)
     setOpenRequestId(current => current + 1)
     setTab('documents')
-  }, [])
+  }, [setTab])
   return { tab, setTab, target, openRequestId, openDocument }
 }
 
@@ -48,9 +47,9 @@ export function WorkflowManagerViews({ view, documents, children }: {
     </div>
     <div role="tabpanel" id={`${id}-joints-panel`} aria-labelledby={`${id}-joints`} style={{ display: view.tab === 'joints' ? undefined : 'none' }} className="flex min-h-0 flex-1 flex-col overflow-hidden">{children}</div>
     {visited || view.tab === 'documents' ? <div role="tabpanel" id={`${id}-documents-panel`} aria-labelledby={`${id}-documents`} style={{ display: view.tab === 'documents' ? undefined : 'none' }} className="flex min-h-0 flex-1 flex-col overflow-hidden">
-      <Suspense fallback={<p className="p-5 text-sm text-slate-500">Загрузка документов…</p>}><DocumentsPanel {...documents}
+      <WorkflowDocumentsPanel {...documents}
         disabled={documents.disabled || isSavingDocument} onSavingChange={setIsSavingDocument}
-        target={view.target} openRequestId={view.openRequestId} /></Suspense>
+        target={view.target} openRequestId={view.openRequestId} />
     </div> : null}
   </>
 }

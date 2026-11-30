@@ -239,6 +239,9 @@ function getChronologyIssueSignature(issue: LnkChronologyIssue) {
   return `${issue.kind}\u0000${issue.methodCode}\u0000${issue.message}`
 }
 
+export const LATER_PSTO_CYCLES_DELETE_BLOCK_REASON =
+  'Сначала удалите последующие повторные циклы. Цепочка удаляется только с конца.'
+
 export function getPstoCycleStageDeleteBlockReason(
   row: WeldRow,
   sequence: number,
@@ -250,7 +253,7 @@ export function getPstoCycleStageDeleteBlockReason(
   if (!cycle) return 'Цикл ПСТО/ТВМТ больше не существует.'
   const latest = timeline.at(-1)
   if (latest?.sequence !== sequence) {
-    return 'Сначала удалите последующие повторные циклы. Цепочка удаляется только с конца.'
+    return LATER_PSTO_CYCLES_DELETE_BLOCK_REASON
   }
   const laterStage = getPopulatedStages(cycle)
     .filter((candidate) => stageIndex(candidate) > stageIndex(stage))

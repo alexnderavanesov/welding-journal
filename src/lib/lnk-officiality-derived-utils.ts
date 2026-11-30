@@ -67,7 +67,7 @@ function getActionableLnkOfficialityRows(rows: WeldRow[]) {
   return rows.filter(isActionableLnkOfficialityRow)
 }
 
-function isActionableLnkOfficialityRow(row: WeldRow) {
+export function isActionableLnkOfficialityRow(row: WeldRow) {
   // Legacy records must retain a way back even after clearing an erroneous result.
   if (isUnofficialLnkOfficialityRow(row)) return true
   if (getJointStatusLabel(row) === 'ожидает НК') return false

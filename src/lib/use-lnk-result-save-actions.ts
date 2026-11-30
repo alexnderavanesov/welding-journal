@@ -187,10 +187,10 @@ export function useLnkResultSaveActions({
         )
         if (warningRows.length > 0) {
           const confirmed = await confirmAction({
-            title: 'Продолжить НК до завершения предыдущих этапов?',
+            title: 'Внести результат НК без подтверждения предыдущих этапов?',
             itemName: `Стыков: ${warningRows.length} · Метод: ${method.code}`,
             description: 'Результаты и заключения будут оформлены на этапе «НК».',
-            warning: 'В диспетчере появится системное предупреждение СП-06 до завершения НК до ТО, ПСТО и ТВМТ.',
+            warning: 'СП-06 покажет, для каких обязательных этапов в журнале не хватает подтверждения.',
             confirmLabel: 'Продолжить',
             tone: 'warning',
           })

@@ -21,7 +21,8 @@ const SPECIALIST_DOCUMENT_SELECT = {
 }
 
 export const listSpecialists = createServerFn({ method: 'POST' })
-  .validator((data: { search?: string; offset?: number; kind?: SpecialistRecord['kind']; methods?: readonly string[]; requirements?: readonly SpecialistDateRequirement[]; status?: 'active' | 'archived' | 'all'; includeCounts?: boolean } = {}) => ({
+  .validator((data: { id?: number; search?: string; offset?: number; kind?: SpecialistRecord['kind']; methods?: readonly string[]; requirements?: readonly SpecialistDateRequirement[]; status?: 'active' | 'archived' | 'all'; includeCounts?: boolean } = {}) => ({
+    id: data.id === undefined ? undefined : Number.isSafeInteger(data.id) && Number(data.id) > 0 ? data.id : -1,
     search: String(data.search ?? '').trim().slice(0, 200), offset: Math.max(0, Math.floor(Number(data.offset) || 0)),
     kind: data.kind === 'inspector' || data.kind === 'thermist' ? data.kind : undefined,
     methods: Array.isArray(data.methods) ? SPECIALIST_METHODS.filter(method => data.methods!.includes(method)) : [],
@@ -32,7 +33,7 @@ export const listSpecialists = createServerFn({ method: 'POST' })
     await assertSecurityScope('entry')
     const certificates = sql`coalesce(${specialists.certificates}, jsonb_build_array(jsonb_build_object('number', ${specialists.certificate}, 'methods', to_jsonb(${specialists.methods}))))`
     const search = `%${data.search.replace(/[\\%_]/g, '\\$&')}%`
-    const filters = and(data.search ? or(ilike(specialists.name, search), sql`exists(select 1 from jsonb_array_elements(${certificates}) c where c->>'number' ilike ${search})`) : undefined,
+    const filters = and(data.id === undefined ? undefined : eq(specialists.id, data.id), data.search ? or(ilike(specialists.name, search), sql`exists(select 1 from jsonb_array_elements(${certificates}) c where c->>'number' ilike ${search})`) : undefined,
         data.kind ? eq(specialists.kind, data.kind) : undefined,
         data.methods.length ? sql`${specialists.methods} @> ${sql.param(data.methods)}::text[]` : undefined,
         // Apply eligibility to the whole registry BEFORE its 100-row page.

@@ -1,3 +1,4 @@
+import { useWorkspaceQueryValue, useWorkspaceUpdate, useWorkspaceParam } from '@/lib/workspace-navigation'
 import { useAccess } from '@/lib/security-context'
 import { useCallback, useEffect, useMemo, useState } from 'react'
 import { CoilRestorationHistory } from './coil-restoration-dialog'
@@ -79,7 +80,7 @@ type JointChainDialogProps = {
 export function JointChainDialog({
   record,
   initialTab,
-  focusedTaskKey,
+  focusedTaskKey: initialTaskKey,
   rows,
   transitions,
   earlyCoilCandidates,
@@ -114,7 +115,14 @@ export function JointChainDialog({
 }: JointChainDialogProps) {
   const { can } = useAccess()
   const [selectedRowId, setSelectedRowId] = useState(record.id)
-  const [pictureMode, setPictureMode] = useState<JointPictureTab>(initialTab)
+  const update = useWorkspaceUpdate()
+  const taskAddress = useWorkspaceQueryValue('pictureTask')
+  const focusedTaskKey = taskAddress && taskAddress.length <= 2000 ? taskAddress : initialTaskKey
+  const [pictureMode, setPictureMode] = useWorkspaceParam<JointPictureTab>('jointTab', ['joint', 'actions', 'line'], initialTab)
+  function selectRow(row: WeldRow) {
+    setSelectedRowId(row.id)
+    update({ joint: String(row.id), jointTab: pictureMode, pictureTask: null })
+  }
   const [remoteLineCount, setRemoteLineCount] = useState<{ rowId: number; revision: number | null | undefined; total: number } | null>(null)
   const selectedRow = rows.find((row) => row.id === selectedRowId)
     ?? rows.find((row) => row.id === record.id)
@@ -170,7 +178,6 @@ export function JointChainDialog({
 
   useEffect(() => {
     setSelectedRowId(record.id)
-    setPictureMode(initialTab)
   }, [record.id, initialTab, focusedTaskKey])
 
   return (
@@ -268,7 +275,7 @@ export function JointChainDialog({
                       index={index}
                       isCurrent={row.id === selectedRow.id}
                       onOpenRow={onOpenRow}
-                      onSelect={(nextRow) => setSelectedRowId(nextRow.id)}
+                      onSelect={selectRow}
                     />
                   ))}
                 </div>
@@ -295,12 +302,12 @@ export function JointChainDialog({
                   <CoilContinuationPanel
                     transition={relations.outgoing}
                     rows={rows}
-                    onSelect={(row) => setSelectedRowId(row.id)}
+                    onSelect={selectRow}
                   />
                 ) : null}
                 <JointBranchRelations
                   relations={relations}
-                  onSelect={(row) => setSelectedRowId(row.id)}
+                  onSelect={selectRow}
                 />
               </div>
             </aside>

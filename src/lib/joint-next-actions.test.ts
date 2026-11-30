@@ -505,7 +505,7 @@ describe('joint next actions', () => {
       kind: 'primaryLnkRequest',
       title: 'Создать заявку НК',
       methodCode: 'РК',
-      description: expect.stringContaining('СП-06: предыдущие этапы пропущены'),
+      description: expect.stringContaining('СП-06: в журнале нет подтверждения предыдущих этапов контроля'),
     })
   })
 

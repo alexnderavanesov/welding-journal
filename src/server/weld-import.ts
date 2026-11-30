@@ -18,8 +18,9 @@ import {
 assertExistingRowsImportPayload,
 } from '@/lib/existing-row-import-validation'
 import {
-getPstoLineIdentityKey
+getPstoLineIdentityKey, normalizePstoLineIdentityPart, type PstoLineIdentity,
 } from '@/lib/psto-line-assignment'
+import { reportTextSql } from './report-filter-text-sql'
 import { isSystemWdiMode } from '@/lib/wdi'
 import {
 type WeldInput
@@ -70,7 +71,7 @@ mergeWeldRecordsWithPrevious,
 prepareServerWeldRecords,
 validateServerWeldRecords
 } from '@/server/weld-save-validation'
-import { asc,count,eq,inArray,sql } from 'drizzle-orm'
+import { and,asc,count,eq,inArray,sql, type SQLWrapper } from 'drizzle-orm'
 
 import {
 getDispatcherDirtyScopes,
@@ -116,7 +117,8 @@ export async function listWeldingJournalImportScope({
 }: {
   data?: WeldImportScopeRequest
 }): Promise<WeldImportScopeResult> {
-  const data = splitReportQuickSearch(buildDispatcherTaskServerFilters(normalizeWeldImportScopeRequest(input).columnFilters))
+  const request = normalizeWeldImportScopeRequest(input)
+  const data = splitReportQuickSearch(buildDispatcherTaskServerFilters(request.columnFilters))
   if (closureFieldKeys.some(key => data.columnFilters[key])) (await import('./access-payload')).requireContextPermission('closures.view')
   await assertSecurityScope('entry')
   if (hasDispatcherTaskServerFilter(data.columnFilters) || data.columnFilters.finalStatus) await ensureDispatcherTaskIndexFresh()
@@ -143,7 +145,7 @@ export async function listWeldingJournalImportScope({
     return { rows: [], total: scope.total, limitExceeded: true, pstoLinePolicies: [] }
   }
   const [rows, pstoLinePolicies] = await Promise.all([
-    attachImportRepairRequirements(scope.rows), listImportPstoLinePolicies(db),
+    attachImportRepairRequirements(scope.rows), request.includePstoLinePolicies ? listImportPstoLinePolicies(db) : [],
   ])
   return { rows: compactWeldRowsForTransport(rows), total: scope.total, limitExceeded: false, pstoLinePolicies }
 }
@@ -156,7 +158,18 @@ async function attachImportRepairRequirements<T extends { id: number }>(rows: T[
   return rows.map(row => ({ ...row, programRepairRequirements: requirements.get(row.id) ?? [] }))
 }
 
-export async function listImportPstoLinePolicies(db: ReturnType<typeof requireDb>): Promise<ImportPstoLinePolicy[]> {
+export async function readImportTargetPstoPolicies(targets: PstoLineIdentity[]) {
+  await assertSecurityScope('entry')
+  return requireDb().transaction(tx => listImportPstoLinePolicies(tx, targets), { isolationLevel: 'repeatable read', accessMode: 'read only' })
+}
+
+export async function listImportPstoLinePolicies(db: Pick<ReturnType<typeof requireDb>, 'select'>, targets?: PstoLineIdentity[]): Promise<ImportPstoLinePolicy[]> {
+  if (targets && !targets.length) return []
+  const tuples = targets && sql.join(targets.map(target => sql`(${normalizePstoLineIdentityPart(target.line)},
+    ${normalizePstoLineIdentityPart(target.subtitleCode)}, ${normalizePstoLineIdentityPart(target.projectTitle)})`), sql`, `)
+  // Match the JS key of each legacy group. Program names are stored in their original spelling.
+  const targetWhere = (line: SQLWrapper, subtitle: SQLWrapper, project: SQLWrapper) => tuples && sql`(${sql.join([line, subtitle, project].map(column =>
+    sql`lower(${reportTextSql(column)} collate pg_catalog."pg_unicode_fast")`), sql`, `)}) in (values ${tuples})`
   const normalizedProjectTitle = sql<string>`lower(btrim(coalesce(${weldJoints.projectTitle}, '')))`
   const normalizedSubtitleCode = sql<string>`lower(btrim(coalesce(${weldJoints.subtitleCode}, '')))`
   const normalizedLine = sql<string>`lower(btrim(coalesce(${weldJoints.line}, '')))`
@@ -170,11 +183,12 @@ export async function listImportPstoLinePolicies(db: ReturnType<typeof requireDb
       cancelledCount: sql<number>`count(*) filter (where lower(btrim(coalesce(${weldJoints.pstoRequired}, ''))) = 'отменен')::int`,
     })
     .from(weldJoints)
-    .where(sql`btrim(coalesce(${weldJoints.line}, '')) <> ''`)
+    .where(and(sql`btrim(coalesce(${weldJoints.line}, '')) <> ''`, targetWhere(normalizedLine, normalizedSubtitleCode, normalizedProjectTitle)))
     .groupBy(normalizedProjectTitle, normalizedSubtitleCode, normalizedLine)
   // Programs survive an empty line. Read them independently of the filtered
   // import cards and keep chain decisions separate from the line baseline.
-  const programs = await db.select().from(linePrograms)
+  const programQuery = db.select().from(linePrograms)
+  const programs = await (targets ? programQuery.where(targetWhere(linePrograms.line, linePrograms.subtitleCode, linePrograms.projectTitle)) : programQuery)
   const policies = await overlayPstoProgramPolicies(db, rows, new Map(rows.map(row => [getPstoLineIdentityKey(row), row])),
     new Map(programs.map(program => [getPstoLineIdentityKey(program), program])))
   return [...policies].map(([key, policy]) => ({ key, state: getPstoProgramState(policy),

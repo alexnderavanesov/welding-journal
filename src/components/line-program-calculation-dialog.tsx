@@ -1,3 +1,5 @@
+import { programLocationSelection } from '@/lib/line-program-location'
+import { useWorkspaceNavigation } from '@/lib/workspace-navigation'
 import { PROGRAM_DEMAND_LABELS } from '@/lib/line-program-labels'
 import { useCallback, useEffect, useId, useRef, useState } from 'react'
 import { X } from 'lucide-react'
@@ -24,17 +26,32 @@ type Props = {
 
 export function LineProgramCalculationDialog({ line, groups, stamp, stampOptions, initialSelection, onClose, onChoose, onOpenRow }: Props) {
   const demandLabels = line.family === 'supports' ? { common: 'УЗК', pvk: 'ПВК' } : PROGRAM_DEMAND_LABELS
-  const [selectedStamp, setSelectedStamp] = useState(stamp ?? '')
-  const initialGroup = groups.find(group => stamp ? group.stamp === stamp : group.scope === 'line')
-  const [detail, setDetail] = useState<{ kind: 'common' | 'pvk'; list: ProgramExplanationList } | null>(() => {
-    if (!initialSelection) return null
-    const slice = initialSelection.slice
+  const { params, update } = useWorkspaceNavigation()
+  const addressed = params.get('lineId') === String(line.id) && params.get('lineView') === 'calculation'
+  const [localStamp, setLocalStamp] = useState(stamp ?? '')
+  const selectedStamp = addressed ? params.get('stamp') ?? '' : localStamp
+  const selection = addressed ? params.get('explain') === '1' ? programLocationSelection(params) : undefined : initialSelection
+  const initialGroup = groups.find(group => selectedStamp ? group.stamp === selectedStamp : group.scope === 'line')
+  type Detail = { kind: 'common' | 'pvk'; list: ProgramExplanationList }
+  const initialDetail = (): Detail | null => {
+    if (!selection) return null
+    const slice = selection.slice
     const value = (kind: 'common' | 'pvk') => {
       const d = initialGroup?.[kind]
       return d ? slice === 'excess' ? d.excess + d.duplicateAssignments : slice === 'reduction' ? d.reducible ?? 0 : slice === 'results' ? d.completed : slice === 'duplicates' ? d.duplicateAssignments : slice === 'all' || slice === 'approved' ? 0 : d[slice] : 0
     }
-    return { kind: initialSelection.kind ?? (value('pvk') > 0 && !value('common') ? 'pvk' : 'common'), list: initialSelection.explanationList ?? (slice === 'all' ? 'physical' : slice) }
-  })
+    return { kind: selection.kind ?? (value('pvk') > 0 && !value('common') ? 'pvk' : 'common'), list: selection.explanationList ?? (slice === 'all' ? 'physical' : slice) }
+  }
+  const [localDetail, setLocalDetail] = useState(initialDetail)
+  const detail = addressed ? initialDetail() : localDetail
+  const setDetail = (next: Detail | null) => {
+    if (addressed) update({ kind: next?.kind ?? null, list: next?.list ?? null, explain: next ? '1' : null })
+    else setLocalDetail(next)
+  }
+  const changeStamp = (value: string) => {
+    if (addressed) update({ stamp: value || null, kind: null, list: null, slice: null, explain: null })
+    else { setLocalStamp(value); setLocalDetail(null) }
+  }
   const detailId = useId()
   const detailPanel = useRef<HTMLDivElement>(null)
   const scrollDetail = useCallback(() => detailPanel.current?.scrollIntoView?.({ block: 'start' }), [])
@@ -50,7 +67,7 @@ export function LineProgramCalculationDialog({ line, groups, stamp, stampOptions
   // Older cached payloads may not yet contain a line summary.
   const shown = visible.length ? visible : groups.filter(group => !selectedStamp || group.stamp === selectedStamp)
   const reveal = (kind: 'common' | 'pvk', list: ProgramExplanationList) => {
-    setDetail(current => current?.kind === kind && current.list === list ? null : { kind, list })
+    setDetail(detail?.kind === kind && detail.list === list ? null : { kind, list })
   }
   useEffect(() => { if (detail) scrollDetail() }, [detail, scrollDetail])
   return <LargeDialogShell onEscape={onClose} ariaLabel={`Расчёт · ${line.line}`} maxWidthClassName="max-w-[1180px]" maxHeightClassName="max-h-[90dvh]" panelRadiusClassName="rounded-2xl" panelClassName="min-w-0 overflow-hidden">
@@ -70,7 +87,7 @@ export function LineProgramCalculationDialog({ line, groups, stamp, stampOptions
       <div data-testid="line-calculation-dialog-body" className="min-h-0 space-y-5 overflow-y-auto overscroll-contain p-5 sm:p-6">
         <div className="grid items-start gap-4 sm:grid-cols-[minmax(0,1fr)_16rem]">
           <p className="max-w-2xl text-sm leading-relaxed text-slate-600">{full ? `${demandLabels.common} — 100% всей линии, в том числе до сварки.${line.pvkControlPercent !== 100 ? ` ПВК — отдельно ${line.pvkControlPercent}% по сваренным стыкам каждого клейма.` : ' ПВК — также по всей линии.'}` : 'Процент считается отдельно по сваренным стыкам каждого клейма. Назначения включают ранний план; его участие в процентном зачёте проверяется отдельно.'}</p>
-          <ProgramCalculationSelect label="Область расчёта" ariaLabel="Клеймо в расчёте" className="w-full sm:w-64 sm:shrink-0" value={selectedStamp} onChange={value => { setSelectedStamp(value); setDetail(null) }}>
+          <ProgramCalculationSelect label="Область расчёта" ariaLabel="Клеймо в расчёте" className="w-full sm:w-64 sm:shrink-0" value={selectedStamp} onChange={changeStamp}>
               <option value="">Вся линия</option>{(stampOptions ?? groups.filter(group => group.scope !== 'line')).map(group => <option key={group.stamp} value={group.stamp}>Клеймо {group.stamp}</option>)}
           </ProgramCalculationSelect>
         </div>

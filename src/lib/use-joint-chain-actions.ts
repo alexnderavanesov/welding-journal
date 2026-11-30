@@ -119,7 +119,7 @@ export function useJointChainActions({
       setMessage(
         task.targetRowIds?.length
           ? `Показаны стыки задачи "${task.title.toLowerCase()}" на линии ${task.line}: ${task.targetRowIds.length}`
-          : `Показаны стыки клейма ${task.stamp} на линии ${task.line}: ${task.title.toLowerCase()}`,
+          : `Показаны стыки${task.stamp ? ` клейма ${task.stamp}` : ''} на линии ${task.line}: ${task.title.toLowerCase()}`,
       )
       return
     }

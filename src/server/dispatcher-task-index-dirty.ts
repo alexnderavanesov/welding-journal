@@ -1,4 +1,6 @@
-import { sql, type SQL } from 'drizzle-orm'
+import { eq, sql, type SQL } from 'drizzle-orm'
+import type { SystemDocumentSequenceTransaction } from './system-document-sequences'
+import { dispatcherTaskIndexState } from '@/db/schema'
 import { requireDb } from '@/db'
 import { FULL_REBUILD_GENERATION_KIND } from './dispatcher-refresh-catchup'
 import { getLineProgramIdentityKey } from '@/lib/line-program'
@@ -52,6 +54,20 @@ export function getDispatcherDirtyScopes(
   records.forEach(addScope)
   previousRows.forEach(addScope)
   return [...scopes.values()]
+}
+
+/** Keep the generic derived cache invalidation, even for name-only changes:
+ * statistics and line summaries include current registry labels. Inspect dirty
+ * metadata under the index lock so corrupt state falls back to a full rebuild
+ * instead of being interpreted as reminder-only (or failing a JSONB append).
+ */
+export async function markWelderRegistryDispatcherDirty(tx: SystemDocumentSequenceTransaction, scopes: DispatcherDirtyScope[] | null) {
+  await tx.execute(sql`select pg_advisory_xact_lock(${DISPATCHER_INDEX_LOCK_ID})`)
+  const [state] = await tx.select({ dirtyScopes: dispatcherTaskIndexState.dirtyScopes, fullRebuild: dispatcherTaskIndexState.fullRebuild })
+    .from(dispatcherTaskIndexState).where(eq(dispatcherTaskIndexState.id, DISPATCHER_INDEX_STATE_ID)).limit(1)
+  const { parseDispatcherDirtyScopes } = await import('./dispatcher-dirty-scope-selection')
+  const unsafe = state && parseDispatcherDirtyScopes(state.dirtyScopes, state.fullRebuild) === null
+  await markDispatcherTaskIndexDirty(tx, { scopes: scopes ?? [], fullRebuild: scopes === null || Boolean(unsafe) })
 }
 
 export async function markDispatcherTaskIndexDirty(

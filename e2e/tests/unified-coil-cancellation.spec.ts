@@ -45,7 +45,7 @@ test('одна отмена: препятствия, возврат из ЛНК 
     expect(count('previewEarlyCoilCorrection')).toBe(1)
     expect(count('cancelErroneousEarlyCoil')).toBe(0)
     await cancellation.getByRole('button', { name: 'Открыть НК сторон' }).click()
-    await expect(page).toHaveURL(/\/lnk$/)
+    await expect(page).toHaveURL(url => url.pathname === '/lnk' && !url.searchParams.has('panel') && !url.searchParams.has('joint'))
     await expect(page.locator(`.ag-row[row-id="${sideIds[0]}"]`)).toBeVisible()
     await page.getByRole('button', { name: 'Вернуться к исправлению катушки' }).click()
     await expect(cancellation.getByRole('button', { name: 'Подтвердить отмену' })).toBeDisabled()

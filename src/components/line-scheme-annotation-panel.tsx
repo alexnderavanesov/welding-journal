@@ -1,3 +1,4 @@
+import { useAppliedWorkspaceSearch } from '@/lib/use-search-history'
 import { useLayoutEffect, useRef, useState } from 'react'
 import { useVirtualizer } from '@tanstack/react-virtual'
 import { Plus, Trash2, ArrowLeft } from 'lucide-react'
@@ -16,7 +17,7 @@ export function LineSchemeAnnotationPanel({ kind, items, selected, selectionCoun
   onApply: (item: SchemeAnnotation) => void; onPlaceLeader: (item: SchemeAnnotation) => void; onCancel: () => void; onDirty: (value: boolean) => void;
 }) {
   const text = kind === 'text', savedScroll = useRef(0)
-  const viewport = useRef<HTMLDivElement>(null), [search, setSearch] = useState('')
+  const viewport = useRef<HTMLDivElement>(null), [search, setSearch] = useAppliedWorkspaceSearch(text ? 'textQ' : 'annotationQ')
   const rows = items.filter(a => a.label.toLocaleLowerCase('ru').includes(search.trim().toLocaleLowerCase('ru')))
   const virtualizer = useVirtualizer({ count: rows.length, getScrollElement: () => viewport.current, estimateSize: () => 44, overscan: 5, getItemKey: index => rows[index].id })
   useLayoutEffect(() => { savedScroll.current = 0; virtualizer.scrollToOffset(0) }, [page, search])

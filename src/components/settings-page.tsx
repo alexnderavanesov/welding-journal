@@ -1,3 +1,6 @@
+import { workspaceParams, workspaceAnchor } from '@/lib/workspace-address'
+import { useWorkspaceNavigation } from '@/lib/workspace-navigation'
+import { useWorkspaceFormGuard, useWorkspaceText } from '@/lib/use-workspace-form-navigation'
 import { Input } from '@/components/ui/input'
 import { CUSTOM_DOCUMENT_TYPES, isCustomDocumentType } from '@/lib/custom-document-types'
 import { useCustomDocumentNames, saveCustomDocumentNames } from '@/lib/custom-document-settings'
@@ -331,15 +334,31 @@ export function SettingsPage({
   const ruleVisible = (id: RuleSettingsTab) => id === 'parameters' ? can('checks.view') || can('dispatcher.view') : can(`${RULE_AREA[id]}.view`)
   const tabVisible = (id: SettingsTabId) => id === 'rules' ? RULE_SETTINGS_TABS.some(tab => ruleVisible(tab.id)) : can(`${TAB_AREA[id]}.view`)
   const visibleTabs = SETTINGS_TABS.filter(tab => tabVisible(tab.id))
-  const [activeTab, setActiveTab] = useState<SettingsTabId>(() => getInitialRuleTarget() && tabVisible('rules') ? 'rules' : visibleTabs[0]?.id ?? 'templates')
-  const [ruleTab, setRuleTab] = useState<RuleSettingsTab>(() => { const requested = getRuleSettingsTab(getInitialRuleTarget()); return requested && ruleVisible(requested) ? requested : RULE_SETTINGS_TABS.find(tab => ruleVisible(tab.id))?.id ?? 'system' })
+  const { params, update } = useWorkspaceNavigation()
+  const initialTarget = getInitialRuleTarget()
+  const resolveTab = (tabId: string | null, ruleTarget: string | undefined) => visibleTabs.find(tab => tab.id === tabId)?.id
+    ?? (ruleTarget && tabVisible('rules') ? 'rules' : visibleTabs[0]?.id ?? 'templates')
+  const activeTab = resolveTab(params.get('tab'), initialTarget)
+  const allowedRules = RULE_SETTINGS_TABS.filter(tab => ruleVisible(tab.id))
+  const ruleTab = allowedRules.find(tab => tab.id === params.get('section'))?.id
+    ?? allowedRules.find(tab => tab.id === getRuleSettingsTab(initialTarget))?.id ?? allowedRules[0]?.id ?? 'system'
   const [visitedRuleTabs, setVisitedRuleTabs] = useState<Set<RuleSettingsTab>>(() => new Set([getRuleSettingsTab(getInitialRuleTarget()) ?? 'system']))
+  useEffect(() => {
+    if (activeTab === 'rules') {
+      setVisitedRuleTabs(current => current.has(ruleTab) ? current : new Set([...current, ruleTab]))
+    }
+  }, [activeTab, ruleTab])
   const [busySources, setBusySources] = useState<Set<string>>(() => new Set())
   const [dirtySources, setDirtySources] = useState<Set<string>>(() => new Set())
   const dirtyTabs = useMemo(() => new Set([...dirtySources].map(source => source.split('.')[0] as SettingsTabId)), [dirtySources])
   const dirtyRuleTabs = useMemo(() => new Set([...dirtySources].filter(source => source.startsWith('rules.')).map(source => source.split('.')[1] as RuleSettingsTab)), [dirtySources])
   const [pendingNavigation, setPendingNavigation] = useState<{ tabId: SettingsTabId; targetId?: string } | null>(null)
-  const [settingsSearch, setSettingsSearch] = useState('')
+  const [settingsSearch, setSettingsSearch] = useWorkspaceText('q')
+  const allowLeave = useWorkspaceFormGuard(
+    [...dirtySources].some(source => !['templates.constructor','other.table-editor','processes.rk-editor'].includes(source)),
+    busySources.size > 0,
+    url => resolveTab(url.searchParams.get('tab'), getRuleSettingsTarget(url.hash)),
+  )
   const [pendingScrollTarget, setPendingScrollTarget] = useState<string | null>(() => {
     return getInitialRuleTarget() ?? null
   })
@@ -388,26 +407,29 @@ export function SettingsPage({
   const handleOtherDirtyChange = useCallback((dirty: boolean) => updateTabDirty('other', dirty), [updateTabDirty])
   const handleWarningsDirtyChange = useCallback((dirty: boolean) => updateTabDirty('rules.warnings', dirty), [updateTabDirty])
 
-  const navigateToSettings = useCallback((tabId: SettingsTabId, targetId?: string) => {
-    if (busySources.size) return
-    if (tabId !== activeTab && dirtyTabs.has(activeTab)) {
-      setPendingNavigation({ tabId, targetId })
-      return
-    }
-    setActiveTab(tabId)
-    const subtab = getRuleSettingsTab(targetId)
-    if (tabId === 'rules' && subtab) {
-      setRuleTab(subtab)
-      setVisitedRuleTabs(current => new Set([...current, subtab]))
-    }
+  const commitNavigation = (tabId: SettingsTabId, targetId?: string) => {
+    const subtab = tabId === 'rules' ? getRuleSettingsTab(targetId) ?? ruleTab : null
+    if (subtab) setVisitedRuleTabs(current => new Set([...current, subtab]))
+    update({ ...(activeTab !== tabId ? { group: null, template: null, profile: null, type: null, stage: null, openPatterns: null, panel: null, builderTab: null, sheet: null } : {}),
+      tab: tabId, section: subtab, rule: targetId && subtab && targetId !== 'rules-' + subtab ? targetId : null, q: null }, { hash: '' })
     setPendingScrollTarget(targetId ?? null)
-    setSettingsSearch('')
-  }, [activeTab, dirtyTabs, busySources])
-
+  }
+  const navigateToSettings = (tabId: SettingsTabId, targetId?: string) => {
+    if (busySources.size || !tabVisible(tabId)) return
+    if (tabId !== activeTab && dirtyTabs.has(activeTab)) { setPendingNavigation({ tabId, targetId }); return }
+    commitNavigation(tabId, targetId)
+  }
+  useEffect(() => { if (params.get('rule')) setPendingScrollTarget(getRuleSettingsTarget('#' + params.get('rule')) ?? null) }, [params.get('rule')])
   useEffect(() => {
-    const openRule = () => {
+    const openRule = (event: HashChangeEvent) => {
+      if (event.oldURL && event.newURL && workspaceAnchor(new URL(event.oldURL).hash) === workspaceAnchor(new URL(event.newURL).hash)) return
       const target = getRuleSettingsTarget(window.location.hash)
-      if (target) navigateToSettings('rules', target)
+      if (!target) return
+      const query = workspaceParams(window.location)
+      // A legacy hash-only link already selects its rule. Restoring it with
+      // Back must leave the following history entry available for Forward.
+      if (!query.has('tab') && !query.has('section')) setPendingScrollTarget(target)
+      else navigateToSettings('rules', target)
     }
     window.addEventListener('hashchange', openRule)
     return () => window.removeEventListener('hashchange', openRule)
@@ -496,6 +518,8 @@ export function SettingsPage({
           {activeTab === 'rules' ? <RuleSettingsTabs dirtyTabs={dirtyRuleTabs} allowed={RULE_SETTINGS_TABS.filter(tab => ruleVisible(tab.id)).map(tab => tab.id)} value={ruleTab} onChange={tab => navigateToSettings('rules', `rules-${tab}`)} /> : null}
         </fieldset>
 
+        {params.get('tab') && !visibleTabs.some(tab => tab.id === params.get('tab')) && <p role="status" className="px-5 py-3 text-sm">Запрошенный раздел настроек недоступен.</p>}
+        {activeTab === 'rules' && params.get('section') && !allowedRules.some(tab => tab.id === params.get('section')) && <p role="status" className="px-5 py-3 text-sm">Запрошенный подраздел правил недоступен.</p>}
         {pendingNavigation ? (
           <div className="flex flex-wrap items-center justify-between gap-3 border-t border-amber-200 bg-amber-50 px-5 py-3 text-sm text-amber-950">
             <span>В разделе «{SETTINGS_TABS.find((tab) => tab.id === activeTab)?.label}» есть несохраненные изменения.</span>
@@ -506,14 +530,8 @@ export function SettingsPage({
                 onClick={() => {
                   const next = pendingNavigation
                   setPendingNavigation(null)
-                  setActiveTab(next.tabId)
-                  const subtab = getRuleSettingsTab(next.targetId)
-                  if (subtab) {
-                    setRuleTab(subtab)
-                    setVisitedRuleTabs(current => new Set([...current, subtab]))
-                  }
-                  setPendingScrollTarget(next.targetId ?? null)
-                  setSettingsSearch('')
+                  allowLeave()
+                  commitNavigation(next.tabId, next.targetId)
                 }}
                 className={buttonVariants({ variant: 'warning', size: 'sm', className: 'text-xs' })}
               >
@@ -677,7 +695,10 @@ function OtherSettingsPanel({
   const settings = editor.value
   const queryClient = useQueryClient()
   const confirmAction = useConfirmAction()
-  const [isWdiEditorOpen, setIsWdiEditorOpen] = useState(false)
+  const {params, update} = useWorkspaceNavigation()
+  const canEditTable = useAccess().can('wdi.edit')
+  const isWdiEditorOpen = params.get('panel') === 'wdi-table' && canEditTable
+  const setIsWdiEditorOpen = (open: boolean) => update({ panel: open ? 'wdi-table' : null })
   const [isWdiRulesExpanded, setIsWdiRulesExpanded] = useState(false)
   const wdiRulesDraft = settings.wdiCalculationRules
   const setWdiRulesDraft = (next: WdiCalculationRules | ((current: WdiCalculationRules) => WdiCalculationRules)) => editor.change(current => ({
@@ -1028,7 +1049,10 @@ function ControlProcessesSettingsPanel({
   const rkEditor = useSettingsDraft('processes.rk', savedOther, runProtectedSettingsChange, value => saveOtherSettingsAndWait(value))
   const settings = editor.value, otherSettings = rkEditor.value
   const [message, setMessage] = useState<string | null>(null)
-  const [isRkExposureEditorOpen, setIsRkExposureEditorOpen] = useState(false)
+  const {params, update} = useWorkspaceNavigation()
+  const canEditTable = useAccess().can('processes.edit')
+  const isRkExposureEditorOpen = params.get('panel') === 'rk-table' && canEditTable
+  const setIsRkExposureEditorOpen = (open: boolean) => update({ panel: open ? 'rk-table' : null })
 
   const saveRkExposureTable = async (table: NonNullable<typeof otherSettings.rkExposureTable>) => {
     rkEditor.change({ ...otherSettings, rkExposureTable: table })
@@ -1948,12 +1972,20 @@ function SystemIndexesSettingsPanel({
 
 function DocumentTemplatesSettings({ runProtectedSettingsChange }: { runProtectedSettingsChange: ProtectedSettingsChange }) {
   const { can } = useAccess()
-  const [activeTemplateId, setActiveTemplateId] = useState<DocumentTemplateId>('weldingJournal')
+  const { params, update } = useWorkspaceNavigation()
   const customNames = useCustomDocumentNames()
   const nameEditor = useSettingsDraft('templates.names', customNames, runProtectedSettingsChange, saveCustomDocumentNames)
   const templateTypes = DOCUMENT_TEMPLATE_TYPES.map(template => isCustomDocumentType(template.id) ? { ...template, label: customNames[template.id] } : template)
   const templateGroup = (id: DocumentTemplateId) => isCustomDocumentType(id) ? 'custom' : isManualGeneratedDocumentType(id) ? 'general' : 'system'
+  const profile = params.get('profile')
+  const requested = params.get('template') === 'lnkConclusion'
+    ? isLnkConclusionTemplateId(profile) ? profile : 'lnkConclusionVik'
+    : params.get('template')
+  const activeTemplateId = templateTypes.find(type => type.id === requested)?.id ?? (params.get('group') === 'system' ? 'lnkRequest' : params.get('group') === 'custom' ? 'custom1' : 'weldingJournal')
   const activeGroup = templateGroup(activeTemplateId)
+  const setActiveTemplateId = (id: DocumentTemplateId) => update({ tab: 'templates', group: templateGroup(id),
+    template: isLnkConclusionTemplateId(id) ? 'lnkConclusion' : id, profile: isLnkConclusionTemplateId(id) ? id : null,
+    panel: null, builderTab: null, sheet: null })
   const [uploads, setUploads] = useState<Partial<Record<DocumentTemplateId, Omit<StoredDocumentTemplate, 'fileData'> & { fileData?: ArrayBuffer }>>>({})
   const [missingUploads, setMissingUploads] = useState<Partial<Record<DocumentTemplateId, Omit<StoredDocumentTemplate, 'fileData'>>>>({})
   const [storageWarnings, setStorageWarnings] = useState<Partial<Record<DocumentTemplateId, string>>>({})
@@ -1964,7 +1996,6 @@ function DocumentTemplatesSettings({ runProtectedSettingsChange }: { runProtecte
   const [templateLoadAttempt, setTemplateLoadAttempt] = useState(0)
   const [templateFileError, setTemplateFileError] = useState<{ id: DocumentTemplateId; message: string } | null>(null)
   const [templateFileLoadAttempt, setTemplateFileLoadAttempt] = useState(0)
-  const [builderTemplate, setBuilderTemplate] = useState<StoredDocumentTemplate | null>(null)
   const [nextDocumentNumber, setNextDocumentNumber] = useState<number | null>(null)
   const [beforeHeatTreatmentNumber, setBeforeHeatTreatmentNumber] = useState<number | null>(null)
   const [sequenceMenu, setSequenceMenu] = useState<ContextActionMenuState>(null)
@@ -1983,6 +2014,17 @@ function DocumentTemplatesSettings({ runProtectedSettingsChange }: { runProtecte
   const activeTemplate = templateTypes.find((template) => template.id === activeTemplateId) ?? templateTypes[0]
   const activeUpload = uploads[activeTemplateId]
   const activeFile = activeUpload?.fileData === undefined ? undefined : activeUpload as StoredDocumentTemplate
+  const builderRequested = params.get('panel') === 'builder'
+  const builderAllowed = builderRequested && can('templates.edit')
+  const [openedBuilder, setOpenedBuilder] = useState<StoredDocumentTemplate | null>(null)
+  const fileForBuilder = activeFile && ['xls', 'xlsx'].includes(activeFile.fileType) ? activeFile : null
+  // Keep the exact file/version on which this draft started until its editor closes.
+  const builderTemplate = builderAllowed ? openedBuilder?.id === activeTemplateId ? openedBuilder : fileForBuilder : null
+  useEffect(() => {
+    if (!builderAllowed) setOpenedBuilder(null)
+    else if (openedBuilder?.id !== activeTemplateId) setOpenedBuilder(fileForBuilder)
+  }, [builderAllowed, openedBuilder, activeTemplateId, fileForBuilder])
+  const closeBuilder = () => update({ panel: null, builderTab: null, sheet: null })
   const needsTemplateFile = Boolean(activeUpload && !activeFile)
   const missingUpload = missingUploads[activeTemplateId]
   const savedDocumentOptions = getWeldingJournalTemplateOptions(
@@ -2273,7 +2315,7 @@ function DocumentTemplatesSettings({ runProtectedSettingsChange }: { runProtecte
         delete nextUploads[activeTemplateId]
         return nextUploads
       })
-      setBuilderTemplate((currentTemplate) => currentTemplate?.id === activeTemplateId ? null : currentTemplate)
+      if (builderRequested) closeBuilder()
     } catch (error) {
       setUploadError(error instanceof Error ? error.message : 'Не удалось удалить шаблон.')
     }
@@ -2557,7 +2599,7 @@ function DocumentTemplatesSettings({ runProtectedSettingsChange }: { runProtecte
                   <button
                     type="button"
                     disabled={!can('templates.edit') || !activeFile}
-                    onClick={() => { if (activeFile) setBuilderTemplate(activeFile) }}
+                    onClick={() => { if (activeFile) update({tab:'templates', template:isLnkConclusionTemplateId(activeTemplateId) ? 'lnkConclusion' : activeTemplateId, profile:isLnkConclusionTemplateId(activeTemplateId) ? activeTemplateId : null, panel:'builder', builderTab:'content'}) }}
                     className="inline-flex items-center justify-center gap-2 rounded-md border border-sky-200 bg-sky-50 px-3 py-2 text-sm font-semibold text-sky-800 transition-colors hover:border-sky-300 hover:bg-sky-100"
                   >
                     <SlidersHorizontal className="h-4 w-4" />
@@ -2738,10 +2780,12 @@ function DocumentTemplatesSettings({ runProtectedSettingsChange }: { runProtecte
       </div>
       {activeGroup === 'custom' ? <SettingsDraftActions draft={nameEditor} canSave={can('templates.edit')} label="Сохранить названия документов" /> : null}
       </DocumentTemplateLoadBoundary>
+      {builderRequested && !builderTemplate && !isLoadingTemplates && !needsTemplateFile ? <p role="alert">Конструктор этого шаблона недоступен. <button type="button" onClick={closeBuilder}>Закрыть</button></p> : null}
       {builderTemplate ? (
         <DocumentTemplateBuilder
+          key={builderTemplate.id}
           template={builderTemplate}
-          onClose={() => setBuilderTemplate(null)}
+          onClose={closeBuilder}
           onSave={async (config: DocumentTemplateConstructorConfig) => {
             return runProtectedSettingsChange(async () => {
               const savedTemplate = await updateDocumentTemplateConstructor(
@@ -2754,7 +2798,6 @@ function DocumentTemplatesSettings({ runProtectedSettingsChange }: { runProtecte
                 ...currentUploads,
                 [savedTemplate.id]: savedTemplate,
               }))
-              setBuilderTemplate(savedTemplate)
             })
           }}
         />
@@ -3349,7 +3392,25 @@ function RequestNamingSettingsCard({
   parts: RequestNamingPatternDraftPart[]
   setParts: (next: RequestNamingPatternDraftPart[] | ((current: RequestNamingPatternDraftPart[]) => RequestNamingPatternDraftPart[])) => void
 }) {
-  const [isPatternExpanded, setIsPatternExpanded] = useState(false)
+  const { params, update } = useWorkspaceNavigation()
+  const type = params.get('type')
+  const focused = type && (params.get('stage') === 'beforeHeatTreatment' ? type + 'BeforeHeatTreatment' : type)
+  const others = params.get('openPatterns')?.split(',') ?? []
+  const open = REQUEST_CONCLUSION_NAMING_KINDS.filter(item => item === focused || others.includes(item))
+  const isPatternExpanded = open.includes(kind)
+  const patternRef = useRef<HTMLButtonElement>(null)
+  useEffect(() => { if (focused === kind) patternRef.current?.scrollIntoView?.({ block: 'nearest' }) }, [focused, kind])
+
+  function togglePattern() {
+    const next = isPatternExpanded ? open.filter(item => item !== kind) : [...open, kind]
+    const selected = !isPatternExpanded ? kind : next.find(item => item === focused) ?? next.at(-1)
+    const otherOpen = next.filter(item => item !== selected)
+    update({
+      tab: 'requests', type: selected?.replace(/BeforeHeatTreatment$/, '') ?? null,
+      stage: selected ? selected.endsWith('BeforeHeatTreatment') ? 'beforeHeatTreatment' : 'primary' : null,
+      openPatterns: otherOpen.length ? otherOpen.join(',') : null,
+    })
+  }
   const supportsMethodField = kind === 'lnkConclusion' || kind === 'lnkConclusionBeforeHeatTreatment' || kind === 'tvmtConclusion'
   const availableFields = REQUEST_NAMING_PATTERN_FIELDS.filter(
     (field) => field.id !== 'method' || supportsMethodField,
@@ -3412,7 +3473,7 @@ function RequestNamingSettingsCard({
           </div>
           <button
             type="button"
-            onClick={() => setIsPatternExpanded((current) => !current)}
+            ref={patternRef} onClick={togglePattern}
             aria-expanded={isPatternExpanded}
             className="inline-flex h-8 shrink-0 items-center gap-1.5 rounded-md border border-sky-200 bg-white px-2.5 text-xs font-semibold text-sky-700 shadow-sm hover:bg-sky-100"
           >

@@ -17,6 +17,8 @@ describe('LnkControlStageSwitch', () => {
       .getAllByRole('button')
     expect(stageButtons.map((button) => button.textContent)).toEqual(['НК до ТО', 'НК'])
 
+    fireEvent.click(stageButtons[1]!)
+    expect(onChange).not.toHaveBeenCalled()
     fireEvent.click(stageButtons[0]!)
     expect(onChange).toHaveBeenCalledWith('beforeHeatTreatment')
   })

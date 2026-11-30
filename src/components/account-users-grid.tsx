@@ -5,6 +5,8 @@ import { Button } from './ui/button'
 import { FieldHelp } from './field-help'
 import { accountActivityLabel, accountActivityOrder, accountRoleLabel, accountStatusLabel, type AccountListUser } from '@/lib/account-user-labels'
 import { formatAccountActivityTime } from '@/lib/account-activity-label'
+import { useWorkspaceGridFilters } from '@/lib/use-workspace-grid-filters'
+import { useWorkspaceUpdate } from '@/lib/workspace-navigation'
 import './account-users-grid.css'
 
 type Row = AccountListUser & { roleLabel: string; statusLabel: string; activityLabel: string }
@@ -81,6 +83,8 @@ export default function AccountUsersGrid({ users, selfId, available, now, search
   renderActions: (user: AccountListUser) => ReactNode
 }) {
   const [api, setApi] = useState<GridApi<Row> | null>(null)
+  useWorkspaceGridFilters(api, 'userFilters')
+  const update = useWorkspaceUpdate()
   const [shown, setShown] = useState(users.length), [filtered, setFiltered] = useState(false)
   const rows = useMemo(() => users.map(user => ({ ...user, roleLabel: accountRoleLabel(user.role),
     statusLabel: accountStatusLabel(user.status), activityLabel: accountActivityLabel(user, available) })), [users, available])
@@ -94,7 +98,7 @@ export default function AccountUsersGrid({ users, selfId, available, now, search
         onModelUpdated={event => { setShown(event.api.getDisplayedRowCount()); setFiltered(event.api.isColumnFilterPresent()) }} />
       <div className="flex min-h-11 flex-wrap items-center justify-between gap-2 border-t border-slate-200 px-4 py-2 text-xs text-slate-500">
         <span>Показано: {shown} из {users.length}</span>
-        {filtered ? <Button variant="ghost" size="sm" onClick={() => api?.setFilterModel(null)}>Сбросить фильтры столбцов</Button> : null}
+        {filtered ? <Button variant="ghost" size="sm" onClick={() => { api?.setFilterModel(null); update({ userFilters: null }) }}>Сбросить фильтры столбцов</Button> : null}
       </div>
     </div>
   </ActivityTime.Provider></GridContext.Provider>

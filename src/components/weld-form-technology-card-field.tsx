@@ -11,8 +11,9 @@ import type { WeldFieldKey, WeldInput } from '@/lib/weld-fields'
 import { getTechnologyCardMaterialChanges } from '@/lib/technology-card-materials'
 import { parseDateLikeToIso } from '@/lib/date-format'
 
-export function WeldFormTechnologyCardField({ draft, setDraft, fieldRefs, allowAutoAssignment = false }: {
+export function WeldFormTechnologyCardField({ draft, setDraft, setDerivedDraft = setDraft, fieldRefs, allowAutoAssignment = false }: {
   draft: WeldInput; setDraft: Dispatch<SetStateAction<WeldInput>>;
+  setDerivedDraft?: Dispatch<SetStateAction<WeldInput>>
   allowAutoAssignment?: boolean
   fieldRefs: MutableRefObject<Partial<Record<WeldFieldKey, HTMLInputElement | HTMLSelectElement | HTMLButtonElement | null>>>
 }) {
@@ -27,13 +28,13 @@ export function WeldFormTechnologyCardField({ draft, setDraft, fieldRefs, allowA
     const card = state.cards[0]
     // Show defaults before saving so the operator can freely override them.
     // The server checks this card revision without reapplying those defaults.
-    setDraft(current => {
+    setDerivedDraft(current => {
       if (current !== draft) return current
       autoAssigned.current = true
       return { ...current, ...getTechnologyCardMaterialChanges(current, card),
         technologyCardNumber: card.name, technologyCardSelection: { id: card.id, revision: card.revision } }
     })
-  }, [allowAutoAssignment, draft, setDraft, snapshot.isFetching, snapshot.isError, state])
+  }, [allowAutoAssignment, draft, setDerivedDraft, snapshot.isFetching, snapshot.isError, state])
   const summary = snapshot.isError ? 'Реестр недоступен' : !state ? 'Загрузка ТК…' : {
     valid: 'ТК подходит', unknown: 'ТК нет в реестре', mismatch: 'Проверьте ТК', incomplete: 'Не хватает данных',
     none: 'Нет подходящих ТК', single: 'Подходит 1 ТК', multiple: `Подходят: ${state.cards.length}`,

@@ -5,6 +5,7 @@ import {
   getDispatcherTasksForLinePicture,
 } from '@/lib/dispatcher-task-row-codes'
 import {
+  isLineScopedDispatcherTask,
   type RepeatedJointTask,
   type WeldRow,
 } from '@/lib/dispatcher-types'
@@ -33,7 +34,7 @@ export function buildJointPictureTaskCollection({
   const jointTasks = getDispatcherTasksForJointPicture(tasks, row)
   const lineTasks = getDispatcherTasksForLinePicture(tasks, row)
   const hiddenTaskCodes = new Set(
-    lineTasks.filter(isLineScopedTask).map(getDispatcherTaskCode),
+    lineTasks.filter(isLineScopedDispatcherTask).map(getDispatcherTaskCode),
   )
   const relatedTasks = jointTasks.sort(compareTasks)
   const relatedTaskCodes = new Set(relatedTasks.map(getDispatcherTaskCode))
@@ -68,8 +69,4 @@ function compareTasks(left: RepeatedJointTask, right: RepeatedJointTask) {
 
 function parseCodes(value: string) {
   return [...new Set(value.split(/[,;]+/).map((code) => code.trim()).filter(Boolean))]
-}
-
-function isLineScopedTask(task: RepeatedJointTask) {
-  return task.kind === 'line-consistency' || task.kind === 'percentage-line-control'
 }

@@ -7,8 +7,40 @@ import { captureReportExcel } from '../report-excel-capture'
 import { rpcName } from '../rpc'
 import { readSchemeLines } from '../../src/server/line-scheme-read'
 import { computeStatisticsServerResult } from '../../src/server/statistics'
+import { readLineSchemeStatisticsVersion } from '../../src/server/line-summary-schemes'
 
 const trackProject = schemeFixtureCleanup(test)
+
+test('scheme versions follow the selected live projects after a line move', async ({}, info) => {
+  const oldProject = `E2E old scheme ${info.project.name}`
+  const liveProject = `\u00a0ПРОЕКТ İ ${info.project.name}\t`
+  const [oldKey, liveKey] = [oldProject, liveProject].map(title => title.trim().toLowerCase())
+  for (const title of [oldProject, liveProject, liveKey]) trackProject(info, title)
+  const { lineId, bundleId } = await withE2eDatabase(async db => {
+    const line = await db.query("insert into line_programs(project_title,subtitle_code,line) values($1,'S','A') returning id", [oldProject])
+    const lineId = line.rows[0].id as number
+    const bundle = await db.query("insert into line_scheme_bundles(line_program_id,project_title,subtitle_code,line) values($1,$2,'S','A') returning id", [lineId, oldProject])
+    return { lineId, bundleId: bundle.rows[0].id as number }
+  })
+  const version = readLineSchemeStatisticsVersion
+  const old = await version([oldKey]), empty = await version([liveKey])
+  expect(old).not.toBe(empty)
+  await withE2eDatabase(async db => {
+    await db.query('update line_programs set project_title=$1 where id=$2', [liveProject, lineId])
+    await db.query("insert into weld_joints(line_program_id,project_title,subtitle_code,line,joint,connection_type) values($1,$2,'S','A','F1','С17')", [lineId, liveKey])
+  })
+  const moved = await version([liveKey]), all = await version([])
+  expect(moved).toBe(old)
+  expect(await version([oldKey])).toBe(empty)
+  const stats = await computeStatisticsServerResult({ tab: 'lineSummary', projectFilter: liveKey, unit: 'joints' })
+  expect(stats.lineSummary.rows).toHaveLength(1)
+  expect(stats.lineSummary.rows[0].scheme).toMatchObject({ hasPdf: false, total: 1, placed: 0 })
+  await withE2eDatabase(db => db.query('update line_scheme_bundles set version=version+1 where id=$1', [bundleId]))
+  expect(await version([oldKey])).toBe(empty)
+  expect(await version([liveKey])).not.toBe(moved)
+  expect(await version([oldKey, liveKey])).toBe(await version([liveKey]))
+  expect(await version([])).not.toBe(all)
+})
 
 async function filterValue(page: Page, grid: Locator, column: string, value: string) {
   await grid.locator(`.ag-header-cell[col-id="${column}"] .ag-header-cell-filter-button`).click()
@@ -123,8 +155,12 @@ test('полинейная сводка: ОП, состав, схемы, фил�
     await db.query('update line_scheme_revisions set version=version+1 where id=$1', [fixture.active])
   })
   await page.reload()
-  await page.getByRole('button', { name: 'Полинейная сводка', exact: true }).click()
-  await filterValue(page, grid, 'projectTitle', project)
+  // The URL restores both filters. Check A's refreshed revision before
+  // clearing only the line filter to include the new main PDF on C.
+  await expect(card('Линий с PDF')).toContainText('1 из 1 линий')
+  await expect(card('Стыков на схемах')).toContainText('1 из 4 стыков')
+  await grid.locator('.ag-header-cell[col-id="line"] .ag-header-cell-filter-button').click()
+  await page.locator('.ag-filter').filter({ visible: true }).getByRole('button', { name: 'Сбросить', exact: true }).click()
   await expect(card('Линий с PDF')).toContainText('2 из 3 линий')
   await expect(card('Стыков на схемах')).toContainText('2 из 11 стыков')
   await expect(grid.locator('.ag-row [col-id="schemePercent"]').filter({ hasText: /^25%$/ })).toHaveCount(2)

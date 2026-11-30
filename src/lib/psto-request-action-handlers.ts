@@ -6,12 +6,14 @@ import type { RowWithId, UsePstoReportActionsOptions } from '@/lib/psto-report-a
 import {
   createRequestDocumentIdentity,
   findRequestDocumentIdentity,
+  isSameRequestDocument,
   type RequestDocumentIdentity,
 } from '@/lib/request-document-identity'
 import { buildSystemDocumentCreationPlan } from '@/lib/system-document-creation-plan'
 
 export function createPstoRequestActionHandlers({
   confirmAction,
+  heatTreatmentRows,
   filteredAvailablePstoRequestRows,
   managedPstoRequestName,
   managedPstoRequestDate,
@@ -114,15 +116,24 @@ export function createPstoRequestActionHandlers({
     const requestName = (requestOverride?.name ?? managedPstoRequestName).trim()
     const requestDate = requestOverride?.date ?? managedPstoRequestDate
     if (!requestName) return
+    const identity = { name: requestName, date: requestDate }
+    const expectedVersions = heatTreatmentRows
+      .filter(row => isSameRequestDocument(row.pstoRequest, row.pstoRequestDate, identity))
+      .map(row => ({ id: row.id, version: String(row.rowVersion ?? '') }))
+    if (!expectedVersions.length) {
+      setMessage('Состав заявки недоступен. Обновите отчет и подтвердите удаление заново.')
+      return
+    }
     const confirmed = await confirmAction({
       title: 'Удалить заявку ПСТО',
       itemName: requestName,
-      description: 'Будут удалены заявка ПСТО и все связанные результаты ПСТО.',
-      warning: 'Это действие нельзя отменить.',
+      description: 'Название и дата заявки ПСТО будут очищены у всех стыков этой заявки.',
+      warning: 'Если хотя бы у одного стыка внесён результат ПСТО или оформлен последующий этап, удаление будет заблокировано.',
     })
     if (!confirmed) return
     pstoRequestManagerMutation.mutate({
       action: 'delete',
+      expectedVersions,
       requestName,
       requestDate,
     })

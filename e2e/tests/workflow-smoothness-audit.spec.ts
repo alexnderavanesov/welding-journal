@@ -1,5 +1,6 @@
 import { expect, test } from '@playwright/test'
 import { createSmoothnessProbe } from '../smoothness-probe'
+import { rpcName } from '../rpc'
 import { withLineProgramFixture, cleanupLineProgramProjects } from '../line-program-fixtures'
 import { seedSmoothnessFixture, cleanupSmoothnessFixture } from '../smoothness-fixture'
 
@@ -122,7 +123,13 @@ test('registries, officiality, duplicate controls and dispatcher: nested lists',
       const dialog = page.getByRole('dialog')
       await probe.measure(`${action}:open-search`, async () => {
         await page.locator('header').getByRole('button', { name: action, exact: true }).click()
+        // The first unfiltered count can be positive while the typed search is pending.
+        const filteredPage = action === 'Дубль контроль' ? page.waitForResponse(response =>
+          rpcName(response.url()).startsWith('listDuplicateControlCandidatePage_') &&
+          Boolean(response.request().postData()?.includes('SM-OFFICIALITY'))) : undefined
         await dialog.getByPlaceholder('Проект, шифр, линия, спул или стык').fill('SM-OFFICIALITY')
+        if (filteredPage) expect((await filteredPage).ok()).toBe(true)
+        await expect(dialog.locator('[data-index]').first()).toContainText(officialityProject)
         await expect(dialog.getByText(/^Найдено: [1-9]\d* · Выбрано: 0$/)).toBeVisible({ timeout: 60000 })
       })
       await probe.scroll(`${action}:scroll`, dialog.locator('[data-index]').first().locator('../..'))

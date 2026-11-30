@@ -28,7 +28,7 @@ export function LnkControlStageSwitch({
           type="button"
           aria-pressed={value === stage.value}
           disabled={disabled}
-          onClick={() => onChange(stage.value)}
+          onClick={value === stage.value ? undefined : () => onChange(stage.value)}
           className={`inline-flex h-7 min-w-[86px] items-center justify-center rounded px-3 text-xs font-semibold transition-colors disabled:cursor-not-allowed disabled:opacity-50 ${
             value === stage.value
               ? stage.value === 'beforeHeatTreatment'

@@ -100,6 +100,7 @@ import { getFullRebuildCatchUpScopes } from './dispatcher-refresh-catchup'
 import { loadBoundedDispatcherDirtyScopes, loadDispatcherDirtyScopeSelection, MAX_SCOPED_REBUILD_ROWS, MAX_SCOPED_REBUILD_SCOPES, parseDispatcherDirtyScopes } from './dispatcher-dirty-scope-selection'
 import { loadDispatcherDateScopes } from './dispatcher-date-scopes'
 import { overlayPstoProgramPolicies } from './psto-chain-policy'
+import { readDispatcherPublication } from './dispatcher-publication-read'
 import { readDispatcherTaskStateContext } from './dispatcher-task-state-context'
 export { getDispatcherScopeKey } from './dispatcher-weld-rows'
 
@@ -181,6 +182,15 @@ export async function readDispatcherTaskIndexState(
     scheduleDispatcherTaskIndexRefresh()
   }
   return state
+}
+
+/** Fast path for consumers needing only the publication header. The regular
+ * paths retain initialization, coalescing, scheduling and bounded retry. */
+export async function readDispatcherPublicationStatus(waitForFresh: boolean) {
+  if (waitForFresh && pendingDispatcherTaskIndexRefresh) return pendingDispatcherTaskIndexRefresh
+  const publication = await readDispatcherPublication(requireDb())
+  if (publication && isDispatcherTaskIndexFresh(publication)) return publication
+  return waitForFresh ? ensureDispatcherTaskIndexFresh() : readDispatcherTaskIndexState()
 }
 
 export function scheduleDispatcherTaskIndexRefresh() {
@@ -1159,7 +1169,7 @@ function normalizedDuplicatePart(column: SQLWrapper) {
 }
 
 export function isDispatcherTaskIndexFresh(
-  state: typeof dispatcherTaskIndexState.$inferSelect | undefined,
+  state: typeof dispatcherTaskIndexState.$inferSelect | Awaited<ReturnType<typeof readDispatcherPublication>>,
   sourceState?: typeof dispatcherTaskIndexState.$inferSelect,
 ) {
   if (
@@ -1177,7 +1187,7 @@ export function isDispatcherTaskIndexFresh(
     state.updatedAt.getTime() === sourceState.updatedAt.getTime()
     ? sourceState : undefined
   if (
-    readDispatcherTaskStateContext(state, compatibleSource).version !== DISPATCHER_TASK_CALCULATION_VERSION ||
+    ('version' in state ? state.version : readDispatcherTaskStateContext(state, compatibleSource).version) !== DISPATCHER_TASK_CALCULATION_VERSION ||
     state.fullRebuild || parseDispatcherDirtyScopes(state.dirtyScopes)?.length !== 0
   ) return false
   return isDispatcherTaskIndexBusinessDateCurrent(state.computedAt)

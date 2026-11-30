@@ -76,20 +76,25 @@ export function getJointChainRows(
   targetRow: WeldInput,
   settings: SystemIndexSettings = loadSystemIndexSettings(),
 ) {
+  return filterJointChainMembers(rows, targetRow, settings)
+    .sort((left, right) => compareJointChainRows(left, right, settings))
+}
+
+export function filterJointChainMembers<Row extends WeldInput>(
+  rows: readonly Row[],
+  targetRow: WeldInput,
+  settings: SystemIndexSettings,
+) {
   const targetIdentity = getJointChainIdentity(targetRow, settings)
   if (!targetIdentity) return []
-  return rows
-    .filter((row) => {
-      const identity = getJointChainIdentity(row, settings)
-      return (
-        identity &&
-        identity.project === targetIdentity.project &&
-        identity.subtitle === targetIdentity.subtitle &&
-        identity.line === targetIdentity.line &&
-        identity.baseJoint === targetIdentity.baseJoint
-      )
-    })
-    .sort((left, right) => compareJointChainRows(left, right, settings))
+  return rows.filter((row) => {
+    const identity = getJointChainIdentity(row, settings)
+    return identity &&
+      identity.project === targetIdentity.project &&
+      identity.subtitle === targetIdentity.subtitle &&
+      identity.line === targetIdentity.line &&
+      identity.baseJoint === targetIdentity.baseJoint
+  })
 }
 
 function compareSameNameLifecycleOrder(left: WeldRow, right: WeldRow) {

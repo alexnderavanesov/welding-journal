@@ -243,3 +243,35 @@ it.each(['resolve', 'reject'] as const)('ignores an old export %s after filter A
   rerender({ context: 'filter-C' })
   expect(result.current.reportPreviewProps).toBeNull()
 })
+
+it('opens the linked report once when its rows become ready and drops a late response after Back', async () => {
+  function locate(search: string) {
+    window.history.replaceState(null, '', '/journal' + search)
+    window.dispatchEvent(new PopStateEvent('popstate'))
+  }
+  const p = params()
+  let finish!: (value: ReturnType<typeof snapshot>) => void
+  const late = new Promise<ReturnType<typeof snapshot>>(done => { finish = done })
+  p.loadWeldingJournalRows.mockReturnValueOnce(late)
+  locate('?report=system')
+  const { result, rerender, unmount } = renderHook(({ ready }) => useReportOutputActions({ ...p, currentRowsReady: ready }), {
+    initialProps: { ready: false },
+  })
+  try {
+    act(() => locate(''))
+    rerender({ ready: true })
+    expect(p.loadWeldingJournalRows).not.toHaveBeenCalled()
+    rerender({ ready: false })
+    act(() => locate('?report=system'))
+    expect(p.loadWeldingJournalRows).not.toHaveBeenCalled()
+    rerender({ ready: true })
+    expect(p.loadWeldingJournalRows).toHaveBeenCalledTimes(1)
+    rerender({ ready: false })
+    act(() => locate(''))
+    expect(p.loadWeldingJournalRows.mock.calls[0][2]?.aborted).toBe(true)
+    await act(async () => { finish(snapshot()); await late })
+    rerender({ ready: true })
+    expect(result.current.reportPreviewProps).toBeNull()
+    expect(p.loadWeldingJournalRows).toHaveBeenCalledTimes(1)
+  } finally { unmount(); window.history.replaceState(null, '', '/') }
+})

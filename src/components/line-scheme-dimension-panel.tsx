@@ -1,4 +1,5 @@
-import { useLayoutEffect, useMemo, useRef, useState } from 'react'
+import { useAppliedWorkspaceSearch } from '@/lib/use-search-history'
+import { useLayoutEffect, useMemo, useRef } from 'react'
 import { useVirtualizer } from '@tanstack/react-virtual'
 import { Plus, Trash2, Ruler } from 'lucide-react'
 import { schemeDimensionEnds, type SchemeAnchor, type SchemeDimension } from '@/lib/line-schemes'
@@ -14,10 +15,11 @@ export function LineSchemeDimensionPanel({ dimensions, anchors, page, editable, 
   visible: boolean; onVisible: (value: boolean) => void; editing: DimensionEditing;
   onEdit: (item: SchemeDimension) => void; onAdd: () => void; onCancel: () => void; onRemove: (item: SchemeDimension) => void; onMenu: SchemeObjectMenuHandler;
 }) {
-  const viewport = useRef<HTMLDivElement>(null), [search, setSearch] = useState('')
+  const viewport = useRef<HTMLDivElement>(null), [search, setSearch] = useAppliedWorkspaceSearch('dimensionQ')
   const names = useMemo(() => new Map(anchors.map(a => [a.key, a.label])), [anchors])
   const title = (item: SchemeDimension) => schemeDimensionEnds(item).map(key => names.get(key) ?? '—').join(' — ')
-  const rows = dimensions.filter(item => item.id === editing.item?.id || `${title(item)} ${formatSchemeDistance(item.distanceMm)}`.toLocaleLowerCase('ru').includes(search.trim().toLocaleLowerCase('ru')))
+  const needle = search.trim().toLocaleLowerCase('ru')
+  const rows = !needle ? dimensions : dimensions.filter(item => item.id === editing.item?.id || `${title(item)} ${formatSchemeDistance(item.distanceMm)}`.toLocaleLowerCase('ru').includes(needle))
   const virtualizer = useVirtualizer({ count: rows.length, getScrollElement: () => viewport.current, estimateSize: () => 52, overscan: 5, getItemKey: index => rows[index].id })
   useLayoutEffect(() => { virtualizer.scrollToOffset(0) }, [page, search])
   useLayoutEffect(() => { const index = rows.findIndex(item => item.id === editing.item?.id); if (index >= 0 && editing.surface === 'list') virtualizer.scrollToIndex(index, { align: 'auto' }) }, [editing.item?.id, editing.surface])

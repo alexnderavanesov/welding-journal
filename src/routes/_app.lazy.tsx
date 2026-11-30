@@ -1,3 +1,4 @@
+import { workspaceHref } from '@/lib/workspace-address'
 import { createLazyFileRoute, useNavigate, useRouterState } from '@tanstack/react-router'
 import { useCallback, useEffect } from 'react'
 import { HomePage } from '@/components/home-page'
@@ -11,11 +12,19 @@ export const Route = createLazyFileRoute('/_app')({ component: AppRoute })
 
 function AppRoute() {
   const pathname = useRouterState({ select: (state) => state.location.pathname })
-  const href = useRouterState({ select: (state) => state.location.href })
+  const journalSelectionToken = useRouterState({ select: (state) => getJournalSelectionTokenFromUrl(state.location.href) })
   const navigate = useNavigate()
   const activeReport = getActiveReportFromPath(pathname)
-  const changeActiveReport = useCallback((report: Parameters<typeof getAppReportPath>[0]) => {
-    void navigate({ to: getAppReportPath(report) })
+  const changeActiveReport = useCallback((report: Parameters<typeof getAppReportPath>[0], targetFilters?: () => string | null, screen?: Record<string, string>) => {
+    // Some existing commands select the target rows after choosing the report.
+    const to = getAppReportPath(report)
+    if (!targetFilters && !screen) { void navigate({ to }); return }
+    queueMicrotask(() => {
+      const params = new URLSearchParams(screen)
+      const filters = targetFilters?.()
+      if (filters) params.set('filters', filters)
+      void navigate({ href: workspaceHref(to, params) })
+    })
   }, [navigate])
 
   useEffect(() => {
@@ -28,7 +37,7 @@ function AppRoute() {
   return (
     <HomePage
       activeReport={activeReport}
-      journalSelectionToken={activeReport === 'weldingJournal' ? getJournalSelectionTokenFromUrl(href) : undefined}
+      journalSelectionToken={activeReport === 'weldingJournal' ? journalSelectionToken : undefined}
       onActiveReportChange={changeActiveReport}
     />
   )

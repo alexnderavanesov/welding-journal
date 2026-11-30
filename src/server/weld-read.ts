@@ -24,10 +24,10 @@ export { getWeldColumnFilterOptionSourceFilters } from './journal-filter-source'
 import { buildNormalizedLnkResultText, buildOwnLnkBackfillWhere } from './lnk-system-order-sql'
 import { loadProgramRuleContext } from './line-program-rule-context'
 import { loadProgramSystemIndexSettings } from './line-program'
-import { parseRepeatedJointName } from '@/lib/joint-chain'
+import { normalizeJointChainPart, parseRepeatedJointName } from '@/lib/joint-chain'
+import { DISPATCHER_SCOPE_WHITESPACE_SQL } from '@/lib/dispatcher-scope-normalization'
 import { buildProgramRepairRequirements } from '@/lib/line-program-repair-requirements'
 import {
-appSettings,
 dispatcherAcceptedWarnings,
 dispatcherBackgroundRowTasks,
 dispatcherRowTasks,
@@ -68,8 +68,7 @@ PRE_HEAT_TREATMENT_LNK_METHODS,
 import {
 DEFAULT_OTHER_SETTINGS
 } from '@/lib/other-settings'
-import { PROJECT_SETTING_KEYS } from '@/lib/project-settings-remote'
-import { getJointChainRows } from '@/lib/repeated-joint-row-utils'
+import { compareJointChainRows, filterJointChainMembers } from '@/lib/repeated-joint-row-utils'
 import {
   EARLY_COIL_DECISION_KIND,
   getEarlyCoilDecisionKey,
@@ -97,10 +96,6 @@ ROW_ID_LIST_FILTER_KEY
 } from '@/lib/report-hidden-filters'
 import { buildHeatTreatmentReportRows,buildLnkReportRows } from '@/lib/report-row-utils'
 import { hasWeldDate } from '@/lib/report-value-utils'
-import {
-DEFAULT_SYSTEM_INDEX_SETTINGS,
-normalizeSystemIndexSettings,
-} from '@/lib/system-index-settings'
 import { isSystemWdiMode } from '@/lib/wdi'
 import { parseWeldColumnChoiceFilter } from '@/lib/weld-column-choice-filter'
 import {
@@ -131,6 +126,7 @@ normalizeWeldFormSuggestionRows,
 } from '@/server/weld-form-suggestions-sql'
 import {
 ensureDispatcherTaskIndexFresh,
+readDispatcherPublicationStatus,
 isDispatcherTaskIndexFresh,
 readDispatcherTaskIndexState,
 } from '@/server/dispatcher-task-index'
@@ -145,6 +141,7 @@ attachHeatTreatmentControlRelations,
 attachPreHeatTreatmentControlRelations,
 attachPstoRepeatCycleRelations,
 } from '@/server/heat-treatment-control-relations'
+import { readDispatcherPublication } from './dispatcher-publication-read'
 import { assertSecurityScope } from '@/server/security-functions'
 import {
 WELD_PAGE_ALL_SIZE,
@@ -410,7 +407,7 @@ export async function listWeldJointChain({
 }): Promise<WeldJointChainResult> {
   await assertSecurityScope('entry')
   // Initialize/schedule the index outside the read-only snapshot.
-  await readDispatcherTaskIndexState()
+  await readDispatcherPublicationStatus(false)
   return requireDb().transaction(async db => {
     const [record] = await db
       .select(WELD_TABLE_RETURNING)
@@ -420,29 +417,27 @@ export async function listWeldJointChain({
     if (!record) return { record: null, rows: [], transitions: [], earlyCoilCandidates: [] }
 
     const candidates = await db
-      .select(WELD_TABLE_RETURNING)
+      .select({ id: weldJoints.id, projectTitle: weldJoints.projectTitle,
+        subtitleCode: weldJoints.subtitleCode, line: weldJoints.line, joint: weldJoints.joint })
       .from(weldJoints)
-      .where(
-        and(
-          normalizedTextEquals(weldJoints.projectTitle, record.projectTitle),
-          normalizedTextEquals(weldJoints.subtitleCode, record.subtitleCode),
-          normalizedTextEquals(weldJoints.line, record.line),
-        ),
-      )
+      .where(and(...(['projectTitle', 'subtitleCode', 'line'] as const).map(key => {
+        const column = weldJoints[key]
+        // The expression index locates the compact line key. Retain the
+        // original SQL whitespace check for legacy spellings as well.
+        return and(sql`lower(translate(coalesce(${column}, ''), ${sql.raw(DISPATCHER_SCOPE_WHITESPACE_SQL)}, '')) = ${normalizeJointChainPart(record[key])}`,
+          normalizedTextEquals(column, record[key]))
+      })))
     const otherSettings = await loadServerOtherSettings(db)
-    const [weldRecord] = applyCurrentSystemWdi([record as unknown as WeldRow], otherSettings)
-    const weldCandidates = applyCurrentSystemWdi(candidates as unknown as WeldRow[], otherSettings)
-    const [systemIndexRow] = await db
-      .select({ value: appSettings.value })
-      .from(appSettings)
-      .where(eq(appSettings.key, PROJECT_SETTING_KEYS.systemIndex))
-      .limit(1)
-    const systemIndexSettings = normalizeSystemIndexSettings(
-      parseStoredJson(systemIndexRow?.value) ?? DEFAULT_SYSTEM_INDEX_SETTINGS,
-    )
-
-    const chainRows = getJointChainRows(weldCandidates, weldRecord, systemIndexSettings)
-    const hydratedRows = await attachReportPageMetadata(chainRows, { db })
+    const systemIndexSettings = await loadProgramSystemIndexSettings(db)
+    const members = filterJointChainMembers(candidates, record, systemIndexSettings)
+    const otherIds = members.filter(member => member.id !== record.id).map(member => member.id)
+    const others = otherIds.length ? await db.select(WELD_TABLE_RETURNING).from(weldJoints)
+      .where(buildNumberArrayMatch(weldJoints.id, otherIds)) : []
+    // All reads share the same snapshot. Keep candidate order for tied namesakes.
+    const byId = new Map([record, ...others].map(row => [row.id, row]))
+    const chainRows = applyCurrentSystemWdi(members.map(member => byId.get(member.id)!), otherSettings)
+      .sort((left, right) => compareJointChainRows(left, right, systemIndexSettings))
+    const hydratedRows: WeldRow[] = await attachReportPageMetadata(chainRows, { db })
     const earlyCoilDecisionSourceRowIds = new Set(
       hydratedRows
         .filter((row) => row.earlyCoilDecisionAccepted)
@@ -456,13 +451,12 @@ export async function listWeldJointChain({
         hydratedRows.map((row) => row.id),
       ))
     const documentedRowIds = new Set(documentLinks.map((link) => link.weldJointId))
-    const typedRows = hydratedRows as WeldRow[]
-    const transitions = buildJointCoilTransitions(typedRows, {
+    const transitions = buildJointCoilTransitions(hydratedRows, {
       earlyCoilDecisionSourceRowIds,
       systemIndexSettings,
     })
-    const earlyCoilCandidates = typedRows.flatMap((row) => {
-      const evaluation = evaluateEarlyCoilCandidate(typedRows, row, {
+    const earlyCoilCandidates = hydratedRows.flatMap((row) => {
+      const evaluation = evaluateEarlyCoilCandidate(hydratedRows, row, {
         documentedRowIds,
         earlyCoilDecisionSourceRowIds,
         systemIndexSettings,
@@ -479,8 +473,8 @@ export async function listWeldJointChain({
     })
 
     return {
-      record: hydratedRows.find((row) => row.id === weldRecord.id) ?? weldRecord,
-      rows: typedRows,
+      record: hydratedRows.find((row) => row.id === record.id) ?? applyCurrentSystemWdi([record], otherSettings)[0],
+      rows: hydratedRows,
       transitions,
       earlyCoilCandidates,
     }
@@ -678,7 +672,7 @@ export function sortUsageAggregateRows(rows: UsageAggregateRow[]): Array<[string
     .sort(([left], [right]) => left.localeCompare(right, 'ru', { numeric: true, sensitivity: 'base' }))
 }
 
-function assertCurrentDispatcherStatuses(state: Awaited<ReturnType<typeof readDispatcherTaskIndexState>>) {
+function assertCurrentDispatcherStatuses(state: Parameters<typeof isDispatcherTaskIndexFresh>[0]) {
   // A bounded refresh may return stale after concurrent writes. Waiting for the
   // promise is not proof that status-dependent selection is now safe.
   if (!isDispatcherTaskIndexFresh(state)) {
@@ -694,7 +688,7 @@ async function getReportReadContext(
     String(data.finalStatus ?? '').trim() || String(data.columnFilters.finalStatus ?? '').trim(),
   )
   const [dispatcherState, otherSettings] = await Promise.all([
-    hasFinalStatusFilter || waitForDispatcher ? ensureDispatcherTaskIndexFresh() : readDispatcherTaskIndexState(),
+    readDispatcherPublicationStatus(hasFinalStatusFilter || waitForDispatcher),
     loadServerOtherSettings(),
   ])
   if (hasFinalStatusFilter || waitForDispatcher) assertCurrentDispatcherStatuses(dispatcherState)
@@ -714,7 +708,7 @@ export async function getWeldReportSummary({ data: input }: { data: WeldReportSu
   const needsCurrentStatuses = report === 'weldingJournal' || Boolean(
     String(data.finalStatus ?? '').trim() || String(data.columnFilters.finalStatus ?? '').trim(),
   )
-  const assertCurrent = (state: Awaited<ReturnType<typeof readDispatcherTaskIndexState>>) => {
+  const assertCurrent = (state: Parameters<typeof isDispatcherTaskIndexFresh>[0]) => {
     if (needsCurrentStatuses && !isDispatcherTaskIndexFresh(state)) {
       throw new Error('Данные изменились во время расчёта. Повторите подсчёт итогов; найденные строки остаются доступны.')
     }
@@ -1218,11 +1212,14 @@ export async function attachReportPageMetadata<Row extends DuplicateControlCarri
   } = {},
 ) {
   const includeJointWorkflowMetadata = options.includeJointWorkflowMetadata ?? true
-  const dispatcherState = rows.length > 0 && includeJointWorkflowMetadata
-    ? options.dispatcherState ?? (options.db
-      ? (await options.db.select().from(dispatcherTaskIndexState).where(eq(dispatcherTaskIndexState.id, 1)).limit(1))[0]
-      : await readDispatcherTaskIndexState())
-    : null
+  let continuations: readonly JointChainContinuation[] = []
+  if (rows.length > 0 && includeJointWorkflowMetadata) {
+    if (options.db && !options.dispatcherState) {
+      continuations = (await readDispatcherPublication(options.db, rows))?.chainContinuations ?? []
+    } else {
+      continuations = readDispatcherTaskStateContext(options.dispatcherState ?? await readDispatcherTaskIndexState()).chainContinuations
+    }
+  }
   const [
     rowsWithDuplicateControls,
     generatedDocumentAssignments,
@@ -1248,12 +1245,7 @@ export async function attachReportPageMetadata<Row extends DuplicateControlCarri
     rowsWithHeatTreatmentControls,
     generatedDocumentAssignments,
   )
-  const rowsWithChainContinuations = mergeJointChainContinuationMetadataIntoRows(
-    rows,
-    dispatcherState
-      ? readDispatcherTaskStateContext(dispatcherState).chainContinuations
-      : [],
-  )
+  const rowsWithChainContinuations = mergeJointChainContinuationMetadataIntoRows(rows, continuations)
   return rows.map((row, index) => ({
     ...row,
     ...rowsWithDuplicateControls[index],
@@ -1443,20 +1435,11 @@ export async function loadWeldRowsByIdsInBatches(
     .where(buildNumberArrayMatch(weldJoints.id, ids))
 }
 
-export function parseStoredJson(value: unknown) {
-  if (typeof value !== 'string' || !value.trim()) return null
-  try {
-    return JSON.parse(value) as unknown
-  } catch {
-    return null
-  }
-}
-
 export async function listColumnFilterOptions(data: ReturnType<typeof normalizeWeldColumnFilterOptionsRequest>) {
   if (!FIELD_BY_KEY.has(data.fieldKey)) return []
   const columnFilters = getColumnFilterOptionFilters(data.columnFilters, data.fieldKey)
   if (String(data.finalStatus ?? '').trim() || shouldEnsureDispatcherTaskIndexForColumnFilter(data.fieldKey, columnFilters)) {
-    assertCurrentDispatcherStatuses(await ensureDispatcherTaskIndexFresh())
+    assertCurrentDispatcherStatuses(await readDispatcherPublicationStatus(true))
   }
   const filters = { ...data, columnFilters }
   const compute = async () => {

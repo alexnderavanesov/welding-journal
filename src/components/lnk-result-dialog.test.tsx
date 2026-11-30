@@ -15,6 +15,24 @@ function render(ui: ReactNode) {
 }
 
 describe('LnkResultDialog', () => {
+  it('keeps a pending layered-control assignment when the operator declines a stage change', () => {
+    const props = createDialogProps()
+    const changeStage = vi.fn()
+    const confirm = vi.spyOn(window, 'confirm').mockReturnValue(false)
+    try {
+      const { rerender } = render(<LnkResultDialog {...props} onStageChange={changeStage} />)
+      rerender(<LnkResultDialog {...props} draft={{ ...props.draft, layeredControlRowIds: new Set([1]) }} onStageChange={changeStage} />)
+      const other = screen.getByRole('button', { name: 'НК до ТО' })
+      fireEvent.click(other)
+      expect(changeStage).not.toHaveBeenCalled()
+      expect(screen.getByRole('checkbox', { name: 'Послойный контроль: L-1 · F1' })).toBeChecked()
+      confirm.mockReturnValue(true)
+      fireEvent.click(other)
+      expect(changeStage).toHaveBeenCalledOnce()
+      expect(confirm).toHaveBeenCalledTimes(2)
+    } finally { confirm.mockRestore() }
+  })
+
   it('offers layered control inside each U-joint, never in the footer or a C-joint', () => {
     const props = createDialogProps()
     const { rerender } = render(<LnkResultDialog {...props} />)

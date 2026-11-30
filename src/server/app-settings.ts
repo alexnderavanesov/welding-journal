@@ -12,6 +12,7 @@ import { normalizeDispatcherBackgroundSettings } from '@/lib/dispatcher-backgrou
 import {
   invalidateDerivedCalculationCache,
   markDispatcherTaskIndexDirty,
+  markWelderRegistryDispatcherDirty,
 } from '@/server/dispatcher-task-index-dirty'
 import { DISPATCHER_BACKGROUND_INDEX_LOCK_ID } from '@/server/dispatcher-task-index-constants'
 import { getNextTimestampVersion } from '@/server/timestamp-version'
@@ -184,7 +185,9 @@ async function saveAppSettingToDb({ key, value, expectedUpdatedAt }: AppSettingP
         },
       })
       .returning({ updatedAt: appSettings.updatedAt })
-    if (projectSettingAffectsDispatcherIndex(normalizedKey) || legacyDlsChanged) {
+    if (normalizedKey === PROJECT_SETTING_KEYS.dispatcherReminders) {
+      await markWelderRegistryDispatcherDirty(tx, [])
+    } else if (projectSettingAffectsDispatcherIndex(normalizedKey) || legacyDlsChanged) {
       await markDispatcherTaskIndexDirty(tx)
     } else if (projectSettingAffectsDerivedCalculations(normalizedKey)) {
       await invalidateDerivedCalculationCache(tx)

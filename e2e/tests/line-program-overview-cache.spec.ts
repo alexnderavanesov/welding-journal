@@ -88,6 +88,45 @@ test('scoped edits, moves and deletion reuse only unchanged full lines; a global
   } finally { pg.Client.prototype.query = original }
 })
 
+test('support and ordinary overviews of the same line stay distinct across moves and type changes', async () => {
+  await withLineProgramFixture(async db => {
+    await db.query(`insert into line_programs(project_title,subtitle_code,line,category,group_name,weld_control_percent,pvk_control_percent)
+      select $1,'CACHE',line,'II','A',10,0 from unnest(array['A','B','C']) line`, [project])
+    await db.query(`insert into weld_joints(project_title,subtitle_code,line,joint,weld_date,connection_type)
+      select $1,'CACHE',line,'F'||n,'2026-07-01',case when n=1 then 'С17' else 'Т1' end
+      from unnest(array['A','B','C']) line cross join generate_series(1,3) n`, [project])
+  })
+  const { requireDb } = await import('../../src/db')
+  const { markDispatcherTaskIndexDirty } = await import('../../src/server/dispatcher-task-index-dirty')
+  const { loadLineProgramSection, loadLineProgramPage } = await import('../../src/server/line-program')
+  const supports = { tab: 'supports' as const, search: project.toLowerCase() }
+  const welds = { ...supports, tab: 'lines' as const }
+  const readFamilies = async () => ({
+    welds: (await loadLineProgramSection(welds)).rows,
+    supports: (await loadLineProgramSection(supports)).rows,
+  })
+  await markDispatcherTaskIndexDirty(requireDb())
+  const initial = await readFamilies()
+  expect(initial.welds.map(line => line.overview.joints)).toEqual([1, 1, 1])
+  expect(initial.supports.map(line => line.overview.joints)).toEqual([2, 2, 2])
+  await requireDb().transaction(async tx => {
+    await tx.execute(sql`update weld_joints set connection_type='С17',line='B',joint='F4'
+      where project_title=${project} and line='A' and joint='F2'`)
+    await markDispatcherTaskIndexDirty(tx, { scopes: [scope('A'), scope('B')] })
+  })
+  const kept = await withE2eDatabase(async db => (await db.query(`select payload::jsonb->>'family' family
+    from derived_calculation_cache where payload is json object and payload::jsonb->>'identityKey'=$1
+    order by family nulls first`, [getLineProgramIdentityKey(scope('C'))])).rows)
+  expect(kept).toEqual([{ family: null }, { family: 'supports' }])
+  const page = await loadLineProgramPage({ ...supports, page: 1 })
+  const updated = await readFamilies()
+  expect(page.rows).toEqual(updated.supports)
+  expect(updated.supports.map(line => line.overview.joints)).toEqual([1, 2, 2])
+  expect(updated.welds.map(line => line.overview.joints)).toEqual([1, 2, 1])
+  await markDispatcherTaskIndexDirty(requireDb())
+  expect(await readFamilies()).toEqual(updated)
+})
+
 test('a late cache writer waiting behind a mutation cannot publish against the new revision', async () => {
   const [{ requireDb }, derived] = await Promise.all([import('../../src/db'), import('../../src/server/derived-calculation-cache')])
   await derived.getOrComputeDerivedCalculation('e2e-cache-revision-race', async () => 'before')

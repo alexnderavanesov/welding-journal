@@ -101,12 +101,8 @@ export function prepareReportRows(
     : preparedRows
 }
 
-/**
- * Owned-row variant for full-journal dispatcher/statistics calculations. The caller owns the
- * freshly loaded rows, so reusing those objects avoids retaining several wide
- * copies of every weld joint while preserving prepareReportRows semantics.
- */
-export function prepareReportRowsInPlace(
+/** Decorate freshly loaded, caller-owned rows before choosing a status history. */
+export function prepareReportControlRowsInPlace(
   sourceRows: WeldRow[],
   duplicateControls: DuplicateControlRecord[] = [],
 ) {
@@ -122,7 +118,12 @@ export function prepareReportRowsInPlace(
     const rowDuplicateControls = duplicateControlsByWeldId.get(Number(row.id))
     if (rowDuplicateControls?.length) row.duplicateControls = rowDuplicateControls
   }
+  return sourceRows
+}
 
+/** Dispatcher rows retain the final status from the complete input history. */
+export function prepareReportRowsInPlace(sourceRows: WeldRow[], duplicateControls: DuplicateControlRecord[] = []) {
+  prepareReportControlRowsInPlace(sourceRows, duplicateControls)
   const finalStatusContext = buildFinalStatusRowsContext(sourceRows)
   for (const row of sourceRows) {
     row.finalStatus = calculateFinalStatusInRows(row, sourceRows, finalStatusContext)

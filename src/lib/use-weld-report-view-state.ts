@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useState } from 'react'
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 
 import { isHiddenReportFilterKey } from '@/lib/report-hidden-filters'
 import { REPORT_QUICK_SEARCH_FILTER_KEY } from '@/lib/report-quick-search'
@@ -68,11 +68,11 @@ export function useWeldReportViewState({
     [sections],
   )
 
+  const loaded = useRef({ storageKey, defaults: stableDefaultCollapsedSections })
   useEffect(() => {
-    setState({
-      storageKey,
-      value: readWeldReportViewStorage(storageKey, stableDefaultCollapsedSections),
-    })
+    if (loaded.current.storageKey === storageKey && loaded.current.defaults === stableDefaultCollapsedSections) return
+    loaded.current = { storageKey, defaults: stableDefaultCollapsedSections }
+    setState({ storageKey, value: readWeldReportViewStorage(storageKey, stableDefaultCollapsedSections) })
   }, [stableDefaultCollapsedSections, storageKey])
 
   useEffect(() => {
@@ -208,25 +208,28 @@ export function useWeldReportViewState({
     return true
   }, [allowedFieldKeys, alwaysVisibleFieldKeys, columnFilters, sort, updateValue, value.collapsedSections, value.hiddenFieldKeys])
 
-  const applySavedView = useCallback((savedView: SavedWeldReportView) => {
-    const hiddenFieldKeys = savedView.snapshot.hiddenFieldKeys.filter((fieldKey) => allowedFieldKeys.has(fieldKey) && !alwaysVisibleFieldKeys.has(fieldKey))
-    const columnFilters = Object.fromEntries(
-      Object.entries(savedView.snapshot.columnFilters)
-        .filter(([fieldKey]) => fieldKey === REPORT_QUICK_SEARCH_FILTER_KEY || allowedFieldKeys.has(fieldKey as WeldFieldKey) || isHiddenReportFilterKey(fieldKey)),
-    )
-    const nextSort = savedView.snapshot.sort && allowedSortFieldKeys.has(savedView.snapshot.sort.fieldKey)
-      ? savedView.snapshot.sort
+  const savedFilters = useCallback((snapshot: WeldReportViewSnapshot) => Object.fromEntries(
+    Object.entries(snapshot.columnFilters)
+      .filter(([key]) => key === REPORT_QUICK_SEARCH_FILTER_KEY || allowedFieldKeys.has(key as WeldFieldKey) || isHiddenReportFilterKey(key)),
+  ), [allowedFieldKeys])
+
+  const applyViewSnapshot = useCallback((snapshot: WeldReportViewSnapshot, applyFilters = true, preset: WeldReportColumnPreset = 'custom', customHiddenFieldKeys?: WeldFieldKey[]) => {
+    const hiddenFieldKeys = snapshot.hiddenFieldKeys.filter((fieldKey) => allowedFieldKeys.has(fieldKey) && !alwaysVisibleFieldKeys.has(fieldKey))
+    const nextSort = snapshot.sort && allowedSortFieldKeys.has(snapshot.sort.fieldKey)
+      ? snapshot.sort
       : null
     updateValue((current) => ({
       ...current,
-      activePreset: 'custom',
+      activePreset: preset,
       hiddenFieldKeys,
-      customHiddenFieldKeys: hiddenFieldKeys,
-      collapsedSections: savedView.snapshot.collapsedSections.filter((section) => allowedSectionNames.has(section)),
+      customHiddenFieldKeys: customHiddenFieldKeys ?? hiddenFieldKeys,
+      collapsedSections: snapshot.collapsedSections.filter((section) => allowedSectionNames.has(section)),
     }))
-    onColumnFiltersChange(columnFilters)
-    onSortChange(nextSort)
-  }, [allowedFieldKeys, allowedSectionNames, allowedSortFieldKeys, alwaysVisibleFieldKeys, onColumnFiltersChange, onSortChange, updateValue])
+    if (applyFilters) onColumnFiltersChange(savedFilters(snapshot))
+    if (applyFilters || nextSort?.fieldKey !== sort?.fieldKey || nextSort?.direction !== sort?.direction) onSortChange(nextSort)
+  }, [sort, savedFilters, allowedFieldKeys, allowedSectionNames, allowedSortFieldKeys, alwaysVisibleFieldKeys, onColumnFiltersChange, onSortChange, updateValue])
+
+  const applySavedView = useCallback((view: SavedWeldReportView) => applyViewSnapshot(view.snapshot), [applyViewSnapshot])
 
   const deleteSavedView = useCallback((id: string) => {
     updateValue((current) => ({
@@ -243,6 +246,7 @@ export function useWeldReportViewState({
 
   return {
     activePreset: value.activePreset,
+    customHiddenFieldKeys: value.customHiddenFieldKeys,
     hiddenFieldKeys,
     collapsedSections,
     savedViews: value.savedViews,
@@ -255,6 +259,8 @@ export function useWeldReportViewState({
     toggleSection,
     saveView,
     applySavedView,
+    applyViewSnapshot,
+    savedFilters,
     deleteSavedView,
   }
 }

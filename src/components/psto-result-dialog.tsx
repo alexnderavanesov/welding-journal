@@ -1,3 +1,5 @@
+import { useWorkflowDraftNavigation } from '@/lib/use-workflow-draft-navigation'
+import { useWorkspaceParam } from '@/lib/workspace-navigation'
 import { useEffect, useMemo, useRef, useState, type Dispatch, type MouseEvent, type SetStateAction } from 'react'
 
 import { DialogContextMenuLayer, type DialogContextMenuLayerHandle } from '@/components/dialog-context-menu-layer'
@@ -105,7 +107,7 @@ export function PstoResultDialog({
   const dateInputRef = useRef<HTMLInputElement>(null)
   const stableOnToggleRow = useStableEventCallback(onToggleRow)
   const [rowsViewMode, setRowsViewMode] = useState<SelectedRowsViewMode>('all')
-  const [workspaceTab, setWorkspaceTab] = useState<DocumentWorkspaceTab>('joints')
+  const [workspaceTab, setWorkspaceTab] = useWorkspaceParam<DocumentWorkspaceTab>('workTab', ['joints','documents','specialists'], 'joints')
   const [selectedRowsSearch, setSelectedRowsSearch] = useState('')
   const requestSourceGroups = useMemo(() => collectResultRequestSources(selectedRows, getPstoRequestDocumentIdentities), [selectedRows])
   const requestSources = useResultRequestSources(selectedRows, requestSourceGroups, () => { setRowsViewMode('selected'); setSelectedRowsSearch(''); setWorkspaceTab('joints') })
@@ -195,6 +197,7 @@ export function PstoResultDialog({
     onRunRootCauseAction?.(action)
   }
 
+  useWorkflowDraftNavigation(draft.pstoDate, draft.diagramNaming, draft.result, false, isSaving)
   return (
     <WorkflowDialogShell>
       <ResultDialogHeader

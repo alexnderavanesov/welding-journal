@@ -141,6 +141,14 @@ export const listDuplicateControlCandidateRowsByIds = createServerFn({ method: '
     return loadDuplicateControlCandidateRowsByIds(data.ids)
   })
 
+export const getDuplicateControlForEditor = createServerFn({ method: 'GET' })
+  .validator((id: number) => Number.isSafeInteger(id) && id > 0 ? id : 0)
+  .handler(async ({ data }) => {
+    await assertSecurityScope('entry')
+    const [record] = await requireDb().select().from(duplicateControls).where(eq(duplicateControls.id, data)).limit(1)
+    return record ? toPayload(record) : null
+  })
+
 export const listDuplicateControlRegistryPage = createServerFn({ method: 'POST' })
   .validator((data: DuplicateControlRegistryPageRequest | undefined) =>
     normalizeDuplicateControlPageRequest(data),

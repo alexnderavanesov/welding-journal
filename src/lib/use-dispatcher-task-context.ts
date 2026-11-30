@@ -1,6 +1,6 @@
 import { useMemo } from 'react'
 import { useQuery, useQueryClient } from '@tanstack/react-query'
-import type { RepeatedJointTask, WeldRow } from './dispatcher-types'
+import { isLineScopedDispatcherTask, type RepeatedJointTask, type WeldRow } from './dispatcher-types'
 import { loadDispatcherTaskContext } from './dispatcher-task-context-loader'
 
 const EMPTY_TASKS: RepeatedJointTask[] = []
@@ -33,7 +33,7 @@ export function useDispatcherTasksByRow(rows: readonly WeldRow[], tasks: readonl
       group.push(row.id); duplicateIds.set(key, group)
     }
     for (const task of tasks) {
-      if (task.kind === 'percentage-line-control' || task.kind === 'line-consistency' && task.systemWarningCode !== 'СП-08') continue
+      if (isLineScopedDispatcherTask(task)) continue
       const related = task.kind === 'rename' ? [task.sourceRow.id, ...task.changes.map(change => change.rowId)]
         : task.kind === 'check' || task.kind === 'delete' ? [task.row.id, task.sourceRow.id, ...(task.kind === 'check' ? task.actualityRowIds ?? [] : [])]
         : task.kind === 'duplicate-check' ? duplicateIds.get(identity(task.row)) ?? [] : [task.row.id]

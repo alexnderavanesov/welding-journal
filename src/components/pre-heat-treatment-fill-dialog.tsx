@@ -1,4 +1,5 @@
 import { useMemo, useRef, useState } from 'react'
+import { useWorkflowFormGuard } from '@/lib/use-workflow-draft-navigation'
 import { useMutation, useQuery } from '@tanstack/react-query'
 import { AlertCircle, X } from 'lucide-react'
 import { LargeDialogShell } from './large-dialog-shell'
@@ -35,6 +36,7 @@ export function PreHeatTreatmentFillDialog({ rowIds, chainRootId, markRowIds, on
     retry: false, staleTime: 0, refetchOnWindowFocus: false, refetchOnReconnect: false })
   const save = useMutation({ mutationFn: (confirmed: PreHeatTreatmentFillOptions) => onSave ? onSave(confirmed) : runDocumentSave('savePreHeatTreatmentFill', headers => savePreHeatTreatmentFill({ data: { rowIds, options: confirmed }, headers })),
     onSuccess: rows => { onSaved?.(rows); onClose() } })
+  useWorkflowFormGuard(Object.keys(options).length > 0, save.isPending)
   const lastPreview = useRef<{ scope: string; data: NonNullable<typeof preview.data> } | null>(null)
   if (preview.data) lastPreview.current = { scope, data: preview.data }
   const data = preview.data ?? (lastPreview.current?.scope === scope ? lastPreview.current.data : undefined)

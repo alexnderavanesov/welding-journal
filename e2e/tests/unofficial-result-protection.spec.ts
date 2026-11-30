@@ -32,13 +32,13 @@ async function seed(stage?: 'primary' | 'beforeHeatTreatment') {
 }
 
 const stored = (id: number) => withE2eDatabase(async db => (await db.query('select officiality,uzk_result,vik_result,xmin::text as version from weld_joints where id=$1', [id])).rows[0])
-async function openManager(page: Page) {
+async function openManager(page: Page, search = lineName) {
   await page.locator('header').getByRole('button', { name: 'Результат', exact: true }).click()
   await page.getByRole('button', { name: 'Все результаты ЛНК', exact: true }).click()
   const dialog = page.getByRole('dialog').filter({ has: page.getByRole('heading', { name: 'Все результаты ЛНК', exact: true }) })
   // The registry initially loads 500 joints; use its ordinary server search
   // instead of assuming this fixture belongs to the first page on a 200k DB.
-  await dialog.getByPlaceholder('Стык, линия, заявка или заключение').fill(lineName)
+  await dialog.getByPlaceholder('Стык, линия, заявка или заключение').fill(search)
   await dialog.getByLabel('Вид контроля в реестре').selectOption('uzkRequest')
   const target = dialog.getByRole('button', { name: new RegExp(`^${lineName} · ${joint}(?:\\s|$)`) })
   await expect(target).toHaveCount(1)
@@ -93,13 +93,8 @@ for (const beforeHeatTreatment of [false, true]) test(`довнесение ВИ
 test('повторное чтение того же результата после поиска сохраняет открытое редактирование', async ({ page }) => {
   await seed()
   await page.goto('/lnk')
-  await page.locator('header').getByRole('button', { name: 'Результат', exact: true }).click()
-  await page.getByRole('button', { name: 'Все результаты ЛНК', exact: true }).click()
-  const dialog = page.getByRole('dialog').filter({ has: page.getByRole('heading', { name: 'Все результаты ЛНК', exact: true }) })
-  await dialog.getByLabel('Вид контроля в реестре').selectOption('uzkRequest')
+  const dialog = await openManager(page, joint)
   const row = dialog.getByRole('button', { name: new RegExp(`^${lineName} · ${joint}(?:\\s|$)`) })
-  await row.click()
-  await dialog.getByRole('button', { name: 'Редактировать', exact: true }).click()
   const editOptions = dialog.getByRole('group', { name: 'Результат выбранного стыка', exact: true })
   await expect(editOptions).toBeVisible()
   let resume!: () => void

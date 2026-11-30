@@ -55,16 +55,51 @@ async function state() {
         where x.document_id=d.id and w.project_title=$1) group by d.id order by d.id`, [project])).rows,
   }))
 }
-async function openManager(page: Page) {
+async function openManager(page: Page, selectedName = requestName) {
   await page.goto('/lnk')
   await page.locator('header').getByRole('button', { name: 'Заявка', exact: true }).click()
   await page.getByRole('button', { name: 'Все заявки ЛНК', exact: true }).click()
   const manager = page.getByRole('dialog').filter({ has: page.getByRole('heading', { name: 'Все заявки ЛНК', exact: true }) })
-  await manager.getByPlaceholder('Название, дата, стык или линия').fill(requestName)
-  await manager.getByRole('button', { name: new RegExp(requestName) }).click()
+  await manager.getByPlaceholder('Название, дата, стык или линия').fill(selectedName)
+  await manager.getByRole('button', { name: new RegExp(selectedName) }).click()
   await expect(manager.getByRole('button', { name: 'Добавить позиции', exact: true })).toBeEnabled()
   return manager
 }
+
+test('конфликт удаления сохраняет заявку ЛНК и позволяет подтвердить заново из того же окна', async ({ page }) => {
+  const filtered = page.waitForResponse(response => rpcName(response.url()).startsWith('getLnkWorkflowRequestSummary_') &&
+    Boolean(response.request().postData()?.includes('EXT-OTHER')))
+  const manager = await openManager(page, 'EXT-OTHER')
+  await filtered
+  await manager.getByRole('button', { name: 'Редактировать', exact: true }).click()
+  const remove = manager.getByRole('button', { name: 'Удалить выбранную заявку', exact: true })
+  const confirmation = page.getByRole('dialog').filter({ has: page.getByRole('heading', { name: 'Удалить заявку ЛНК', exact: true }) })
+  const records = () => withE2eDatabase(async db => (await db.query(
+    'select vik_request,lnk_note from weld_joints where id=$1', [ids.F956],
+  )).rows[0])
+  let attempts = 0
+  const recoveryReads: string[] = []
+  page.on('request', req => {
+    const name = rpcName(req.url()).split('_createServerFn_handler')[0]
+    if (name === 'manageLnkRequestDocument') attempts++
+    else if (attempts === 1 && /^(get|list)LnkWorkflow/.test(name)) recoveryReads.push(name)
+  })
+  await remove.click()
+  await confirmation.getByRole('button', { name: 'Отмена', exact: true }).click()
+  expect(attempts).toBe(0)
+  await remove.click()
+  await expect(confirmation).toBeVisible()
+  await withE2eDatabase(db => db.query("update weld_joints set lnk_note='Уточнено параллельно' where id=$1", [ids.F956]))
+  await confirmation.getByRole('button', { name: 'Удалить', exact: true }).click()
+  await expect(page.getByText(/уже изменен другим пользователем или в другом окне/)).toBeVisible()
+  expect(await records()).toEqual({ vik_request: 'EXT-OTHER', lnk_note: 'Уточнено параллельно' })
+  expect(attempts).toBe(1)
+  await remove.click()
+  expect(recoveryReads.sort()).toEqual(['getLnkWorkflowRequestSummary', 'listLnkWorkflowRows'])
+  await confirmation.getByRole('button', { name: 'Удалить', exact: true }).click()
+  await expect.poll(records).toEqual({ vik_request: null, lnk_note: 'Уточнено параллельно' })
+  expect(attempts).toBe(2)
+})
 async function chooseFreshPosition(page: Page) {
   const manager = await openManager(page)
   await manager.getByRole('button', { name: 'Добавить позиции', exact: true }).click()

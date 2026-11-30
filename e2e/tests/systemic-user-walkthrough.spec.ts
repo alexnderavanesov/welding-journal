@@ -2,7 +2,7 @@ import { expect, test } from '@playwright/test'
 import { randomUUID } from 'node:crypto'
 import { writeFile } from 'node:fs/promises'
 import { seedSmoothnessFixture, cleanupSmoothnessFixture } from '../smoothness-fixture'
-import { cleanupLineProgramProjects } from '../line-program-fixtures'
+import { cleanupLineProgramProjects, withLineProgramFixture } from '../line-program-fixtures'
 import { withE2eDatabase } from '../database'
 import { editJournalJoint, journalRow } from '../journal-grid'
 
@@ -50,7 +50,7 @@ test('operator corrects a joint: cancellation, save, another report and reopenin
   const project = `E2E operator walkthrough ${randomUUID()}`
   const errors: string[] = []
   page.on('pageerror', error => errors.push(error.message))
-  const id = await withE2eDatabase(async db => (await db.query(`insert into weld_joints
+  const id = await withLineProgramFixture(async db => (await db.query(`insert into weld_joints
     (project_title,subtitle_code,line,joint,connection_type,weld_date,officiality,revision_actuality,has_vik,psto_required,isometry)
     values($1,'WALK','WALK-LINE','F130013','С17','2026-10-01','действующий','актуальная','да','нет','ORIGINAL-ISO') returning id`, [project])).rows[0].id as number)
   const read = () => withE2eDatabase(async db => (await db.query('select isometry,xmin::text version from weld_joints where id=$1', [id])).rows[0])
@@ -63,7 +63,13 @@ test('operator corrects a joint: cancellation, save, another report and reopenin
     const editor = page.getByRole('dialog').filter({ has: page.getByRole('heading', { name: 'Редактирование стыка', exact: true }) })
     const isometry = editor.getByRole('textbox', { name: 'Изометрия', exact: true })
     await isometry.fill('ACCIDENTAL-CHANGE')
+    const discard = page.waitForEvent('dialog').then(async prompt => {
+      expect(prompt.type()).toBe('confirm')
+      expect(prompt.message()).toBe('Закрыть карточку и потерять несохранённые изменения?')
+      await prompt.accept()
+    })
     await editor.getByRole('button', { name: 'Отмена', exact: true }).click()
+    await discard
     await expect(editor).toBeHidden()
     expect(await read()).toEqual(original)
     await editJournalJoint(page, id)
@@ -78,6 +84,7 @@ test('operator corrects a joint: cancellation, save, another report and reopenin
     await row.getByRole('button', { name: 'F130013', exact: true }).click()
     const picture = page.getByRole('dialog').filter({ has: page.getByRole('heading', { name: 'Картина стыка F130013', exact: true }) })
     await expect(picture).toBeVisible()
+    await expect(page).toHaveURL(url => url.pathname === '/lnk' && url.searchParams.get('joint') === String(id))
     for (const tab of ['Требует действия', 'Картина линии', 'Стык']) {
       await picture.getByRole('tab', { name: new RegExp(`^${tab}(?: ·|$)`) }).click()
       await expect(picture.getByRole('tabpanel')).toBeVisible()
@@ -88,8 +95,10 @@ test('operator corrects a joint: cancellation, save, another report and reopenin
     await page.reload()
     await page.getByRole('searchbox', { name: 'Быстрый поиск по отчету', exact: true }).fill(project)
     await editJournalJoint(page, id)
+    await expect(page).toHaveURL(url => url.pathname === '/journal' && url.searchParams.get('editor') === String(id))
     await expect(isometry).toHaveValue('ISO-Коррекция-13')
     await editor.getByRole('button', { name: 'Отмена', exact: true }).click()
+    await expect(editor).toBeHidden()
     expect(errors).toEqual([])
   } finally {
     await page.close()

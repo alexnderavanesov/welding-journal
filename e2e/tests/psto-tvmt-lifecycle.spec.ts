@@ -196,8 +196,8 @@ test('НК до ТО -> ПСТО -> негодная ТВМТ -> повтор ->
     defect_description: 'ДНО',
   })
 
-  await runNextAction(page, 'Создать заявку ПСТО')
-  await expect(page).toHaveURL(/\/psto$/)
+  const pstoRowId = await runNextAction(page, 'Создать заявку ПСТО')
+  await expectRequestEditor(page, '/psto', pstoRowId)
   await expect(page.getByRole('heading', { name: 'Заявка ПСТО' })).toBeVisible()
   await fillDate(page, 'Дата заявки', '2026-08-04')
   await expect(page.getByRole('combobox', { name: 'Разделение документов', exact: true })).toBeInViewport()
@@ -281,8 +281,8 @@ test('НК до ТО -> ПСТО -> негодная ТВМТ -> повтор ->
   await expectRepeatCycle({ sequence: 2, tvmt_result: 'годен', tvmt_conclusion_date: '2026-08-11' })
   await expectSignature('system:tvmtConclusion', '2026-08-11')
 
-  await runNextAction(page, 'Создать заявку НК')
-  await expect(page).toHaveURL(/\/lnk$/)
+  const lnkRowId = await runNextAction(page, 'Создать заявку НК')
+  await expectRequestEditor(page, '/lnk', lnkRowId, 'primary')
   await expect(page.getByRole('heading', { name: 'Заявка ЛНК' })).toBeVisible()
   await fillDate(page, 'Дата заявки', '2026-08-12')
   await expect(page.getByRole('combobox', { name: 'Разделение документов', exact: true })).toBeInViewport()
@@ -542,6 +542,7 @@ test('позднее назначение ПСТО сохраняет факти
 
   await page.getByRole('button', { name: 'Закрыть', exact: true }).click()
   const row = await pstoActionRow(page, LATE_ASSIGNMENT_JOINT, '__actions')
+  const historicalRowId = await row.getAttribute('row-id')
   const createPstoRequest = row.getByRole('button', { name: 'Создать заявку ПСТО на этот стык' })
   await expect(createPstoRequest).toBeDisabled()
   await expect(createPstoRequest).toHaveAttribute('title', /НК до ТО: ВИК/)
@@ -562,7 +563,7 @@ test('позднее назначение ПСТО сохраняет факти
   }
 
   await completeHistoricalStage('Создать заявку НК до ТО', 'заявка ВИК до ТО, ожидает заявку ПСТО')
-  await expect(page).toHaveURL(/\/lnk$/)
+  await expectRequestEditor(page, '/lnk', historicalRowId, 'beforeHeatTreatment')
   await expect(page.getByRole('heading', { name: 'Заявка ЛНК до ТО' })).toBeVisible()
   await fillDate(page, 'Дата заявки', '2026-08-01')
   await page.getByRole('button', { name: 'Создать заявку до ТО' }).click()
@@ -573,7 +574,7 @@ test('позднее назначение ПСТО сохраняет факти
   await page.getByRole('button', { name: 'Сохранить результат до ТО' }).click()
 
   await completeHistoricalStage('Открыть ПСТО', 'ожидает заявку ПСТО')
-  await expect(page).toHaveURL(/\/psto$/)
+  await expectRequestEditor(page, '/psto', historicalRowId)
   await fillDate(page, 'Дата заявки', '2026-08-01')
   await page.getByRole('button', { name: 'Создать заявку', exact: true }).click()
 
@@ -918,7 +919,7 @@ async function showOnlyStageSynchronizationFields(page: Page) {
 
 async function openReport(page: Page, label: string, path: string) {
   await page.goto(path)
-  await expect(page).toHaveURL(new RegExp(`${path}$`))
+  await expect(page).toHaveURL(url => url.pathname === path)
   await expect(page.locator('header').getByRole('heading', { name: label, exact: true })).toBeVisible()
 }
 
@@ -1163,7 +1164,17 @@ async function runNextAction(page: Page, title: string, joint = JOINT) {
     const rect = element.getBoundingClientRect()
     return element.contains(document.elementFromPoint(rect.x + rect.width / 2, rect.y + rect.height / 2))
   })).toBe(true)
+  const rowId = await row.getAttribute('row-id')
   await button.click()
+  return rowId
+}
+
+async function expectRequestEditor(page: Page, pathname: '/psto' | '/lnk', rowId: string | null, stage: 'primary' | 'beforeHeatTreatment' | null = null) {
+  expect(rowId, 'ID выбранного в таблице стыка').toMatch(/^[1-9]\d*$/)
+  await expect(page).toHaveURL(url => url.pathname === pathname
+    && url.searchParams.get('panel') === 'request-editor'
+    && url.searchParams.get('rowId') === rowId
+    && url.searchParams.get('stage') === stage)
 }
 
 async function expectRepeatedJointCreateTask(page: Page, sourceJoint: string, targetJoint: string) {

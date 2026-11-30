@@ -1,12 +1,12 @@
 import { journalRow } from '../journal-grid'
 import { expect, test } from '@playwright/test'
-import { withE2eDatabase } from '../database'
+import { withLineProgramFixture } from '../line-program-fixtures'
 
 test('негодный НК до ТО неофициального стыка задаёт ожидание ремонта официальному одноимённому', async ({ page }) => {
   const project = 'E2E pre-TO same-name repair'
   let ids: number[] = []
   try {
-    ids = await withE2eDatabase(async (client) => {
+    ids = await withLineProgramFixture(async (client) => {
       const rows = (await client.query<{ id: number }>(`insert into weld_joints (
         joint, project_title, subtitle_code, line, weld_date, officiality, has_vik, psto_required
       ) values ('F99', $1, 'P', 'L', '2026-09-16', 'неофициальный', 'да', 'да'),
@@ -29,6 +29,6 @@ test('негодный НК до ТО неофициального стыка з
     await expect(continuationRow.getByRole('button', { name: 'ожидает ремонт', exact: true })).toBeVisible()
   } finally {
     await page.close()
-    if (ids.length) await withE2eDatabase(async (client) => { await client.query('delete from weld_joints where id = any($1::integer[])', [ids]) })
+    if (ids.length) await withLineProgramFixture(async (client) => { await client.query('delete from weld_joints where id = any($1::integer[])', [ids]) })
   }
 })

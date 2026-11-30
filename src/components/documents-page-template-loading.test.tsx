@@ -73,6 +73,41 @@ describe('DocumentsPage template readiness', () => {
   })
   afterEach(() => { for (const client of clients.splice(0)) client.clear() })
 
+  it('protects edits to the manual name until restored or successfully generated', async () => {
+    open(); tab('Формирование')
+    await waitFor(() => expect(generate()).toBeEnabled())
+    const field = screen.getByRole('textbox', { name: 'Название документа' })
+    const enter = (value: string) => fireEvent.change(field, { target: { value } })
+    const canUnload = () => window.dispatchEvent(new Event('beforeunload', { cancelable: true }))
+    enter('Черновик')
+    expect(canUnload()).toBe(false)
+    enter('')
+    expect(canUnload()).toBe(true)
+    enter('ЖСР 17')
+    fireEvent.click(generate())
+    await waitFor(() => expect(saveDocuments).toHaveBeenCalledOnce())
+    await waitFor(() => expect(canUnload()).toBe(true))
+    enter('ЖСР 18')
+    expect(canUnload()).toBe(false)
+    enter('ЖСР 17')
+    expect(canUnload()).toBe(true)
+  })
+
+  it('distinguishes a failed source read from an empty period and retries the same selection', async () => {
+    generationRows.mockRejectedValueOnce(new Error('Source unavailable'))
+    open(); tab('Формирование')
+    await screen.findByRole('alert')
+    expect(screen.queryByText(/За выбранный период сваренных стыков не найдено/)).not.toBeInTheDocument()
+    expect(screen.queryByText(/показаны первые 0 из 0/)).not.toBeInTheDocument()
+    expect(generate()).toBeDisabled()
+    const request = generationRows.mock.calls[0][0]
+    fireEvent.click(screen.getByRole('button', { name: 'Повторить загрузку' }))
+    await waitFor(() => expect(generate()).toBeEnabled())
+    expect(generationRows).toHaveBeenLastCalledWith(request)
+    expect(screen.getByText(/показаны первые 2 из 2/)).toBeVisible()
+    expect(saveDocuments).not.toHaveBeenCalled()
+  })
+
   it('does not load a file for history, and waits for a fresh template on every entry to generation', async () => {
     const first = deferred<StoredDocumentTemplate>(), reopened = deferred<StoredDocumentTemplate>()
     loadTemplate.mockReturnValueOnce(first.promise).mockReturnValueOnce(reopened.promise)

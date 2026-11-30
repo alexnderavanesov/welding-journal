@@ -67,6 +67,19 @@ export function removeWelderStampSuspensionRecord(records: WelderStampSuspension
   return records.filter((record) => record.id !== id)
 }
 
+function coversDate(suspension: WelderStampSuspensionRecord, date: string) {
+  return suspension.suspendedFrom <= date && date <= (suspension.suspendedTo || getTodayIsoDate())
+}
+
+export function getSuspendedStampsOnDate(suspensions: readonly WelderStampSuspensionRecord[], date: string) {
+  const stamps = new Set<string>()
+  for (const record of suspensions) {
+    const suspension = normalizeWelderStampSuspensionRecord(record)
+    if (suspension.naksStamp && coversDate(suspension, date)) stamps.add(suspension.naksStamp)
+  }
+  return stamps
+}
+
 export function getSuspensionOverlapForStamp(
   suspensions: readonly WelderStampSuspensionRecord[],
   stamp: unknown,
@@ -78,9 +91,7 @@ export function getSuspensionOverlapForStamp(
 
   return suspensions.find((record) => {
     const suspension = normalizeWelderStampSuspensionRecord(record)
-    if (suspension.naksStamp !== normalizedStamp) return false
-    const suspendedTo = suspension.suspendedTo || getTodayIsoDate()
-    return suspension.suspendedFrom <= normalizedWeldDate && normalizedWeldDate <= suspendedTo
+    return suspension.naksStamp === normalizedStamp && coversDate(suspension, normalizedWeldDate)
   }) ?? null
 }
 

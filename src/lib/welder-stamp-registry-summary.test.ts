@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest'
+import { createEmptyWelderStampFilters, filterWelderStampRecords } from './welder-stamp-filters'
 import { createEmptyWelderStampDraft } from './welder-stamp-registry'
-import { buildWelderStampRegistrySummary, matchesWelderStampRegistryStatus } from './welder-stamp-registry-summary'
+import { groupWelderStampRecordsByStatus } from './welder-stamp-registry-summary'
 
 function createRecord(id: number, validTo: string) {
   const record = createEmptyWelderStampDraft()
@@ -32,17 +33,35 @@ describe('welder stamp registry summary', () => {
     const incomplete = { ...createRecord(6, '2026-12-31'), naksPermits: [] }
     const suspensions = [{ id: 1, naksStamp: 'K5', suspendedFrom: '2026-08-01', suspendedTo: '2026-08-31' }]
 
-    expect(buildWelderStampRegistrySummary(
-      [active, soon, expired, archived, suspended, incomplete],
-      { suspensions, today: '2026-08-24' },
-    )).toEqual({ all: 6, active: 1, soon: 1, expired: 1, archived: 1, suspended: 1, incomplete: 1 })
+    const records = [active, soon, expired, archived, suspended, incomplete]
+    const groups = groupWelderStampRecordsByStatus(records, { suspensions, today: '2026-08-24' })
+    expect(groups).toEqual({ all: records, active: [active], soon: [soon], expired: [expired],
+      archived: [archived], suspended: [suspended], incomplete: [incomplete] })
   })
 
-  it('does not include suspended or invalid records in the active filter', () => {
-    const record = createRecord(1, '2026-12-31')
-    const suspensions = [{ id: 1, naksStamp: 'K1', suspendedFrom: '2026-08-01', suspendedTo: '2026-08-31' }]
-
-    expect(matchesWelderStampRegistryStatus(record, 'active', { suspensions, today: '2026-08-24' })).toBe(false)
-    expect(matchesWelderStampRegistryStatus(record, 'suspended', { suspensions, today: '2026-08-24' })).toBe(true)
+  it('keeps inclusive 30-day and suspension boundaries, overlapping statuses and input order', () => {
+    const first = createRecord(1, '2026-09-23'), last = createRecord(2, '2026-08-24')
+    const later = createRecord(3, '2026-09-24')
+    const incomplete = { ...createRecord(4, ''), naksPermits: [] }
+    const archived = { ...incomplete, id: 5, archived: true }
+    const records = [later, archived, last, incomplete, first]
+    const groups = groupWelderStampRecordsByStatus(records, { today: '2026-08-24', suspensions: [
+      { id: 1, naksStamp: 'k4', suspendedFrom: '2026-08-24', suspendedTo: '2026-08-24' },
+      { id: 2, naksStamp: 'k3', suspendedFrom: '2026-08-01', suspendedTo: '2026-08-23' },
+    ] })
+    expect(groups).toEqual({ all: records, active: [later], soon: [last, first], expired: [],
+      archived: [archived], incomplete: [incomplete], suspended: [incomplete] })
   })
+})
+
+it('allows separate permits to match search, diameter, thickness and validity', () => {
+  const stamp = createRecord(1, '2026-09-30'), permit = stamp.naksPermits[0]
+  stamp.naksPermits = [
+    { ...permit, diameterFrom: '100', diameterTo: '110', thicknessFrom: '2', thicknessTo: '4' },
+    { ...permit, id: 'other', diameterFrom: '20', diameterTo: '30', thicknessFrom: '8', thicknessTo: '10',
+      validTo: '2026-12-31', note: 'особая отметка' },
+  ]
+  const filters = { ...createEmptyWelderStampFilters(), diameterFrom: '105', thicknessFrom: '9', validFrom: '2026-12-01' }
+  expect(filterWelderStampRecords([stamp], 'особая отметка', filters)).toEqual([stamp])
+  expect(filterWelderStampRecords([stamp], 'особая отметка', { ...filters, diameterFrom: '111' })).toEqual([])
 })

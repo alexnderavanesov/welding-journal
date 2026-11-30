@@ -43,7 +43,7 @@ function getRepeatedJointTaskGroupKey(task: DispatcherTask, getChainKey: (row: W
 function getRepeatedJointTaskBaseJoint(task: DispatcherTask) {
   if (task.kind === 'welder-stamp-expiry') return formatWelderStampCompactLabel(task)
   if (task.kind === 'line-consistency') return task.line
-  if (task.kind === 'percentage-line-control') return `${task.line} · ${task.stamp}`
+  if (task.kind === 'percentage-line-control') return task.stamp ? `${task.line} · ${task.stamp}` : task.line
   if (task.kind === 'check' || task.kind === 'duplicate-check' || task.kind === 'rename') return task.baseJoint
   return parseJointChainName(task.sourceJoint).base || task.sourceJoint
 }

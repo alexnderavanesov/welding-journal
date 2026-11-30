@@ -104,6 +104,7 @@ export function getRepeatedJointTaskActionText(task: RepeatedJointTask) {
   if (task.kind === 'percentage-line-control') return task.title.toLowerCase()
   if (task.kind === 'check') return `проверьте ${task.targetJoint}`
   if (task.kind === 'duplicate-check') return `проверьте возможные дубли: ${task.count}`
+  if (task.kind === 'delete') return `проверьте перед удалением ${task.targetJoint}`
   if (task.kind === 'rename') return `проверьте переименование ${task.currentJoint} → ${task.targetJoint}`
   return 'проверьте перед созданием'
 }

@@ -1,4 +1,5 @@
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
+import { createMemoryHistory, createRootRoute, createRouter, RouterContextProvider } from '@tanstack/react-router'
 import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import { describe, expect, it, vi } from 'vitest'
 
@@ -6,8 +7,13 @@ import { PreHeatTreatmentLnkWorkflowDialog } from '@/components/pre-heat-treatme
 import type { WeldRow } from '@/lib/dispatcher-types'
 import type { PreHeatTreatmentLnkMethodCode } from '@/lib/lnk-control-stage'
 import { SYSTEM_DOCUMENT_SEQUENCES_QUERY_KEY } from '@/lib/system-document-sequence-storage'
+import { createRequestDocumentIdentity } from '@/lib/request-document-identity'
+import { resolveBeforeHeatRequestAddress } from '@/server/weld-read-api'
 
 import { REQUEST_CONCLUSION_DEFAULT_SETTINGS } from '@/lib/request-conclusion-settings'
+vi.mock('@/server/weld-read-api', async importOriginal => ({
+  ...await importOriginal<typeof import('@/server/weld-read-api')>(), resolveBeforeHeatRequestAddress: vi.fn(),
+}))
 vi.mock('@/server/document-grouping-preferences', () => ({ getDocumentGroupingDefaults: vi.fn(async () => REQUEST_CONCLUSION_DEFAULT_SETTINGS) }))
 vi.mock('@/server/system-document-sequences', () => ({ getSystemDocumentSequences: vi.fn(async () => ({ lnkRequest: 10, lnkConclusionVik: 20, lnkConclusionRk: 30, 'lnkRequest:beforeHeatTreatment': 110, 'lnkConclusionVik:beforeHeatTreatment': 120, 'lnkConclusionRk:beforeHeatTreatment': 130 })) }))
 
@@ -35,8 +41,10 @@ async function renderDialogRows(
   initialSelectedIds = new Set(initialRows.map((row) => row.id)),
   initialMethodCode?: PreHeatTreatmentLnkMethodCode,
   options: {
+    history?: ReturnType<typeof createMemoryHistory>
     isContextReady?: boolean
     initialRequestSubmitMode?: 'create' | 'extend'
+    onCandidateFilterChange?: React.ComponentProps<typeof PreHeatTreatmentLnkWorkflowDialog>['onCandidateFilterChange']
     onStageChange?: (
       stage: 'primary' | 'beforeHeatTreatment',
       selectedRowIds: number[],
@@ -55,7 +63,8 @@ async function renderDialogRows(
     'lnkConclusionVik:beforeHeatTreatment': 120,
     'lnkConclusionRk:beforeHeatTreatment': 130,
   })
-  const renderTree = () => (
+  const router = options.history && createRouter({ history: options.history, routeTree: createRootRoute() })
+  const renderForm = () => (
     <QueryClientProvider client={queryClient}>
       <PreHeatTreatmentLnkWorkflowDialog
         mode={mode}
@@ -69,10 +78,12 @@ async function renderDialogRows(
         onSaved={vi.fn()}
         onOpenJournalRows={vi.fn()}
         onStageChange={options.onStageChange}
+        onCandidateFilterChange={options.onCandidateFilterChange}
         onRunRootCauseAction={options.onRunRootCauseAction}
       />
     </QueryClientProvider>
   )
+  const renderTree = () => router ? <RouterContextProvider router={router}>{renderForm()}</RouterContextProvider> : renderForm()
   let view!: ReturnType<typeof render>
   await act(async () => { view = render(renderTree()) })
   return {
@@ -89,6 +100,105 @@ async function renderDialog(mode: 'request' | 'result', row: WeldRow) {
 }
 
 describe('PreHeatTreatmentLnkWorkflowDialog', async () => {
+  it('publishes the initially selected method and request together', async () => {
+    const onCandidateFilterChange = vi.fn()
+    const row = makeRow({ preHeatTreatmentControls: [{
+      id: 1, weldJointId: 1, method: 'ВИК', requestName: 'PRE-1', requestDate: '2026-08-20', result: 'ожидает НК',
+    }] })
+    await renderDialogRows('result', [row], new Set([row.id]), 'ВИК', { onCandidateFilterChange })
+    expect(onCandidateFilterChange.mock.calls.map(([filter]) => [filter.methodCodes, filter.request?.name])).toEqual([
+      [['ВИК'], 'PRE-1'],
+    ])
+  })
+
+  it('retains the before-TO result date when a stage change is declined', async () => {
+    const onStageChange = vi.fn()
+    const confirm = vi.spyOn(window, 'confirm').mockReturnValue(false)
+    try {
+      await renderDialogRows('result', [makeRow()], new Set([1]), 'ВИК', { onStageChange })
+      const date = screen.getByLabelText('Дата контроля')
+      fireEvent.change(date, { target: { value: '2026-07-17' } })
+      const other = screen.getByRole('button', { name: 'НК' })
+      fireEvent.click(other)
+      expect(onStageChange).not.toHaveBeenCalled()
+      expect(date).toHaveValue('2026-07-17')
+      confirm.mockReturnValue(true)
+      fireEvent.click(other)
+      expect(onStageChange).toHaveBeenCalledOnce()
+      expect(confirm).toHaveBeenCalledTimes(2)
+    } finally { confirm.mockRestore() }
+  })
+
+  it('guards manual method and position changes alone, while late initial selection and reverted choices stay clean', async () => {
+    const address = '/?panel=request-editor&stage=beforeHeatTreatment'
+    const history = createMemoryHistory({ initialEntries: [address] })
+    const confirm = vi.spyOn(window, 'confirm').mockReturnValue(false)
+    const view = await renderDialogRows('request', [], new Set([1]), 'ВИК', { history })
+    try {
+      view.rerenderWithRows([makeRow({ id: 1 }), makeRow({ id: 2, joint: 'F2' })])
+      const first = screen.getByRole('checkbox', { name: /F1$/ })
+      await waitFor(() => expect(first).toBeChecked())
+      const attemptExit = () => act(async () => { history.push('/?panel=requests') })
+      await attemptExit()
+      expect(confirm).not.toHaveBeenCalled()
+      await act(async () => { history.replace(address) })
+      const method = screen.getByRole('button', { name: 'РК' })
+      const original = method.getAttribute('aria-pressed')
+      fireEvent.click(method)
+      await attemptExit()
+      expect(confirm).toHaveBeenCalledTimes(1)
+      expect(history.location.href).toBe(address)
+      expect(method.getAttribute('aria-pressed')).not.toBe(original)
+      fireEvent.click(method)
+      expect(method).toHaveAttribute('aria-pressed', original)
+      const second = screen.getByRole('checkbox', { name: /F2$/ })
+      fireEvent.click(second)
+      expect(second).toBeChecked()
+      await attemptExit()
+      expect(confirm).toHaveBeenCalledTimes(2)
+      expect(history.location.href).toBe(address)
+      expect(second).toBeChecked()
+      fireEvent.click(second)
+      await attemptExit()
+      expect(confirm).toHaveBeenCalledTimes(2)
+      expect(history.location.href).toBe('/?panel=requests')
+    } finally { view.unmount(); history.destroy(); confirm.mockRestore() }
+  })
+  it.each([false, true])('shares the chosen before-heat request, skips a repeated click and allows retry after a failed lookup (%s)', async failFirst => {
+    const request = { ...createRequestDocumentIdentity('REQ-before', '2026-08-02')!, documentId: 824 }
+    const resolve = vi.mocked(resolveBeforeHeatRequestAddress).mockReset().mockResolvedValue(request)
+    if (failFirst) resolve.mockRejectedValueOnce(new Error('Чтение временно недоступно'))
+    const row = makeRow({ preHeatTreatmentControls: [{ id: 1, weldJointId: 1, method: 'ВИК', requestName: request.name, requestDate: request.date }] })
+    const originalUrl = window.location.href
+    window.history.replaceState(null, '', '/lnk?panel=request-editor&stage=beforeHeatTreatment&mode=add')
+    let mounted: Awaited<ReturnType<typeof renderDialogRows>> | undefined
+    try {
+      mounted = await renderDialogRows('request', [row])
+      const choose = () => {
+        fireEvent.click(screen.getByRole('combobox', { name: 'Существующая заявка' }))
+        fireEvent.click(within(screen.getByRole('listbox')).getByRole('option', { name: /REQ-before/ }))
+      }
+      choose()
+      if (failFirst) {
+        await act(async () => {})
+        expect(new URLSearchParams(window.location.search).get('requestId')).toBeNull()
+        choose()
+      }
+      await waitFor(() => expect(new URLSearchParams(window.location.search).get('requestId')).toBe('824'))
+      choose()
+      await act(async () => {})
+      const lookup = { name: request.name, date: request.date }
+      const picked = failFirst ? [lookup, lookup] : [lookup]
+      expect(resolve.mock.calls.map(([input]) => input.data)).toEqual(picked)
+      mounted.unmount()
+      mounted = await renderDialogRows('request', [row])
+      await waitFor(() => expect(screen.getByRole('combobox', { name: 'Существующая заявка' })).toHaveValue(request.label))
+      expect(resolve.mock.calls.map(([input]) => input.data)).toEqual([...picked, { id: 824 }])
+    } finally {
+      mounted?.unmount()
+      window.history.replaceState(null, '', originalUrl)
+    }
+  })
   it.each(['request', 'result'] as const)('excludes disabled selected rows before %s counts, search and selection', async mode => {
     const rows = [1, 2, 3, 4, 5].map(id => makeRow({ id, joint: `F${id}`, hasRk: null,
       preHeatTreatmentMode: 'selected', preHeatTreatmentRequired: id !== 5,

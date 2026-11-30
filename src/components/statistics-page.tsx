@@ -1,8 +1,11 @@
+import { useSearchHistory } from '@/lib/use-search-history'
+import { resolveStatisticsMetric } from '@/lib/statistics-metric-location'
+import { useWorkspaceNavigation } from '@/lib/workspace-navigation'
 import { overflowTitle } from '@/lib/overflow-title'
 import { SupportStatisticsPanel } from './support-statistics-panel'
 import { buildSupportStatisticsReport, emptySupportStatistics, type SupportStatisticsSummary, type SupportWelderStatisticsRow } from '@/lib/support-statistics'
 import { useAccess } from '@/lib/security-context'
-import { useCallback, useEffect, useId, useMemo, useState, type CSSProperties, type ReactNode } from 'react'
+import { useCallback, useEffect, useId, useMemo, useRef, useState, type CSSProperties, type ReactNode } from 'react'
 import {
   Activity,
   ArrowUpRight,
@@ -88,7 +91,7 @@ import { useWindowEscapeKey } from '@/lib/use-window-escape-key'
 
 type StatisticsPageProps = {
   fixedTab?: StatisticsTab | 'percentageLines'
-  onOpenWeldRowIds?: (rowIds: number[], message?: string) => void
+  onOpenWeldRowIds?: (rowIds: number[], message?: string, metric?: string) => void
   onOpenReportRowIds?: (
     rowIds: number[],
     targetReport: 'weldingJournal' | 'lnk' | 'heatTreatment',
@@ -102,7 +105,7 @@ type StatisticsPageProps = {
 }
 
 type StatisticsTargetReport = 'weldingJournal' | 'lnk' | 'heatTreatment'
-type StatisticsRowsOpenHandler = (rowIds: number[], message?: string) => void
+type StatisticsRowsOpenHandler = (rowIds: number[], message?: string, metric?: string) => void
 
 type StatisticsTab = 'general' | 'supports' | 'lnk' | 'psto' | 'welders' | 'lineSummary'
 
@@ -111,6 +114,15 @@ type StatisticsTimeSettings = {
   allPeriod: boolean
   periodPreset: StatisticsPeriodPreset
 }
+
+function readStatisticsValues(value: string | null): string[] {
+  if (!value) return []
+  if (value.startsWith('[')) {
+    try { const items: unknown = JSON.parse(value); if (Array.isArray(items) && items.every(item => typeof item === 'string')) return [...new Set<string>(items)] } catch { /* A single project name may begin with a bracket. */ }
+  }
+  return [value]
+}
+const writeStatisticsValues = (values: string[]) => values.length ? values.length === 1 && !values[0].startsWith('[') ? values[0] : JSON.stringify(values) : null
 
 const EMPTY_METHOD_SUMMARY: StatisticsMethodSummary = {
   code: '',
@@ -304,67 +316,51 @@ function StatisticsReports({
   onOpenWeldRowIds: openWeldRows,
 }: Omit<StatisticsPageProps, 'fixedTab'> & { fixedTab?: StatisticsTab }) {
   const { can } = useAccess()
-  const [selectedTab, setSelectedTab] = useState<StatisticsTab>(fixedTab ?? 'general')
-  const { open: openPreview, previewProps } = useReportPreview(fixedTab ?? selectedTab)
-  const activeTab = fixedTab ?? selectedTab
+  const { params, update } = useWorkspaceNavigation()
+  const tabs: StatisticsTab[] = ['general', 'supports', 'lnk', 'psto', 'welders', 'lineSummary']
+  const activeTab = fixedTab ?? tabs.find(item => item === params.get('tab')) ?? 'general'
+  const { open: openPreview, previewProps } = useReportPreview(activeTab)
   const [settingsOpen, setSettingsOpen] = useState(false)
-  const [timeSettingsByTab, setTimeSettingsByTab] = useState(createDefaultStatisticsTimeSettings)
-  const { period, allPeriod, periodPreset } = timeSettingsByTab[activeTab]
-  const [generalUnit, setGeneralUnit] = useState<StatisticsUnit>('wdi')
-  const [lnkUnit, setLnkUnit] = useState<StatisticsUnit>('joints')
-  const [pstoUnit, setPstoUnit] = useState<StatisticsUnit>('joints')
-  const [weldersUnit, setWeldersUnit] = useState<StatisticsUnit>('joints')
-  const [lineSummaryUnit, setLineSummaryUnit] = useState<StatisticsUnit>('joints')
-  const [generalJointFilter, setGeneralJointFilter] = useState<WelderStatisticsJointFilter>('all')
-  const [weldingDynamicsScaleSetting, setWeldingDynamicsScaleSetting] = useState<WeldingDynamicsScaleSetting>('auto')
+  const [defaults] = useState(createDefaultStatisticsTimeSettings)
   const [weldingDynamicsTableGrouping, setWeldingDynamicsTableGrouping] = useState<WeldingDynamicsTableGrouping>('projects')
-  const [welderJointFilter, setWelderJointFilter] = useState<WelderStatisticsJointFilter>('all')
-  const [reportProjects, setReportProjects] = useState<string[]>([])
-  const [lineProjects, setLineProjects] = useState<string[]>([])
-  const selectedProjects = activeTab === 'lineSummary' ? lineProjects : reportProjects
-  const [selectedSubtitles, setSelectedSubtitles] = useState<string[]>([])
-  const [controlDynamicsScaleByTab, setControlDynamicsScaleByTab] = useState<{
-    lnk: StatisticsControlDynamicsScaleSetting
-    psto: StatisticsControlDynamicsScaleSetting
-  }>({ lnk: 'auto', psto: 'auto' })
-  const controlDynamicsScaleSetting = activeTab === 'lnk' || activeTab === 'psto'
-    ? controlDynamicsScaleByTab[activeTab]
-    : 'auto'
-  const openLnkRows = onOpenReportRowIds
-    ? (rowIds: number[], message?: string) => onOpenReportRowIds(rowIds, 'lnk', message)
-    : undefined
-  const openHeatTreatmentRows = onOpenReportRowIds
-    ? (rowIds: number[], message?: string) => onOpenReportRowIds(rowIds, 'heatTreatment', message)
-    : undefined
-  const unit =
-    activeTab === 'supports' ? 'joints' : activeTab === 'lnk'
-      ? lnkUnit
-      : activeTab === 'psto'
-        ? pstoUnit
-      : activeTab === 'welders'
-        ? weldersUnit
-        : activeTab === 'lineSummary'
-          ? lineSummaryUnit
-          : generalUnit
-  const setUnit =
-    activeTab === 'lnk'
-      ? setLnkUnit
-      : activeTab === 'psto'
-        ? setPstoUnit
-      : activeTab === 'welders'
-        ? setWeldersUnit
-        : activeTab === 'lineSummary'
-          ? setLineSummaryUnit
-          : setGeneralUnit
-  const jointFilter = activeTab === 'supports' ? 'all' : activeTab === 'welders' ? welderJointFilter : generalJointFilter
-  const setJointFilter = activeTab === 'welders' ? setWelderJointFilter : setGeneralJointFilter
-  const updateActiveTimeSettings = (update: (current: StatisticsTimeSettings) => StatisticsTimeSettings) => {
-    setTimeSettingsByTab((current) => ({
-      ...current,
-      [activeTab]: update(current[activeTab]),
-    }))
+  const remembered = useRef(new Map<StatisticsTab, Record<string, string | null>>())
+  const projectGroups = useRef<{ lines: string | null; reports: string | null; subtitles: string | null }>({ lines: null, reports: null, subtitles: null })
+  const jointGroups = useRef<{ general: string | null; welders: string | null }>({ general: null, welders: null })
+  const group = activeTab === 'lineSummary' ? 'lines' : 'reports'
+  const time = defaults[activeTab]
+  const periodPreset = (['all', 'currentWeek', 'currentMonth', 'previousMonth', 'custom'] as const).find(value => value === params.get('period')) ?? time.periodPreset
+  const { period, allPeriod } = getStatisticsPeriodPresetSelection(periodPreset,
+    { from: params.get('from') ?? time.period.from, to: params.get('to') ?? time.period.to })
+  const setSelectedTab = (next: StatisticsTab) => {
+    if (next === activeTab) return
+    const fields = ['period', 'from', 'to', 'unit', 'joints', 'scale', 'welderSearch', 'welderFilter', 'gridFilters']
+    const tabSettings = Object.fromEntries(fields.map(key => [key, params.get(key)]))
+    remembered.current.set(activeTab, tabSettings)
+    projectGroups.current[group] = params.get('project')
+    if (group === 'reports') projectGroups.current.subtitles = params.get('subtitle')
+    const nextSettings = remembered.current.get(next) ?? Object.fromEntries(fields.map(key => [key, null]))
+    if (activeTab !== 'supports') jointGroups.current[activeTab === 'welders' ? 'welders' : 'general'] = params.get('joints')
+    update({ ...nextSettings, joints: next === 'supports' ? null : jointGroups.current[next === 'welders' ? 'welders' : 'general'], tab: next, metric: null,
+      project: projectGroups.current[next === 'lineSummary' ? 'lines' : 'reports'],
+      subtitle: next === 'lineSummary' ? null : projectGroups.current.subtitles })
   }
-
+  const selectedProjects = useMemo(() => readStatisticsValues(params.get('project')), [params.get('project')])
+  const selectedSubtitles = useMemo(() => readStatisticsValues(params.get('subtitle')), [params.get('subtitle')])
+  const scale = (['day', 'week', 'month', 'quarter', 'year'] as const).find(value => value === params.get('scale')) ?? 'auto'
+  const weldingDynamicsScaleSetting = activeTab === 'general' ? scale : 'auto'
+  const setWeldingDynamicsScaleSetting = (value: WeldingDynamicsScaleSetting) => update({ scale: value, metric: null })
+  const controlDynamicsScaleSetting = activeTab === 'lnk' || activeTab === 'psto' ? scale : 'auto'
+  const unit: StatisticsUnit = activeTab === 'supports' ? 'joints' : (['joints', 'wdi'] as const).find(value => value === params.get('unit')) ?? (activeTab === 'general' ? 'wdi' : 'joints')
+  const generalJointFilter: WelderStatisticsJointFilter = (['f', 's'] as const).find(value => value === params.get('joints')) ?? 'all'
+  const jointFilter = activeTab === 'supports' ? 'all' : generalJointFilter
+  const welderJointFilter = jointFilter
+  const lineSummaryUnit = unit
+  const setUnit = (value: StatisticsUnit) => update({ unit: value, metric: null })
+  const setJointFilter = (value: WelderStatisticsJointFilter) => update({ joints: value === 'all' ? null : value, metric: null })
+  const updateActiveTimeSettings = (change: (current: StatisticsTimeSettings) => StatisticsTimeSettings) => {
+    const next = change({ period, periodPreset, allPeriod })
+    update({ period: next.periodPreset, from: next.periodPreset === 'custom' ? next.period.from : null, to: next.periodPreset === 'custom' ? next.period.to : null, metric: null })
+  }
   const periodFrom = allPeriod ? '' : period.from
   const periodTo = allPeriod ? '' : period.to
   const statisticsQuery = useStatisticsServerQuery({
@@ -383,7 +379,6 @@ function StatisticsReports({
   // currently selected above. Cached results for this key are usable when idle.
   const hasMatchingResult = statisticsQuery.isSuccess && Boolean(statisticsQuery.data) && !statisticsQuery.isPlaceholderData
   const calculationReady = hasMatchingResult && statisticsQuery.fetchStatus === 'idle'
-  const onOpenWeldRowIds = calculationReady ? openWeldRows : undefined
   const calculationPendingMessage = statisticsQuery.fetchStatus === 'paused'
     ? 'Ожидаем подключения для расчёта статистики.'
     : 'Обновляем статистику для выбранных параметров…'
@@ -408,6 +403,27 @@ function StatisticsReports({
   const visibleSupportSummary = useMemo(() => ({ ...supportSummary, welders: visibleSupportWelderRows }), [supportSummary, visibleSupportWelderRows])
   const visibleWelderSummary = useMemo(() => summarizeWelderGridRows(welderSummary, visibleWelderRows), [welderSummary, visibleWelderRows])
   const visibleLineSummary = useMemo(() => summarizeLineGridRows(lineSummary, visibleLineRows), [lineSummary, visibleLineRows])
+  const activeMetricKey = params.get('metric')
+  const activeMetric = useMemo(() => activeMetricKey && reportReady && statisticsQuery.data
+    ? resolveStatisticsMetric(activeTab, statisticsQuery.data, activeMetricKey, visibleWelderRows, visibleLineRows) : undefined,
+    [activeMetricKey, reportReady, statisticsQuery.data, activeTab, visibleWelderRows, visibleLineRows])
+  const pendingMetric = useRef<{ key: string; open: () => void } | null>(null)
+  useEffect(() => {
+    const pending = pendingMetric.current
+    if (pending && pending.key === activeMetricKey) {
+      pendingMetric.current = null
+      pending.open()
+    }
+  }, [activeMetricKey])
+  const openMetric = (open: StatisticsRowsOpenHandler | undefined): StatisticsRowsOpenHandler | undefined =>
+    calculationReady && open ? (ids, message, explicitKey) => {
+      const key = explicitKey ?? (statisticsQuery.data && resolveStatisticsMetric(activeTab, statisticsQuery.data, ids, visibleWelderRows, visibleLineRows)?.key)
+      if (!key || key === activeMetricKey) { open(ids, message); return }
+      pendingMetric.current = { key, open: () => open(ids, message) }
+      update({ metric: key }, { replace: true })
+    } : undefined
+  const onOpenWeldRowIds = openMetric(openWeldRows)
+  const openControlRows = openMetric(onOpenReportRowIds ? (ids, message) => onOpenReportRowIds(ids, activeTab === 'lnk' ? 'lnk' : 'heatTreatment', message) : undefined)
   const generalProgressSummary = statisticsQuery.data?.generalProgressSummary ?? EMPTY_LINE_SUMMARY
   const generalStateRowIds = statisticsQuery.data?.generalStateRowIds ?? EMPTY_STATISTICS_STATE_ROW_IDS
   const lnkMethods = useMemo(() => {
@@ -422,7 +438,7 @@ function StatisticsReports({
   const lnkWaitingRequests = summary.methods.reduce((total, method) => total + method.waitingRequest, 0)
   const unitLabel = unit === 'joints' ? 'стыков' : 'WDI'
   const scopeLabel = activeTab === 'lineSummary'
-    ? [lineProjects.length ? getScopeLabel(lineProjects, [], projectOptions, subtitleOptions) : 'все проекты', 'по фильтрам столбцов таблицы'].join(' · ')
+    ? [selectedProjects.length ? getScopeLabel(selectedProjects, [], projectOptions, subtitleOptions) : 'все проекты', 'по фильтрам столбцов таблицы'].join(' · ')
     : getScopeLabel(selectedProjects, selectedSubtitles, projectOptions, subtitleOptions)
   const periodDescription =
     activeTab === 'general'
@@ -531,7 +547,7 @@ function StatisticsReports({
                 : activeTab === 'psto'
                   ? 'Заявки, проведение и текущая очередь послесварочной термообработки.'
                 : activeTab === 'general'
-                  ? `${periodLabel} · ${getJointFilterLabel(generalJointFilter)} · ${generalUnit === 'wdi' ? 'WDI' : 'стыки'}`
+                  ? `${periodLabel} · ${getJointFilterLabel(generalJointFilter)} · ${unit === 'wdi' ? 'WDI' : 'стыки'}`
                 : activeTab === 'welders'
                   ? 'Вклад сварщиков по фактическим клеймам за выбранный период сварки.'
                   : activeTab === 'lineSummary'
@@ -688,11 +704,10 @@ function StatisticsReports({
                 : 'grid min-w-0 flex-[1_1_452px] grid-cols-[repeat(auto-fit,minmax(min(100%,220px),1fr))] gap-3'}>
                 <StatisticsScopeFilter field="project" options={projectOptions} value={selectedProjects} loading={statisticsQuery.isFetching}
                   onChange={projects => {
-                    if (activeTab === 'lineSummary') setLineProjects(projects)
-                    else { setReportProjects(projects); setSelectedSubtitles([]) }
+                    update({ project: writeStatisticsValues(projects), subtitle: null, metric: null })
                   }} />
                 {activeTab !== 'lineSummary' &&
-                  <StatisticsScopeFilter field="subtitle" options={subtitleOptions} value={selectedSubtitles} onChange={setSelectedSubtitles} loading={statisticsQuery.isFetching} />}
+                  <StatisticsScopeFilter field="subtitle" options={subtitleOptions} value={selectedSubtitles} onChange={values => update({ subtitle: writeStatisticsValues(values), metric: null })} loading={statisticsQuery.isFetching} />}
               </div>
             </div>
           </div>
@@ -719,6 +734,11 @@ function StatisticsReports({
       {/* Keep local chart/table controls mounted, but never expose previous-key
           values (or a failed refresh) under the selected parameters. */}
       <div hidden={!hasMatchingResult}>
+      {activeMetricKey && reportReady ? <div className="flex items-center gap-3 rounded border border-sky-200 bg-sky-50 p-3 text-sm" data-testid="statistics-linked-metric">
+        {activeMetric ? <><span>{activeMetric.label} · стыков: {activeMetric.rows.length}</span><Button size="sm" variant="outline"
+          disabled={!activeMetric.rows.length || !(activeMetric.report === 'weldingJournal' ? openWeldRows : onOpenReportRowIds)}
+          onClick={() => activeMetric.report === 'weldingJournal' ? openWeldRows?.(activeMetric.rows, activeMetric.label) : onOpenReportRowIds?.(activeMetric.rows, activeMetric.report, activeMetric.label)}>Показать стыки</Button></> : 'Показатель недоступен в выбранном срезе.'}
+      </div> : null}
       {activeTab === 'supports' ? <SupportStatisticsPanel summary={supportSummary} onOpenRows={onOpenWeldRowIds} onWelderRowsChange={onSupportWelderRowsChange} /> : activeTab === 'general' ? (
         <div className="space-y-4">
           <div className="grid grid-cols-1 gap-3 sm:grid-cols-2 xl:grid-cols-4">
@@ -827,7 +847,7 @@ function StatisticsReports({
           controlDynamicsScale={summary.controlDynamicsScale}
           controlDynamicsScaleSetting={controlDynamicsScaleSetting}
           onControlDynamicsScaleChange={(scale) => {
-            setControlDynamicsScaleByTab((current) => ({ ...current, [activeTab]: scale }))
+            update({ scale, metric: null })
           }}
           periodFrom={periodFrom}
           periodTo={periodTo}
@@ -837,7 +857,7 @@ function StatisticsReports({
           summary={summary}
           unofficialCount={unofficialCount}
           unofficialRowIds={unofficialRowIds}
-          onOpenControlRows={calculationReady ? activeTab === 'lnk' ? openLnkRows : openHeatTreatmentRows : undefined}
+          onOpenControlRows={openControlRows}
           onOpenStateRows={onOpenWeldRowIds}
           unit={unit}
         />
@@ -1544,7 +1564,7 @@ function SegmentedProgress({
   unit,
 }: {
   items: Array<{ label: string; value: number; className: string; rowIds?: number[] }>
-  onOpenRows?: (rowIds: number[], message?: string) => void
+  onOpenRows?: (rowIds: number[], message?: string, metric?: string) => void
   unit: StatisticsUnit
 }) {
   const total = items.reduce((sum, item) => sum + item.value, 0)
@@ -1600,7 +1620,7 @@ function StatusLine({
   formatValue?: typeof formatStatisticValue
   compact?: boolean
   label: string
-  onOpenRows?: (rowIds: number[], message?: string) => void
+  onOpenRows?: (rowIds: number[], message?: string, metric?: string) => void
   rowIds?: number[]
   unit: StatisticsUnit | 'average'
   value: number | string
@@ -1647,7 +1667,7 @@ function CurrentBacklogPanel({
   summary,
   unit,
 }: {
-  onOpenRows?: (rowIds: number[], message?: string) => void
+  onOpenRows?: (rowIds: number[], message?: string, metric?: string) => void
   stateRowIds?: StatisticsStateRowIds
   summary: StatisticsSummary
   unit: StatisticsUnit
@@ -1703,14 +1723,11 @@ function ControlStatisticsPanel({
   const lnkWaitingControl = lnkMethods.reduce((total, method) => total + method.waitingControl, 0)
   const lnkGood = lnkMethods.reduce((total, method) => total + method.good, 0)
   const lnkRejected = lnkMethods.reduce((total, method) => total + method.rejected, 0)
-  const lnkRequiredRowIds = mergeStatisticRowIds(lnkMethods.map((method) => method.rowIds.requiredRequests))
-  const lnkCreatedRowIds = mergeStatisticRowIds(lnkMethods.map((method) => method.rowIds.createdRequests))
-  const lnkRequestRowIds = mergeStatisticRowIds(lnkMethods.map((method) => method.rowIds.requests))
-  const lnkClosedRowIds = mergeStatisticRowIds(lnkMethods.map((method) => method.rowIds.closed))
-  const lnkWaitingRequestRowIds = mergeStatisticRowIds(lnkMethods.map((method) => method.rowIds.waitingRequest))
-  const lnkWaitingControlRowIds = mergeStatisticRowIds(lnkMethods.map((method) => method.rowIds.waitingControl))
-  const lnkGoodRowIds = mergeStatisticRowIds(lnkMethods.map((method) => method.rowIds.good))
-  const lnkRejectedRowIds = mergeStatisticRowIds(lnkMethods.map((method) => method.rowIds.rejected))
+  const lnkRowIds = useMemo(() => {
+    const merge = (field: keyof StatisticsMethodSummary['rowIds']) => isLnk ? mergeStatisticRowIds(lnkMethods.map(method => method.rowIds[field])) : []
+    return { requiredRequests: merge('requiredRequests'), createdRequests: merge('createdRequests'), requests: merge('requests'), closed: merge('closed'),
+      waitingRequest: merge('waitingRequest'), waitingControl: merge('waitingControl'), good: merge('good'), rejected: merge('rejected') }
+  }, [isLnk, lnkMethods])
   const jointStateStatuses: ControlJointStateStatus[] = [
     { label: 'Годен', value: summary.good, unit, rowIds: stateRowIds.good },
     { label: 'Не годен', value: summary.rejected, unit, rowIds: stateRowIds.rejected },
@@ -1733,25 +1750,28 @@ function ControlStatisticsPanel({
             percent: summary.lnkRequestCoveragePercent,
             completed: summary.lnkCreatedRequests,
             total: summary.lnkRequiredRequests,
-            completedRowIds: lnkCreatedRowIds,
-            totalRowIds: lnkRequiredRowIds,
+            completedRowIds: lnkRowIds.createdRequests,
+            totalRowIds: lnkRowIds.requiredRequests,
           }}
           closure={{
             percent: summary.lnkClosurePercent,
             completed: summary.lnkClosed,
             total: summary.lnkRequests,
-            completedRowIds: lnkClosedRowIds,
-            totalRowIds: lnkRequestRowIds,
+            completedRowIds: lnkRowIds.closed,
+            totalRowIds: lnkRowIds.requests,
           }}
           statuses={[
-            { label: 'Без заявки', value: lnkWaitingRequests, rowIds: lnkWaitingRequestRowIds, tone: 'amber' },
-            { label: 'Ожидает заключение', value: lnkWaitingControl, rowIds: lnkWaitingControlRowIds, tone: 'sky' },
-            { label: 'Годные', value: lnkGood, rowIds: lnkGoodRowIds, tone: 'green' },
-            { label: 'Не годен', value: lnkRejected, rowIds: lnkRejectedRowIds, tone: 'rose' },
+            { label: 'Без заявки', value: lnkWaitingRequests, rowIds: lnkRowIds.waitingRequest, tone: 'amber' },
+            { label: 'Ожидает заключение', value: lnkWaitingControl, rowIds: lnkRowIds.waitingControl, tone: 'sky' },
+            { label: 'Годные', value: lnkGood, rowIds: lnkRowIds.good, tone: 'green' },
+            { label: 'Не годен', value: lnkRejected, rowIds: lnkRowIds.rejected, tone: 'rose' },
           ]}
           jointStateTotal={summary.totalRows}
           jointStateStatuses={jointStateStatuses}
-          onOpenRows={onOpenControlRows}
+          onOpenRows={onOpenControlRows ? (ids, message) => {
+            const field = Object.entries(lnkRowIds).find(([, rows]) => rows === ids)?.[0]
+            onOpenControlRows(ids, message, field ? 'lnk-' + field : undefined)
+          } : undefined}
           onOpenStateRows={onOpenStateRows}
           unit={unit}
         />
@@ -2163,7 +2183,7 @@ function ControlWorkflowCard({
   jointStateStatuses: ControlJointStateStatus[]
   jointStateTotal: number
   onOpenRows?: StatisticsRowsOpenHandler
-  onOpenStateRows?: (rowIds: number[], message?: string) => void
+  onOpenStateRows?: (rowIds: number[], message?: string, metric?: string) => void
   statuses: ControlWorkflowStatus[]
   showJointStates?: boolean
   subtitle: string
@@ -2423,8 +2443,12 @@ function WeldersStatisticsPanel({
   unit: StatisticsUnit
 }) {
   const controlled = summary.good + summary.rejected
-  const [stampSearch, setStampSearch] = useState('')
-  const [quickFilter, setQuickFilter] = useState<'all' | 'rejected' | 'waitingRequest' | 'waitingControl'>('all')
+  const { params, update } = useWorkspaceNavigation()
+  const stampSearch = params.get('welderSearch') ?? ''
+  const searchHistory = useSearchHistory(stampSearch)
+  const setStampSearch = (value: string) => update({ welderSearch: value || null, metric: null }, { replace: searchHistory.replace(value) })
+  const quickFilter = (['all', 'rejected', 'waitingRequest', 'waitingControl'] as const).find(value => value === params.get('welderFilter')) ?? 'all'
+  const setQuickFilter = (value: typeof quickFilter) => update({ welderFilter: value === 'all' ? null : value, metric: null })
   const [sortMode, setSortMode] = useState<'total' | 'average' | 'defect' | 'stamp'>('total')
   const [expandedStamps, setExpandedStamps] = useState<Set<string>>(() => new Set())
   const welderShiftCount = summary.rows.reduce((total, row) => total + row.daily.length, 0)
@@ -2490,7 +2514,7 @@ function WeldersStatisticsPanel({
           detail={unit === 'joints' ? 'Расчетный вклад в стыках' : 'Расчетный вклад в WDI'}
           accent="blue"
           actionTitle="Открыть стыки сварщиков в журнале"
-          onClick={onOpenRows && allRowIds.length > 0 ? () => onOpenRows(allRowIds, `Показаны стыки сварщиков: ${allRowIds.length}.`) : undefined}
+          onClick={onOpenRows && allRowIds.length > 0 ? () => onOpenRows(allRowIds, `Показаны стыки сварщиков: ${allRowIds.length}.`, 'welders-all') : undefined}
         />
         <MetricCard
           compact
@@ -2512,7 +2536,7 @@ function WeldersStatisticsPanel({
           detail={`${formatWelderStatisticValue(summary.good, unit)} годен · ${formatWelderStatisticValue(summary.rejected, unit)} не годен`}
           accent="green"
           actionTitle="Открыть проконтролированные стыки"
-          onClick={onOpenRows && controlledRowIds.length > 0 ? () => onOpenRows(controlledRowIds, `Показаны проконтролированные стыки сварщиков: ${controlledRowIds.length}.`) : undefined}
+          onClick={onOpenRows && controlledRowIds.length > 0 ? () => onOpenRows(controlledRowIds, `Показаны проконтролированные стыки сварщиков: ${controlledRowIds.length}.`, 'welders-controlled') : undefined}
         />
         <MetricCard
           compact
@@ -2524,7 +2548,7 @@ function WeldersStatisticsPanel({
           detail={`${formatWelderStatisticValue(summary.rejected, unit)} не годен из ${formatWelderStatisticValue(controlled, unit)} проконтролированных`}
           accent="amber"
           actionTitle="Открыть негодные стыки"
-          onClick={onOpenRows && rejectedRowIds.length > 0 ? () => onOpenRows(rejectedRowIds, `Показаны негодные стыки сварщиков: ${rejectedRowIds.length}.`) : undefined}
+          onClick={onOpenRows && rejectedRowIds.length > 0 ? () => onOpenRows(rejectedRowIds, `Показаны негодные стыки сварщиков: ${rejectedRowIds.length}.`, 'welders-rejected') : undefined}
         />
       </div>
 
@@ -2533,7 +2557,7 @@ function WeldersStatisticsPanel({
           <label className="relative min-w-[260px] flex-1">
             <span className="sr-only">Поиск клейма или ФИО</span>
             <Search className="pointer-events-none absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-slate-400" />
-            <Input value={stampSearch} onChange={(event) => setStampSearch(event.target.value)} placeholder="Клеймо НАКС, внутреннее или ФИО" className="h-10 rounded-md border-slate-200 bg-white pl-9 text-sm" />
+            <Input value={stampSearch} onBlur={searchHistory.finish} onChange={(event) => setStampSearch(event.target.value)} placeholder="Клеймо НАКС, внутреннее или ФИО" className="h-10 rounded-md border-slate-200 bg-white pl-9 text-sm" />
             {stampSearch.trim() ? <button type="button" className="absolute right-2 top-1/2 flex h-7 w-7 -translate-y-1/2 items-center justify-center rounded text-slate-400 hover:bg-slate-100 hover:text-slate-700" title="Очистить поиск" onClick={() => setStampSearch('')}><X className="h-4 w-4" /></button> : null}
           </label>
           <WelderToolbarSegments
@@ -2683,7 +2707,7 @@ function WelderStatisticsGrid({ rows, expandedStamps, jointFilter, onOpenRows, o
     <div className="statistics-detail"><WelderStatisticsDetails row={data} jointFilter={jointFilter} onOpenRows={onOpenRows} unit={unit} /></div>,
     [jointFilter, onOpenRows, unit])
   return <div data-statistics-grid="welders">
-    <ReadOnlyGrid label="Отчет по сварщикам" columnFilters onDisplayedRowsChange={onRowsChange} pageScroll rowData={rows} columnDefs={columns}
+    <ReadOnlyGrid label="Отчет по сварщикам" filterLocation="gridFilters" columnFilters onDisplayedRowsChange={onRowsChange} pageScroll rowData={rows} columnDefs={columns}
       getRowId={welderGridRowId} rowHeight={76} masterDetail detailCellRenderer={detail} expandedIds={expandedStamps}
       onRowClicked={({ data, node, event }) => { if (!node.detail && data && event?.target instanceof Element && !event.target.closest('button, a, .statistics-detail')) onToggle(data.stamp) }} />
   </div>
@@ -2914,7 +2938,7 @@ function LineSummaryPanel({
           detail="По датам сварки, без оценки годности НК"
           accent="green"
           actionTitle="Открыть стыки сваренных линий"
-          onClick={onOpenRows && completedLineRowIds.length > 0 ? () => onOpenRows(completedLineRowIds, `Показаны стыки полностью сваренных линий: ${completedLineRowIds.length}.`) : undefined}
+          onClick={onOpenRows && completedLineRowIds.length > 0 ? () => onOpenRows(completedLineRowIds, `Показаны стыки полностью сваренных линий: ${completedLineRowIds.length}.`, 'lines-complete') : undefined}
         />
         <MetricCard
           compact
@@ -2926,7 +2950,7 @@ function LineSummaryPanel({
           detail="Требуют завершения сварки"
           accent="amber"
           actionTitle="Открыть незаваренные стыки этих линий"
-          onClick={onOpenRows && remainingRowIds.length > 0 ? () => onOpenRows(remainingRowIds, `Показан текущий остаток по линиям: ${remainingRowIds.length}.`) : undefined}
+          onClick={onOpenRows && remainingRowIds.length > 0 ? () => onOpenRows(remainingRowIds, `Показан текущий остаток по линиям: ${remainingRowIds.length}.`, 'lines-remaining') : undefined}
         />
         <MetricCard
           compact
@@ -2938,7 +2962,7 @@ function LineSummaryPanel({
           detail={`Из общего объема ${formatStatisticValue(summary.total, unit)}`}
           accent="amber"
           actionTitle="Открыть текущий остаток"
-          onClick={onOpenRows && remainingRowIds.length > 0 ? () => onOpenRows(remainingRowIds, `Показан текущий остаток по линиям: ${remainingRowIds.length}.`) : undefined}
+          onClick={onOpenRows && remainingRowIds.length > 0 ? () => onOpenRows(remainingRowIds, `Показан текущий остаток по линиям: ${remainingRowIds.length}.`, 'lines-remaining') : undefined}
         />
         <MetricCard
           compact
@@ -2950,7 +2974,7 @@ function LineSummaryPanel({
           detail={`${formatStatisticValue(summary.completed, unit)} из ${formatStatisticValue(summary.total, unit)}`}
           accent="blue"
           actionTitle="Открыть выполненные стыки"
-          onClick={onOpenRows && completedRowIds.length > 0 ? () => onOpenRows(completedRowIds, `Показаны выполненные стыки по линиям: ${completedRowIds.length}.`) : undefined}
+          onClick={onOpenRows && completedRowIds.length > 0 ? () => onOpenRows(completedRowIds, `Показаны выполненные стыки по линиям: ${completedRowIds.length}.`, 'lines-welded') : undefined}
         />
         <MetricCard compact wrapDetail wrapLabel icon={FileText} label="Линий с PDF"
           value={coverage.lines ? formatSchemeCoveragePercent(coverage.pdfLines / coverage.lines * 100) : '—'}
@@ -3024,7 +3048,7 @@ function LineSummaryGrid({ onOpenRows, rows, onRowsChange, unit }: {
       cellRenderer: ({ value }: ICellRendererParams<LineSummaryRow, number | null>) => <LineSchemeProgressCell percent={value ?? null} /> },
   ] satisfies ColDef<LineSummaryRow>[]).map(column => ({ ...column, cellClass: 'statistics-cell', wrapText: true, autoHeight: true })), [onOpenRows, unit])
   return <div data-statistics-grid="lines">
-    <ReadOnlyGrid label="Полинейная сводка" columnFilters onDisplayedRowsChange={onRowsChange} pageScroll rowData={rows} columnDefs={columns} rowHeight={76} getRowId={lineGridRowId} />
+    <ReadOnlyGrid label="Полинейная сводка" filterLocation="gridFilters" columnFilters onDisplayedRowsChange={onRowsChange} pageScroll rowData={rows} columnDefs={columns} rowHeight={76} getRowId={lineGridRowId} />
   </div>
 }
 

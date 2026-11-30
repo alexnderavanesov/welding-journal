@@ -1,3 +1,4 @@
+import { useWorkspaceFormGuard } from '@/lib/use-workspace-form-navigation'
 import { PROGRAM_DEMAND_LABELS } from '@/lib/line-program-labels'
 import { useEffect, useRef, useState } from 'react'
 import { useMutation, useQueryClient } from '@tanstack/react-query'
@@ -58,14 +59,23 @@ export function LineProgramEditor({ value, onClose, onSaved }: {
           queryClient.invalidateQueries({ queryKey: DISPATCHER_ACCEPTED_WARNINGS_QUERY_KEY, refetchType: 'none' }),
         ])
       }
+      allowNavigation()
       onSaved(line)
     } })
+  const dirty = Object.keys(draft).some(key => draft[key as keyof typeof draft] !== initial[key as keyof typeof initial])
+  const allowNavigation = useWorkspaceFormGuard(dirty, mutation.isPending, ['panel', 'lineId', 'tab'])
+  const close = async () => {
+    if (mutation.isPending) return
+    if (!value.id && dirty && !await confirmAction({ title: 'Закрыть настройку линии?', description: 'Изменения в форме будут потеряны.', confirmLabel: 'Закрыть без сохранения', cancelLabel: 'Остаться', tone: 'warning' })) return
+    allowNavigation()
+    onClose()
+  }
   useEffect(() => {
     const previous = document.activeElement
     formRef.current?.querySelector<HTMLElement>('input:not(:disabled)')?.focus()
     return () => { if (previous instanceof HTMLElement && previous.isConnected) previous.focus() }
   }, [])
-  return <LargeDialogShell onEscape={onClose} escapeDisabled={mutation.isPending} ariaLabel={draft.id ? 'Настройка линии' : 'Новая линия'} maxWidthClassName="max-w-[800px]" maxHeightClassName="max-h-[92dvh]" panelRadiusClassName="rounded-2xl" panelClassName="overflow-hidden">
+  return <LargeDialogShell onEscape={close} escapeDisabled={mutation.isPending} ariaLabel={draft.id ? 'Настройка линии' : 'Новая линия'} maxWidthClassName="max-w-[800px]" maxHeightClassName="max-h-[92dvh]" panelRadiusClassName="rounded-2xl" panelClassName="overflow-hidden">
     <form ref={formRef} className="flex max-h-[92dvh] min-h-0 flex-col" onSubmit={(event) => { event.preventDefault(); if (!mutation.isPending) mutation.mutate() }}
       onKeyDown={(event) => {
         if (shouldDeferModalEscape(formRef.current) || mutation.isPending || !formRef.current?.contains(document.activeElement)) return
@@ -80,7 +90,7 @@ export function LineProgramEditor({ value, onClose, onSaved }: {
         <span className="rounded-xl border border-sky-100 bg-white p-2.5 text-sky-600"><SlidersHorizontal className="h-5 w-5" /></span>
         <div className="min-w-0 flex-1"><h2 className="text-lg font-semibold text-slate-900">{draft.id ? 'Настройка линии' : 'Новая линия'}</h2>
           <p className="mt-1 text-sm text-slate-500">Данные и требования для всех стыков линии</p></div>
-        <Button type="button" variant="ghost" size="icon" className="shrink-0 rounded-lg text-slate-400 hover:bg-white hover:text-slate-700" aria-label="Закрыть настройку линии" disabled={mutation.isPending} onClick={onClose}><X className="h-4 w-4" /></Button>
+        <Button type="button" variant="ghost" size="icon" className="shrink-0 rounded-lg text-slate-400 hover:bg-white hover:text-slate-700" aria-label="Закрыть настройку линии" disabled={mutation.isPending} onClick={close}><X className="h-4 w-4" /></Button>
       </div>
       <div className="min-h-0 space-y-5 overflow-y-auto overscroll-contain px-6 py-5">
         <section aria-label="Сведения о линии" className="rounded-xl border border-slate-200 bg-slate-50/60 p-4">
@@ -148,7 +158,7 @@ export function LineProgramEditor({ value, onClose, onSaved }: {
         {mutation.error ? <p role="alert" className="rounded-lg border border-rose-200 bg-rose-50 px-3 py-2 text-sm text-rose-700">{mutation.error.message}</p> : null}
       </div>
       <div className="flex shrink-0 justify-end gap-3 border-t border-slate-200/70 bg-slate-50/70 px-6 py-4">
-        <Button type="button" variant="outline" className="min-w-24 rounded-lg border-slate-200 bg-white text-slate-600 shadow-none hover:bg-slate-100" disabled={mutation.isPending} onClick={onClose}>Отмена</Button>
+        <Button type="button" variant="outline" className="min-w-24 rounded-lg border-slate-200 bg-white text-slate-600 shadow-none hover:bg-slate-100" disabled={mutation.isPending} onClick={close}>Отмена</Button>
         <Button className="min-w-48 gap-2" disabled={mutation.isPending}><Check className="h-4 w-4" />{mutation.isPending ? 'Сохранение…' : 'Сохранить программу'}</Button>
       </div>
     </form>

@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { parseSchemeDistance, schemeDimensionGeometry } from './line-scheme-dimensions'
+import { formatSchemeDistance, parseSchemeDistance, schemeDimensionGeometry } from './line-scheme-dimensions'
 import { validateSchemeChanges, type SchemeDimension } from './line-schemes'
 
 const a = '00000000-0000-0000-0000-000000000001', b = '00000000-0000-0000-0000-000000000002'
@@ -7,6 +7,10 @@ const dimension: SchemeDimension = { id: '00000000-0000-0000-0000-000000000003',
 const validate = (patch: Partial<SchemeDimension> = {}) => validateSchemeChanges({ upsert: [], remove: [], dimensions: { upsert: [{ ...dimension, ...patch }], remove: [] } }, 2)
 
 describe('manual dimensions', () => {
+  it('preserves Russian grouping and fractional millimetres in dimension labels', () => {
+    expect(formatSchemeDistance(1250.5)).toBe('1\u00a0250,5')
+    expect(formatSchemeDistance(0.0123456789)).toBe('0,0123456789')
+  })
   it.each([['1250', 1250], [' 1250,5 ', 1250.5], ['0.25', .25]])('accepts positive millimetres %s', (text, value) => expect(parseSchemeDistance(text)).toBe(value))
   it.each(['', '0', '-12', 'Infinity', '1e9', '12мм', '12,3.4'])('rejects invalid distance %s', value => expect(() => parseSchemeDistance(value)).toThrow())
   it('rejects same/reversed endpoints and duplicate pairs', () => {

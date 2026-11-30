@@ -1,3 +1,5 @@
+import { useWorkflowDraftNavigation, useWorkflowSelectionChanges } from '@/lib/use-workflow-draft-navigation'
+import { useWorkspaceParam } from '@/lib/workspace-navigation'
 import { runDocumentSave } from '@/lib/run-document-save'
 import { collectResultRequestSources } from '@/lib/result-request-sources'
 import { useResultRequestSources } from '@/components/use-result-request-sources'
@@ -139,7 +141,7 @@ export function TvmtWorkflowDialog({
   const [search, setSearch] = useState('')
   const [selectedSearch, setSelectedSearch] = useState('')
   const [rowsViewMode, setRowsViewMode] = useState<SelectedRowsViewMode>('all')
-  const [workspaceTab, setWorkspaceTab] = useState<DocumentWorkspaceTab>('joints')
+  const [workspaceTab, setWorkspaceTab] = useWorkspaceParam<DocumentWorkspaceTab>('workTab', (mode === 'result' ? ['joints','documents','specialists'] : ['joints','documents']), 'joints')
   const [naming, setNaming] = useState<RequestNamingState>(() =>
     getDefaultNamingState(),
   )
@@ -153,9 +155,11 @@ export function TvmtWorkflowDialog({
   const requestKey = selectedRequest?.key ?? ''
   const [defaultResult, setDefaultResult] = useState('')
   const [rowResults, setRowResults] = useState<Record<number, string>>({})
-  const [selectedIds, setSelectedIds, selectionWarning] = useWorkflowSelectionState(() =>
+  const [selectedIds, applySelectedIds, selectionWarning] = useWorkflowSelectionState(() =>
     getInitialSelectedIds(mode, rows, initialSelectedIds),
   )
+  const rowChanges = useWorkflowSelectionChanges(selectedIds)
+  const setSelectedIds = mode === 'request' ? rowChanges.track(applySelectedIds) : applySelectedIds
   const initialSelectionSignature = useMemo(
     () => [...initialSelectedIds].sort((left, right) => left - right).join(','),
     [initialSelectedIds],
@@ -170,7 +174,8 @@ export function TvmtWorkflowDialog({
     if (appliedInitialSelectionRef.current === contextKey) return
 
     setSelectedRequest(mode === 'result' ? getInitialRequest(rows, initialSelectedIds, candidateRequests) : null)
-    setSelectedIds(getInitialSelectedIds(mode, rows, initialSelectedIds))
+    rowChanges.reset()
+    applySelectedIds(getInitialSelectedIds(mode, rows, initialSelectedIds))
     setRowsViewMode('all')
     appliedInitialSelectionRef.current = contextKey
   }, [initialSelectedIds, initialSelectionSignature, isContextReady, mode, candidateRequests, rows])
@@ -207,10 +212,10 @@ export function TvmtWorkflowDialog({
     [requestRows, search],
   )
   const filteredAvailableRows = useMemo(
-    () => filteredRows.filter((row) => (
+    () => filteredRows === requestRows ? availableRows : filteredRows.filter((row) => (
       mode === 'request' ? canCreateTvmtRequest(row) : canAddTvmtResult(row)
     )),
-    [filteredRows, mode],
+    [availableRows, filteredRows, mode, requestRows],
   )
   const selectedRows = useMemo(
     () => rows.filter((row) => selectedIds.has(row.id)),
@@ -453,6 +458,7 @@ export function TvmtWorkflowDialog({
     })
   }, [defaultResult, mode, selectedIds])
 
+  useWorkflowDraftNavigation(date, naming, defaultResult, Object.keys(rowResults).length > 0 || (mode === 'request' && rowChanges.changed), mutation.isPending)
   return (
     <WorkflowDialogShell>
       <WorkflowSelectionWarning message={selectionWarning} />

@@ -12,7 +12,8 @@ export function schemeDimensionGeometry(a: Point, b: Point, offset: Pick<SchemeD
     main: `M ${p(a.x + dx, a.y + dy)} L ${p(b.x + dx, b.y + dy)}`,
     extensions: `M ${p(a.x, a.y)} L ${p(a.x + dx, a.y + dy)} M ${p(b.x, b.y)} L ${p(b.x + dx, b.y + dy)}` }
 }
-export const formatSchemeDistance = (value: number) => value.toLocaleString('ru-RU', { maximumFractionDigits: 20 })
+const distanceFormat = new Intl.NumberFormat('ru-RU', { maximumFractionDigits: 20 })
+export const formatSchemeDistance = (value: number) => distanceFormat.format(value)
 export function parseSchemeDistance(value: string) {
   const normalized = value.trim().replace(',', '.')
   const number = Number(normalized)
@@ -26,11 +27,12 @@ export const schemeDimensionStyle = (item: Pick<SchemeDimension, 'color' | 'stro
   return { key: `${color}:${strokeWidth}`, color, strokeWidth }
 }
 /** At most 7 colors × 4 widths; never one SVG tree per dimension. */
-export function groupSchemeDimensionPaths(items: Iterable<{ style: ReturnType<typeof schemeDimensionStyle>; geometry: ReturnType<typeof schemeDimensionGeometry> }>) {
-  const groups = new Map<string, { color: string; strokeWidth: number; main: string[]; extensions: string[] }>()
-  for (const { style, geometry } of items) {
+export function groupSchemeDimensionPaths(items: Iterable<{ id: string; style: ReturnType<typeof schemeDimensionStyle>; geometry: ReturnType<typeof schemeDimensionGeometry> }>) {
+  const groups = new Map<string, { color: string; strokeWidth: number; ids: string[]; main: string[]; extensions: string[] }>()
+  for (const { id, style, geometry } of items) {
     let group = groups.get(style.key)
-    if (!group) { group = { color: style.color, strokeWidth: style.strokeWidth, main: [], extensions: [] }; groups.set(style.key, group) }
+    if (!group) { group = { color: style.color, strokeWidth: style.strokeWidth, ids: [], main: [], extensions: [] }; groups.set(style.key, group) }
+    group.ids.push(id)
     group.main.push(geometry.main); group.extensions.push(geometry.extensions)
   }
   return groups

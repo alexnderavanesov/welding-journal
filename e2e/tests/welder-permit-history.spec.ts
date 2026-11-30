@@ -1,7 +1,7 @@
 import { editJournalJoint } from '../journal-grid'
 import { expect, test, type Locator } from '@playwright/test'
 import { withE2eDatabase } from '../database'
-import { cleanupLineProgramProjects } from '../line-program-fixtures'
+import { cleanupLineProgramProjects, withLineProgramFixture } from '../line-program-fixtures'
 import { rpcName } from '../rpc'
 import type { RepeatedJointTask } from '../../src/lib/dispatcher-types'
 import { getDispatcherTaskCode } from '../../src/lib/dispatcher-settings'
@@ -14,13 +14,12 @@ let settingsCaptured = false
 test.afterEach(async ({ context }) => {
   await Promise.all(context.pages().map(page => page.close()))
   await cleanupLineProgramProjects([project])
-  await withE2eDatabase(async db => {
+  await withLineProgramFixture(async db => {
     await db.query('delete from welder_stamps where naks_stamp=$1', [code])
     if (settingsCaptured) {
       if (settingsBefore) await db.query("update app_settings set value=$1,updated_at=$2 where key='save-check'", [settingsBefore.value, settingsBefore.updated_at])
       else await db.query("delete from app_settings where key='save-check'")
     }
-    await db.query("update dispatcher_task_index_state set source_revision=source_revision+1,full_rebuild=true,dirty_scopes='[]'")
   })
 })
 const stamp = () => withE2eDatabase(async db => {
@@ -84,7 +83,7 @@ test('UI: диапазоны, сроки и архив допуска обнов
   await expect(dialog).toBeHidden()
   const initial = await stamp()
   const permitIds = [initial.naks[0].id, initial.dls[0].id]
-  const joints = await withE2eDatabase(async db => {
+  const joints = await withLineProgramFixture(async db => {
     await db.query(`insert into line_programs(project_title,subtitle_code,line,category,group_name,weld_control_percent,pvk_control_percent)
       select $1,'HISTORY',line,'II','Б(а)',0,0 from unnest(array['H1','H2']) line`, [project])
     return (await db.query(`insert into weld_joints(line_program_id,project_title,subtitle_code,line,joint,weld_date,
@@ -98,11 +97,9 @@ test('UI: диапазоны, сроки и архив допуска обнов
   const facts = () => withE2eDatabase(async db => (await db.query(
     "select md5(string_agg((to_jsonb(w)-'final_status')::text,'' order by id)) hash from weld_joints w where project_title=$1", [project])).rows[0])
   const before = await facts()
-  const [{ requireDb }, { markDispatcherTaskIndexDirty }, dispatcher, read] = await Promise.all([
-    import('../../src/db'), import('../../src/server/dispatcher-task-index-dirty'),
+  const [dispatcher, read] = await Promise.all([
     import('../../src/server/dispatcher-task-index'), import('../../src/server/weld-read'),
   ])
-  await markDispatcherTaskIndexDirty(requireDb())
   async function expectTasks(expected: string[]) {
     await dispatcher.ensureDispatcherTaskIndexFresh()
     const ids = await withE2eDatabase(async db => (await db.query(
@@ -154,7 +151,8 @@ test('UI: диапазоны, сроки и архив допуска обнов
   expect(stored.naks[0].archived).toBe(true)
   expect(stored.dls[0].archived).toBe(true)
   await page.reload()
-  await page.getByText(code, { exact: true }).first().click()
+  await expect(page).toHaveURL(url => url.pathname === '/references' && url.searchParams.get('stamp') === String(initial.id))
+  await expect(page.getByRole('heading', { name: 'История допуска', exact: true })).toBeVisible()
   await edit(async editor => {
     await editor.getByRole('button', { name: 'Из архива', exact: true }).click()
     await editor.getByLabel('Срок до', { exact: true }).fill('2026-12-31')

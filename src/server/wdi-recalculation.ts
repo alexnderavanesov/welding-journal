@@ -68,35 +68,41 @@ export const recalculateWdi = createServerFn({ method: 'POST' })
           ) as recalculated(id, wdi)
           where weld."id" = recalculated.id
         `))
-      }
-
-      if (plan.changes.length > 0) {
-        await auditSql(tx, [{ table: generatedDocuments, where: sql`true` }], () => tx.execute(sql`
-          with totals as (
-            select
-              document."id" as document_id,
-              coalesce(sum(weld."wdi"), 0)::numeric as wdi_total
-            from "generated_documents" as document
-            left join "generated_document_weld_joints" as assignment
-              on assignment."document_id" = document."id"
-            left join "weld_joints" as weld
-              on weld."id" = assignment."weld_joint_id"
-            group by document."id"
-          )
-          update "generated_documents" as document
-          set
-            "wdi_total" = totals.wdi_total,
-            "updated_at" = now()
-          from totals
-          where document."id" = totals."document_id"
-            and document."wdi_total" is distinct from totals.wdi_total
-        `))
+        await reconcileDocumentWdiTotals(tx)
         await invalidateDerivedCalculationCache(tx, { preserveLineOverviews: true })
       }
 
       return { updated: plan.changed }
     })
   })
+
+/** The caller holds the weld, document and assignment write locks throughout reconciliation. */
+export async function reconcileDocumentWdiTotals(tx: Pick<ReturnType<typeof requireDb>, 'execute'>) {
+  // PostgreSQL packs the mismatches into two ordered arrays. Keep its exact
+  // numeric representation and avoid converting large sets of rows in Node.
+  const result = await tx.execute<{ ids: string | null; totals: string | null; allChanged: boolean | null }>(sql`
+    select array_agg(id order by id) filter (where changed)::text as ids,
+      array_agg(total order by id) filter (where changed)::text as totals,
+      bool_and(changed) as "allChanged"
+    from (
+      select document.id, coalesce(sum(weld.wdi), 0)::numeric as total,
+        document.wdi_total is distinct from coalesce(sum(weld.wdi), 0)::numeric as changed
+      from generated_documents as document
+      left join generated_document_weld_joints as assignment on assignment.document_id = document.id
+      left join weld_joints as weld on weld.id = assignment.weld_joint_id
+      group by document.id
+    ) as compared
+  `)
+  const { ids, totals, allChanged } = result.rows[0]!
+  if (!ids) return
+  // When every document changes the whole table is the exact audit scope.
+  const where = allChanged ? sql`true` : sql`${generatedDocuments.id} = any(${ids}::integer[])`
+  await auditSql(tx, [{ table: generatedDocuments, where }], () => tx.execute(sql`
+    update generated_documents as document set wdi_total = totals.total, updated_at = now()
+    from unnest(${ids}::integer[], ${totals}::numeric[]) as totals(id, total)
+    where document.id = totals.id
+  `))
+}
 
 type WdiDb = Pick<ReturnType<typeof requireDb>, 'select'>
 

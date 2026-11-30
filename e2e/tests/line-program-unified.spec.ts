@@ -1,3 +1,4 @@
+import { lnkRow } from './lnk-grid-helpers'
 import { isAccountRefreshRpc, rpcName } from '../rpc'
 import { expect, test, type Locator, type Page } from '@playwright/test'
 import { withE2eDatabase } from '../database'
@@ -148,10 +149,14 @@ test('галочка только у завершённой линии, без �
   await expect(program.getByText('Неофициальный', { exact: true })).toBeVisible()
   await expect(program.getByText('Неактуальный', { exact: true })).toBeVisible()
   await expect(card('DONE')).toHaveClass(/program-line-finished/)
+  // Measure the overview badge with the detail closed. Reloading an expanded
+  // line intentionally restores its detail and reads its calculation again.
+  await card('DONE').getByRole('button', { name: `Расчёт линии ${prefix}DONE`, exact: true }).click()
+  await expect(page).toHaveURL(url => url.searchParams.get('q') === prefix && !url.searchParams.has('lineId'))
   for (const result of [null, 'годен']) {
     await withLineProgramFixture(db => db.query("update weld_joints set rk_result=$1 where line=$2 and joint='F1'", [result, prefix + 'DONE']))
     await page.reload()
-    await searchProgram(page, prefix)
+    await expect(program.getByLabel('Поиск программы линий')).toHaveValue(prefix)
     await expect(card('DONE')).toHaveAttribute('data-program-finished', String(result === 'годен'))
     if (result) await expect(card('DONE')).toHaveClass(/program-line-finished/)
     else await expect(card('DONE')).toHaveClass(/program-line-neutral/)
@@ -1068,7 +1073,9 @@ test('назначения с компактными результатами: �
   await first.click({ button: 'right' })
   await page.getByRole('button', { name: 'Показать стык в ЛНК', exact: true }).click()
   await page.getByRole('button', { name: 'Уйти без сохранения', exact: true }).click()
-  await expect(page).toHaveURL(/\/lnk$/)
+  await expect(page).toHaveURL(url => url.pathname === '/lnk' && !url.searchParams.has('panel') && !url.searchParams.has('joint'))
+  await expect(lnkRow(page, 'F1')).toBeVisible()
+  await expect(lnkRow(page, 'F2')).toHaveCount(0)
   expect(calls.filter(call => call.startsWith('getLineProgramJointPage_'))).toHaveLength(2)
   expect(errors).toEqual([])
 })

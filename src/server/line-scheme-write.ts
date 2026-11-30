@@ -50,7 +50,11 @@ export async function openScheme(data: { lineId: number; token: string; acquire?
     }
     let [bundle] = await findBundle()
     if (!bundle) {
-      if (!editable || !hasPermission(current, 'schemes.edit')) return { bundle: null, lease: { owned: false, name: null, expiresAt: null } as SchemeLease }
+      if (!editable || !hasPermission(current, 'schemes.edit')) {
+        const [line] = await tx.select({ lineId: linePrograms.id, line: linePrograms.line, projectTitle: linePrograms.projectTitle, subtitleCode: linePrograms.subtitleCode }).from(linePrograms).where(eq(linePrograms.id, data.lineId))
+        if (!line) throw new PublicRequestError('Линия не найдена или удалена.')
+        return { bundle: null, identity: line, lease: { owned: false, name: null, expiresAt: null } as SchemeLease }
+      }
       const [line] = await tx.select().from(linePrograms).where(eq(linePrograms.id, data.lineId)).for('key share')
       if (!line) throw new PublicRequestError('Линия удалена. Обновите список.')
       await tx.insert(lineSchemeBundles).values({ lineProgramId: line.id, projectTitle: line.projectTitle, subtitleCode: line.subtitleCode, line: line.line }).onConflictDoNothing()
@@ -118,7 +122,7 @@ export async function schemeMutation<T extends Record<string, unknown>>(data: Sc
 export async function saveSchemePoints(data: SchemeWriteRequest & { revisionId: string; revisionVersion: number; changes: SchemeChanges }) {
   schemeToken(data.revisionId); schemeId(data.revisionVersion); validateSchemeChanges(data.changes)
   return schemeMutation(data, 'schemes.edit', 'points', { revisionId: data.revisionId, revisionVersion: data.revisionVersion, changes: data.changes }, async (tx, bundle) => {
-    const [line] = await tx.select({ id: linePrograms.id }).from(linePrograms).where(eq(linePrograms.id, bundle.lineProgramId))
+    const [line] = await tx.select({ lineId: linePrograms.id, line: linePrograms.line, projectTitle: linePrograms.projectTitle, subtitleCode: linePrograms.subtitleCode }).from(linePrograms).where(eq(linePrograms.id, bundle.lineProgramId))
     if (!line) throw new Error('Линия удалена. Доступны просмотр и удаление PDF.')
     const [revision] = await tx.select().from(lineSchemeRevisions).where(and(eq(lineSchemeRevisions.id, data.revisionId), eq(lineSchemeRevisions.bundleId, bundle.id))).for('update')
     if (!revision || bundle.activeRevisionId !== revision.id) throw new Error('Изменять точки можно только в основной редакции.')
@@ -174,7 +178,7 @@ export async function updateSchemeRevisionNumber(data: SchemeWriteRequest & { re
   schemeToken(data.revisionId)
   const changeNumber = schemeChangeNumber(data.changeNumber)
   return schemeMutation(data, 'schemes.edit', 'revision-number', { revisionId: data.revisionId, changeNumber }, async (tx, bundle) => {
-    const [line] = await tx.select({ id: linePrograms.id }).from(linePrograms).where(eq(linePrograms.id, bundle.lineProgramId))
+    const [line] = await tx.select({ lineId: linePrograms.id, line: linePrograms.line, projectTitle: linePrograms.projectTitle, subtitleCode: linePrograms.subtitleCode }).from(linePrograms).where(eq(linePrograms.id, bundle.lineProgramId))
     if (!line) throw new Error('Линия удалена. Доступны просмотр и удаление PDF.')
     const [revision] = await tx.update(lineSchemeRevisions).set({ changeNumber }).where(and(eq(lineSchemeRevisions.id, data.revisionId), eq(lineSchemeRevisions.bundleId, bundle.id))).returning({ id: lineSchemeRevisions.id })
     if (!revision) throw new Error('Редакция больше не существует.')
@@ -190,7 +194,7 @@ export async function changeSchemeRevision(data: SchemeWriteRequest & { revision
     const [revision] = await tx.select().from(lineSchemeRevisions).where(and(eq(lineSchemeRevisions.id, data.revisionId), eq(lineSchemeRevisions.bundleId, bundle.id)))
     if (!revision) throw new Error('Редакция уже удалена.')
     if (data.action === 'activate') {
-      const [line] = await tx.select({ id: linePrograms.id }).from(linePrograms).where(eq(linePrograms.id, bundle.lineProgramId))
+      const [line] = await tx.select({ lineId: linePrograms.id, line: linePrograms.line, projectTitle: linePrograms.projectTitle, subtitleCode: linePrograms.subtitleCode }).from(linePrograms).where(eq(linePrograms.id, bundle.lineProgramId))
       if (!line) throw new Error('Линия удалена. Доступны просмотр и удаление PDF.')
     }
     if (data.action === 'delete') {
@@ -230,7 +234,7 @@ export async function publishSchemeFile(data: SchemeWriteRequest & { fileKey: st
   const changeNumber = schemeChangeNumber(data.changeNumber)
   return schemeMutation(data, 'schemes.edit', 'upload', { fileName: data.fileName, size: data.size, digest: data.digest, replace: data.replace, ...(changeNumber ? { changeNumber } : {}) }, async (tx, bundle, actor) => {
     if (data.replace === 'delete') assertPermission(actor, 'schemes.delete')
-    const [line] = await tx.select({ id: linePrograms.id }).from(linePrograms).where(eq(linePrograms.id, bundle.lineProgramId))
+    const [line] = await tx.select({ lineId: linePrograms.id, line: linePrograms.line, projectTitle: linePrograms.projectTitle, subtitleCode: linePrograms.subtitleCode }).from(linePrograms).where(eq(linePrograms.id, bundle.lineProgramId))
     if (!line) throw new PublicRequestError('Линия удалена. Загрузка нового чертежа недоступна.')
     const [file] = await tx.select().from(lineSchemeFiles).where(eq(lineSchemeFiles.key, data.fileKey)).for('update')
     if (!file || file.state !== 'staging' || !file.expiresAt || file.expiresAt.getTime() <= Date.now()) throw new PublicRequestError('Временная загрузка истекла. Загрузите файл заново.')

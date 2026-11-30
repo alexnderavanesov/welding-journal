@@ -1,3 +1,4 @@
+import { useLayoutEffect } from 'react'
 import { act, renderHook } from '@testing-library/react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
@@ -19,6 +20,31 @@ const sections = [
 describe('useWeldReportViewState', () => {
   beforeEach(() => window.localStorage.clear())
   afterEach(() => vi.restoreAllMocks())
+
+  it('keeps a view from the cold URL when the initial profile mount finishes', () => {
+    const { result } = renderHook(() => {
+      const view = useWeldReportViewState({ storageKey: 'lnk', sections, alwaysVisibleFieldKeys: new Set(['joint']),
+        defaultCollapsedSections: new Set(), columnFilters: {}, sort: null, onColumnFiltersChange: vi.fn(), onSortChange: vi.fn() })
+      useLayoutEffect(() => {
+        view.applyViewSnapshot({ hiddenFieldKeys: ['material1'], collapsedSections: [], columnFilters: {}, sort: null }, false)
+      }, [])
+      return view
+    })
+    expect([...result.current.hiddenFieldKeys]).toEqual(['material1'])
+  })
+
+  it('returns both to the previous preset and to its independent manual column choice', () => {
+    const filters = vi.fn()
+    const { result } = renderHook(() => useWeldReportViewState({ storageKey: 'lnk', sections,
+      alwaysVisibleFieldKeys: new Set(['joint']), defaultCollapsedSections: new Set(),
+      columnFilters: { line: 'текущая' }, sort: null, onColumnFiltersChange: filters, onSortChange: vi.fn() }))
+    act(() => result.current.applyViewSnapshot({ hiddenFieldKeys: ['line', 'weldDate', 'material1'],
+      collapsedSections: [], columnFilters: { line: 'из вида' }, sort: null }, false, 'compact', ['material1']))
+    expect(result.current.activePreset).toBe('compact')
+    act(() => result.current.applyPreset('custom'))
+    expect([...result.current.hiddenFieldKeys]).toEqual(['material1'])
+    expect(filters).not.toHaveBeenCalled()
+  })
 
   it('keeps live visibility and sections usable when browser storage is unavailable', () => {
     vi.spyOn(Storage.prototype, 'setItem').mockImplementation(() => { throw new DOMException('Quota exceeded', 'QuotaExceededError') })

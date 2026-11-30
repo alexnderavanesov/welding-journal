@@ -113,7 +113,7 @@ test('редактор НАКС/ДЛС на 390px: длинные группы �
   expect(await emptyRegion.evaluate(element => element.scrollWidth <= element.clientWidth + 1)).toBe(true)
   await filters.click()
   await keyboardOpen(page.getByRole('button', { name: 'Добавить клеймо', exact: true }), page)
-  const dialog = page.getByRole('dialog')
+  const dialog = page.getByRole('dialog', { name: /^(Добавление|Редактирование) клейма$/ })
   const editors = dialog.locator('[data-permit-editor-id]')
   await dialog.getByLabel('Клеймо НАКС', { exact: true }).fill(code)
   await dialog.getByLabel('ФИО сварщика', { exact: true }).fill(welder)
@@ -149,7 +149,10 @@ test('редактор НАКС/ДЛС на 390px: длинные группы �
     expect(permit.materialGroups.split(', ')).toEqual(['М01', ...groups])
   }
 
+  await emptyRegion.getByRole('cell', { name: code, exact: true }).click()
+  const cardHeading = emptyRegion.getByRole('heading', { name: welder, exact: true })
   const reopen = async () => {
+    await expect(page).toHaveURL(url => url.searchParams.get('stamp') === String(before.id) && !url.searchParams.has('stampView'))
     await page.reload()
     const region = page.getByRole('region', { name: 'Таблица клейм — горизонтальная прокрутка' })
     await expect(region).toBeVisible()
@@ -171,7 +174,7 @@ test('редактор НАКС/ДЛС на 390px: длинные группы �
       delay: process.platform === 'darwin' && page.context().browser()?.browserType().name() === 'webkit' ? 50 : 0,
     })
     await expect.poll(() => region.evaluate(element => element.scrollLeft)).toBeGreaterThan(0)
-    await page.getByText(code, { exact: true }).first().click()
+    await expect(cardHeading).toBeVisible()
     await page.getByRole('button', { name: 'Редактировать', exact: true }).focus()
     await expect(page.getByRole('button', { name: 'Редактировать', exact: true })).toBeInViewport()
     await page.screenshot({ path: testInfo.outputPath('mobile-card.png') })
@@ -220,6 +223,11 @@ test('редактор НАКС/ДЛС на 390px: длинные группы �
     await editor.getByLabel('Примечание', { exact: true }).fill('Отмена — не сохранять')
   }
   await page.keyboard.press('Escape')
+  const discard = page.getByRole('dialog', { name: 'Закрыть без сохранения?', exact: true })
+  await discard.getByRole('button', { name: 'Остаться', exact: true }).press('Enter')
+  await expect(editors.first().getByLabel('Примечание', { exact: true })).toHaveValue('Отмена — не сохранять')
+  await page.keyboard.press('Escape')
+  await discard.getByRole('button', { name: 'Закрыть без сохранения', exact: true }).press('Enter')
   await expect(dialog).toBeHidden()
   expect(await saved()).toEqual(after)
   await reopen()
@@ -227,14 +235,19 @@ test('редактор НАКС/ДЛС на 390px: длинные группы �
   for (const permit of [...after.naks, ...after.dls]) {
     await expect(dialog.locator(`[data-permit-editor-id="${permit.id}"]`).getByLabel('Примечание', { exact: true })).toHaveValue(permit.note)
   }
+  const note = editors.first().getByLabel('Примечание', { exact: true })
+  const originalNote = await note.inputValue()
+  await note.fill('Временная правка')
+  await note.fill(originalNote)
   await page.keyboard.press('Escape')
   await expect(dialog).toBeHidden()
+  await expect(discard).toHaveCount(0)
   await page.setViewportSize({ width: 1600, height: 1000 })
   await page.reload()
   const desktopRegion = page.getByRole('region', { name: 'Таблица клейм — горизонтальная прокрутка' })
-  await expect(desktopRegion.getByText(code, { exact: true })).toBeVisible()
+  await expect(desktopRegion.getByRole('cell', { name: code, exact: true })).toBeVisible()
   expect(await desktopRegion.evaluate(element => element.scrollWidth <= element.clientWidth + 1)).toBe(true)
-  await desktopRegion.getByText(code, { exact: true }).click()
+  await expect(cardHeading).toBeVisible()
   await page.getByRole('button', { name: 'Редактировать', exact: true }).click()
   await expect(editors).toHaveCount(4)
   await page.keyboard.press('Escape')

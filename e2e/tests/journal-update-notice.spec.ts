@@ -15,6 +15,13 @@ const baseline = process.env.JOURNAL_UPDATE_BASELINE === '1'
 if (jointCount === 200_000) test.setTimeout(180_000)
 const editor = (page: Page) => page.getByRole('dialog').filter({ has: page.getByRole('heading', { name: 'Редактирование стыка', exact: true }) })
 const frame = (page: Page) => page.locator('[data-welding-journal-grid] .journal-grid-frame')
+function countDocumentLoads(page: Page) {
+  let count = 0
+  page.on('request', request => {
+    if (request.isNavigationRequest() && request.frame() === page.mainFrame()) count++
+  })
+  return () => count
+}
 test.beforeAll(async () => {
   await withLineProgramFixture(async db => {
     // Reproduce the pre-change database when comparing the saved stage-1
@@ -32,8 +39,8 @@ test.beforeAll(async () => {
 
 test('a malformed server response stays a local error; the next explicit open recovers without replaying the action', async ({ page }) => {
   await open(page)
-  let calls = 0, navigations = 0
-  page.on('framenavigated', f => { if (f === page.mainFrame()) navigations++ })
+  let calls = 0
+  const documentLoads = countDocumentLoads(page)
   await page.route('**/_serverFn/**', async route => {
     if (rpcName(route.request().url()).startsWith('getWeldJointById_')) {
       calls++
@@ -44,7 +51,7 @@ test('a malformed server response stays a local error; the next explicit open re
   await editJournalJoint(page, 'F9800001')
   await expect(page.getByText(/Сервер вернул некорректный ответ \(HTTP 502\)/)).toBeVisible()
   expect(calls).toBe(1)
-  expect(navigations).toBe(0)
+  expect(documentLoads()).toBe(0)
   await expect(frame(page)).toHaveAttribute('aria-busy', 'false')
   await editJournalJoint(page, 'F9800001')
   await expect(editor(page)).toBeVisible()
@@ -54,21 +61,22 @@ test('a malformed server response stays a local error; the next explicit open re
 test('a failed lazy editor does not reload the page; manual recovery reopens the editor', async ({ page }) => {
   test.skip(process.env.E2E_USE_PRODUCTION_BUILD !== '1', 'Tests the real production module boundary')
   await open(page)
-  let navigations = 0
-  page.on('framenavigated', f => { if (f === page.mainFrame()) navigations++ })
+  const documentLoads = countDocumentLoads(page)
   const asset = '**/assets/report-weld-editor-*.js'
   await page.route(asset, route => route.abort('failed'))
   await editJournalJoint(page, 'F9800001')
   const failure = page.getByRole('dialog', { name: 'Не удалось открыть окно' })
   await expect(failure).toBeVisible()
-  expect(navigations).toBe(0)
+  expect(documentLoads()).toBe(0)
+  const editorAddress = page.url()
+  expect(new URL(editorAddress).searchParams.get('editor')).toMatch(/^\d+$/)
   await page.unroute(asset)
   await failure.getByRole('button', { name: 'Обновить страницу' }).click()
   await expect(failure).toBeHidden()
   await expect(frame(page)).toHaveAttribute('aria-busy', 'false')
-  await editJournalJoint(page, 'F9800001')
+  await expect(page).toHaveURL(editorAddress)
   await expect(editor(page)).toBeVisible()
-  expect(navigations).toBe(1)
+  expect(documentLoads()).toBe(1)
 })
 test.afterAll(() => cleanupLineProgramProjects([project]))
 
@@ -618,7 +626,14 @@ test('other writer, return to window and idle selection keep the displayed rows;
     await editor(page).getByRole('button', { name: 'Сохранить', exact: true }).click()
     await expect(page.getByText(/уже изменен другим пользователем/)).toBeVisible()
     await expect(editor(page).getByLabel('Изометрия', { exact: true })).toHaveValue('MY-UNSAVED-DRAFT')
-    await editor(page).getByRole('button', { name: 'Отмена', exact: true }).click()
+    await Promise.all([
+      page.waitForEvent('dialog').then(async dialog => {
+        expect(dialog.message()).toContain('потерять несохранённые изменения')
+        await dialog.accept()
+      }),
+      editor(page).getByRole('button', { name: 'Отмена', exact: true }).click(),
+    ])
+    await expect(editor(page)).toBeHidden()
     await page.getByRole('button', { name: 'Обновить таблицу', exact: true }).click()
     await expect(frame(page)).toHaveAttribute('aria-busy', 'false')
     await expect(page.getByText('Есть обновления', { exact: true })).toBeHidden()

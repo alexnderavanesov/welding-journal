@@ -1,6 +1,18 @@
 import pg from 'pg'
 
 const profiles: Record<string, string> = {
+  'scale-document-identity': 'welding_tracker_scale_document_identity_e2e',
+  'scale-stat-small': 'welding_tracker_stat_small_e2e',
+  'scale-stat-medium': 'welding_tracker_stat_medium_e2e',
+  'scale-stat-edge': 'welding_tracker_stat_edge_e2e',
+  'scale-stat-edge-large': 'welding_tracker_stat_edge_large_e2e',
+  'audit-file-restore': 'welding_tracker_audit_restore_target_20261008',
+  'scale-500k-pilot': 'welding_tracker_500k_pilot_e2e',
+  'scale-500k-template': 'welding_tracker_500k_template_e2e',
+  'scale-500k-cold': 'welding_tracker_500k_cold_e2e',
+  'scale-500k-candidate': 'welding_tracker_500k_candidate_e2e',
+  'scale-500k-previous': 'welding_tracker_500k_previous_e2e',
+  'scale-500k-reference': 'welding_tracker_500k_reference_e2e',
   'precommit-workflows': 'welding_tracker_precommit_workflows_e2e',
   'precommit-performance': 'welding_tracker_precommit_perf_e2e',
   'release-access': 'welding_tracker_release_access_e2e',
@@ -72,6 +84,13 @@ export async function withE2eDatabase<T>(run: (client: pg.Client) => Promise<T>)
   const client = new pg.Client({ connectionString: E2E_DATABASE_URL })
   await client.connect()
   try {
+    if (process.env.E2E_DATABASE_PROFILE === 'audit-file-restore' || process.env.E2E_DATABASE_PROFILE?.startsWith('scale-')) {
+      const identity = await client.query('select current_database() as name, oid from pg_database where datname=current_database()')
+      const expectedOid = ownedDatabaseOid ?? Number(process.env.E2E_EXPECTED_DB_OID)
+      if (identity.rows[0]?.name !== E2E_DATABASE_NAME || identity.rows[0].oid !== expectedOid) {
+        throw new Error('Fixture connection does not match its isolated database')
+      }
+    }
     return await run(client)
   } finally {
     await client.end()

@@ -14,7 +14,7 @@ import { assertJointChainRowsCanBeDeleted } from './joint-chain-deletion'
 import { deleteChangedProgramApprovals } from './program-approval-lifecycle'
 import { synchronizeSupportWeldLengths } from './support-weld-length'
 import { lockSupportWeldLengthMemberships } from './support-weld-length-scope'
-import { weldJoints, type WeldJoint } from '@/db/schema'
+import { pstoRepeatCycles, weldJoints, type WeldJoint } from '@/db/schema'
 import { deleteEmptyGeneratedDocuments } from './generated-document-cleanup'
 import { normalizeDateLikeForStorage } from '@/lib/date-format'
 import type { WeldRow } from '@/lib/dispatcher-types'
@@ -22,6 +22,7 @@ import { assertExistingRowsImportPayload } from '@/lib/existing-row-import-valid
 import { buildLnkRequestExtensionRows, getLnkRequestExtensionDisabledReason, normalizeLnkRequestExtensionRequest, type LnkRequestExtensionRequest } from '@/lib/lnk-request-extension'
 import { buildLnkRequestManagerRows, buildLnkRequestPositionRemovalRow } from '@/lib/lnk-request-mutation-updates'
 import { buildPstoRequestManagerRows } from '@/lib/psto-report-mutation-updates'
+import { LATER_PSTO_CYCLES_DELETE_BLOCK_REASON } from '@/lib/psto-cycle-corrections'
 import { getLnkMethodByRequestKey } from '@/lib/lnk-status'
 import { getPstoLineIdentityKey, normalizePstoLineIdentity } from '@/lib/psto-line-assignment'
 import { getCoilJointNames, normalizeJointChainPart, parseRepeatedJointName } from '@/lib/joint-chain'
@@ -57,7 +58,7 @@ import { applyReservedSystemDocumentNames, reserveSystemDocumentNames, type Syst
 import { type WeldBatchUpdateData, type WeldDeleteData, type WeldDeleteManyData, type WeldMutationScope, type WeldPayload, type RequestDocumentManagerData, type RepeatedJointCreateData } from '@/server/weld-contracts'
 import { loadPreviousWeldRows, loadServerWeldValidationContext, mergeWeldRecordsWithPrevious, prepareServerWeldRecords, validateServerWeldRecords } from '@/server/weld-save-validation'
 import { and, asc, eq, inArray, isNull, or, sql } from 'drizzle-orm'
-import { getProfileTimestampUpdates, toDbInsert, updateWeldJointsInBatches, WELD_TABLE_RETURNING } from '@/server/weld-persistence'
+import { getProfileTimestampUpdates, isJournalFieldOnlyChange, toDbInsert, updateWeldJointsInBatches, WELD_TABLE_RETURNING } from '@/server/weld-persistence'
 import { assertExpectedInteractiveWeldVersions, lockInteractiveWeldRows } from '@/server/weld-row-version'
 import { getChangedWeldLineMemberships, haveSameWeldLineMemberships, lockWeldLineMemberships } from '@/server/weld-line-membership-lock'
 import { restrictWeldMutationRecord } from '@/server/weld-mutation-policy'
@@ -480,7 +481,14 @@ export async function updateWeldJointRecord(data: WeldPayload, allowSystemJointN
     // Verify the confirmed history before our own metadata refresh changes
     // document versions, and before actuality removes pending requests.
     if (preHeatTreatment) await finishCardPreHeatTreatment(tx, preHeatTreatment)
-    await syncSystemDocumentsForWeldChangesInTransaction(tx, [updated], previousRows)
+    // A card may also change a related stage, approval or assignment. Only
+    // an ordinary welding edit equivalent to editing journal cells may reuse
+    // that path and preserve historical document versions and memberships.
+    const journalFieldsOnly = mutationScope === 'welding' && !preHeatTreatment && !chainActuality &&
+      !data.layeredControlRequest && !data.pstoLineMoveDisposition && !data.controlRequestRemovalToken &&
+      !preparedMove.preserveRecordedControlHistory && lengthUpdates.length === 0 &&
+      isJournalFieldOnlyChange(original, updated)
+    await syncSystemDocumentsForWeldChangesInTransaction(tx, [updated], previousRows, { journalFieldsOnly })
     if (savedControls.length) await syncPreHeatTreatmentDocumentsInTransaction(tx, [updated], savedControls)
     await restoreTransferredSpecialists(tx, transferredSpecialists)
     if (correctedSpecialists) await restoreCorrectedDocumentSpecialists(tx, correctedSpecialists, data.specialistCorrectionConfirmation)
@@ -1036,8 +1044,9 @@ export async function managePstoRequestDocument({
       .orderBy(asc(weldJoints.id))
       .for('update')
     if (rows.length === 0) throw new Error('Заявка ПСТО не найдена')
+    const rowIds = rows.map(row => row.id)
     assertExpectedInteractiveWeldVersions(
-      rows.map((row) => row.id),
+      rowIds,
       data.expectedVersions,
       rows,
     )
@@ -1068,6 +1077,18 @@ export async function managePstoRequestDocument({
       nextRequestName: data.nextRequestName,
       action: data.action,
     })
+    if (data.action === 'delete') {
+      // Repeat creation locks the same parent welds. A legacy row can retain
+      // a repeat even when its primary result fields are empty.
+      const [repeat] = await tx.select({ weldJointId: pstoRepeatCycles.weldJointId })
+        .from(pstoRepeatCycles)
+        .where(buildNumberArrayMatch(pstoRepeatCycles.weldJointId, rowIds))
+        .limit(1)
+      if (repeat) {
+        const joint = rows.find(row => row.id === repeat.weldJointId)?.joint || `ID ${repeat.weldJointId}`
+        throw new Error(`Стык ${joint}: ${LATER_PSTO_CYCLES_DELETE_BLOCK_REASON}`)
+      }
+    }
     const previousRows = new Map(rows.map((row) => [row.id, row]))
     const validationContext = await loadServerWeldValidationContext(tx, rows)
     prepareServerWeldRecords({ records, previousRows, context: validationContext })

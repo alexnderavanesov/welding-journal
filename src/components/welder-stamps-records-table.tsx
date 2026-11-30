@@ -1,3 +1,4 @@
+import { memo } from 'react'
 import { WelderStampsRecordRow } from '@/components/welder-stamps-record-row'
 import type { WelderStampRecord } from '@/lib/welder-stamp-types'
 import { getTodayIsoDate } from '@/lib/date-format'
@@ -16,7 +17,11 @@ type WelderStampsRecordsTableProps = {
   onDelete: (id: number) => void
 }
 
-export function WelderStampsRecordsTable({
+export function WelderStampsRecordsTable(props: WelderStampsRecordsTableProps) {
+  return <StampTable {...props} today={getTodayIsoDate()} />
+}
+
+const StampTable = memo(function StampTable({
   records,
   emptyMessage,
   editingId = null,
@@ -28,8 +33,8 @@ export function WelderStampsRecordsTable({
   onArchivePermit,
   onRestorePermit,
   onDelete,
-}: WelderStampsRecordsTableProps) {
-  const today = getTodayIsoDate()
+  today,
+}: WelderStampsRecordsTableProps & { today: string }) {
   if (records.length === 0) {
     return <p className="px-4 py-10 text-center text-sm text-slate-500">{emptyMessage}</p>
   }
@@ -68,4 +73,4 @@ export function WelderStampsRecordsTable({
       </tbody>
     </table>
   )
-}
+})

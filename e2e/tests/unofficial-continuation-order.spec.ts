@@ -239,7 +239,8 @@ test('UI: задача из последней неофициальной поп
       has_rk: 'дополнительный', has_pvk: 'отменен', rk_control_basis: null, pvk_control_basis: null }),
   ])
   await page.reload()
-  await journalRow(page, ids[2].id).getByRole('button', { name: 'F4/1', exact: true }).click()
+  await expect(page).toHaveURL(url => url.pathname === '/journal' && url.searchParams.get('joint') === String(ids[2].id))
+  await expect(picture.getByRole('tabpanel', { name: 'Стык', exact: true })).toBeVisible()
   await expect(picture.getByRole('button', { name: 'Создать F4/1', exact: true })).toHaveCount(0)
   expect(calls.filter(name => name.startsWith('createWeldJoints_'))).toHaveLength(1)
   expect(errors).toEqual([])

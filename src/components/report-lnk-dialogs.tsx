@@ -74,27 +74,27 @@ export function ReportLnkDialogs({
           </Suspense>
         </WorkflowDialogShell>
       ) : null}
-      {requestManagerDialogProps ? (
-        <WorkflowDialogShell variant="manager" elevated={requestManagerDialogProps.elevated}>
-          <Suspense fallback={null}>
+      <Suspense fallback={null}>
+        {requestManagerDialogProps ? (
+          <WorkflowDialogShell variant="manager" elevated={requestManagerDialogProps.elevated}>
             <LnkRequestManagerDialog {...requestManagerDialogProps} embedded />
-          </Suspense>
-        </WorkflowDialogShell>
-      ) : null}
-      {resultManagerDialogProps ? (
-        <WorkflowDialogShell variant="manager" elevated={resultManagerDialogProps.elevated}>
-          <Suspense fallback={null}>
+          </WorkflowDialogShell>
+        ) : null}
+      </Suspense>
+      <Suspense fallback={null}>
+        {resultManagerDialogProps ? (
+          <WorkflowDialogShell variant="manager" elevated={resultManagerDialogProps.elevated}>
             <LnkResultManagerDialog {...resultManagerDialogProps} embedded />
-          </Suspense>
-        </WorkflowDialogShell>
-      ) : null}
-      {preHeatTreatmentResultManagerDialogProps ? (
-        <WorkflowDialogShell variant="manager" elevated={preHeatTreatmentResultManagerDialogProps.elevated}>
-          <Suspense fallback={null}>
+          </WorkflowDialogShell>
+        ) : null}
+      </Suspense>
+      <Suspense fallback={null}>
+        {preHeatTreatmentResultManagerDialogProps ? (
+          <WorkflowDialogShell variant="manager" elevated={preHeatTreatmentResultManagerDialogProps.elevated}>
             <PreHeatTreatmentResultManagerDialog {...preHeatTreatmentResultManagerDialogProps} embedded />
-          </Suspense>
-        </WorkflowDialogShell>
-      ) : null}
+          </WorkflowDialogShell>
+        ) : null}
+      </Suspense>
     </>
   )
 }

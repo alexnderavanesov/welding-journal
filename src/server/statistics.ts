@@ -1,5 +1,5 @@
 import { createServerFn } from '@tanstack/react-start'
-import { and, asc, desc, eq, inArray, sql, type SQL } from 'drizzle-orm'
+import { and, asc, desc, eq, gte, inArray, isNotNull, lte, sql, type SQL } from 'drizzle-orm'
 import { requireDb } from '@/db'
 import {
   appSettings,
@@ -14,7 +14,12 @@ import type { WeldRow } from '@/lib/dispatcher-types'
 import { PROJECT_SETTING_KEYS } from '@/lib/project-settings-remote'
 import {
   buildStatisticsServerResult,
+  getStatisticsFilterOptions,
+  normalizeStatisticsFilterValue,
   normalizeStatisticsSelection,
+  selectStatisticsControlRows,
+  summarizeStatisticsControlRows,
+  isCompletedProductionRow,
   type StatisticsServerRequest,
   type StatisticsServerResult,
 } from '@/lib/statistics-server-summary'
@@ -22,11 +27,17 @@ import {
   DEFAULT_SYSTEM_INDEX_SETTINGS,
   normalizeSystemIndexSettings,
 } from '@/lib/system-index-settings'
-import { DEFAULT_OTHER_SETTINGS, normalizeOtherSettings } from '@/lib/other-settings'
-import { prepareReportRowsInPlace } from '@/lib/use-report-rows'
+import { createStatisticsSummaryAccumulator } from '@/lib/statistics-summary-merge'
+import { parseDateLikeToIso } from '@/lib/date-format'
+import { createWelderStatisticsAccumulator } from '@/lib/welder-statistics-summary'
+import { buildWeldingDynamics } from '@/lib/welding-dynamics'
+import { summarizePhysicalLineRows } from '@/lib/line-summary'
+import { isUnofficialJoint } from '@/lib/joint-display'
+import { buildFinalStatusRowsContext } from '@/lib/weld-status'
+import { DEFAULT_OTHER_SETTINGS, normalizeOtherSettings, type OtherSettings } from '@/lib/other-settings'
+import { prepareReportControlRowsInPlace } from '@/lib/use-report-rows'
 import { prepareStatisticsHeatTreatmentRowsInPlace } from '@/lib/statistics-psto-cycle'
 import { normalizeControlProcessSettings } from '@/lib/control-process-settings'
-import { toWelderStampPayload } from '@/server/welder-stamps'
 import { buildDerivedCalculationCacheKey } from '@/lib/derived-calculation-cache-key'
 import { getOrComputeDerivedCalculation } from '@/server/derived-calculation-cache'
 import { assertSecurityScope } from '@/server/security-functions'
@@ -34,6 +45,7 @@ import { WELD_EFFECTIVE_OFFICIALITY } from '@/server/weld-server-shared'
 import { attachProgramChainStates } from '@/server/line-program-chain-state'
 import { isSystemWdiMode, withSystemWdi } from '@/lib/wdi'
 import { packStatisticsResult, STATISTICS_TRANSPORT, type StatisticsRpcRequest } from '@/lib/statistics-result-payload'
+import { buildNumberArrayMatch, buildTextArrayMatch } from './weld-request-utils'
 import { supportConnectionTypeWhere } from './connection-type-sql'
 import { readLineSchemeStatisticsVersion, readLineSummarySchemes } from './line-summary-schemes'
 import { STATISTICS_CACHE_NAMESPACE } from '@/lib/statistics-result-version'
@@ -136,7 +148,8 @@ export const getStatisticsServerResult = createServerFn({ method: 'POST' })
   .validator((data: StatisticsRpcRequest) => normalizeStatisticsRpcRequest(data))
   .handler(async ({ data }) => {
     await assertSecurityScope('entry')
-    const schemesVersion = data.request.tab === 'lineSummary' ? await readLineSchemeStatisticsVersion() : undefined
+    const schemesVersion = data.request.tab === 'lineSummary'
+      ? await readLineSchemeStatisticsVersion(normalizeStatisticsSelection(data.request.projectFilter)) : undefined
     const result = await getOrComputeDerivedCalculation(
       buildStatisticsCalculationCacheKey(data.request, schemesVersion),
       () => computeStatisticsServerResult(data.request),
@@ -159,117 +172,229 @@ export async function computeStatisticsServerResult(
 ): Promise<StatisticsServerResult> {
   const db = requireDb()
   const projects = normalizeStatisticsSelection(data.projectFilter)
-  const projectWhere = projects.length
-    ? sql`lower(trim(coalesce(${weldJoints.projectTitle}, ''))) = any(${sql.param(projects)}::text[])`
-    : undefined
-  const scopeWhere = buildStatisticsScopeWhere(data, projectWhere)
-  const rowSelect = getStatisticsRowSelect(data.tab)
-  const needsControlHistory = data.tab !== 'lineSummary'
-  const { sourceRows, duplicateRows, preControlRows, repeatCycleRows, projectRows, subtitleRows, stampRows, settingsRows, schemes } = await db.transaction(async (db) => {
-    const sourceRows = await db
-        .select(rowSelect)
-        .from(weldJoints)
-        .where(scopeWhere)
-        .orderBy(desc(weldJoints.weldDate), asc(weldJoints.line), asc(weldJoints.joint))
-    const duplicateRows = needsControlHistory ? await db
-        .select({
-          id: duplicateControls.id,
-          weldJointId: duplicateControls.weldJointId,
-          method: duplicateControls.method,
-          result: duplicateControls.result,
-          controlDate: duplicateControls.controlDate,
-          conclusion: duplicateControls.conclusion,
-          conclusionDate: duplicateControls.conclusionDate,
-          updatedAt: duplicateControls.updatedAt,
-        })
-        .from(duplicateControls)
-        .innerJoin(weldJoints, eq(weldJoints.id, duplicateControls.weldJointId))
-        .where(scopeWhere)
-        .orderBy(asc(duplicateControls.weldJointId), asc(duplicateControls.id)) : []
-    const preControlRows = needsControlHistory ? await db
-        .select({
-          id: preHeatTreatmentControls.id,
-          weldJointId: preHeatTreatmentControls.weldJointId,
-          method: preHeatTreatmentControls.method,
-          requestName: preHeatTreatmentControls.requestName,
-          requestDate: preHeatTreatmentControls.requestDate,
-          result: preHeatTreatmentControls.result,
-          conclusionDate: preHeatTreatmentControls.conclusionDate,
-          conclusionName: preHeatTreatmentControls.conclusionName,
-          defectDescription: preHeatTreatmentControls.defectDescription,
-          rkExposureConfirmedDiameter: preHeatTreatmentControls.rkExposureConfirmedDiameter,
-        })
-        .from(preHeatTreatmentControls)
-        .innerJoin(weldJoints, eq(weldJoints.id, preHeatTreatmentControls.weldJointId))
-        .where(scopeWhere)
-        .orderBy(asc(preHeatTreatmentControls.weldJointId), asc(preHeatTreatmentControls.id)) : []
-    const repeatCycleRows = needsControlHistory ? await db
-        .select({
-          id: pstoRepeatCycles.id,
-          weldJointId: pstoRepeatCycles.weldJointId,
-          sequence: pstoRepeatCycles.sequence,
-          pstoRequest: pstoRepeatCycles.pstoRequest,
-          pstoRequestDate: pstoRepeatCycles.pstoRequestDate,
-          pstoDate: pstoRepeatCycles.pstoDate,
-          heatTreatmentDiagram: pstoRepeatCycles.heatTreatmentDiagram,
-          pstoResult: pstoRepeatCycles.pstoResult,
-          pstoNote: pstoRepeatCycles.pstoNote,
-          tvmtRequest: pstoRepeatCycles.tvmtRequest,
-          tvmtRequestDate: pstoRepeatCycles.tvmtRequestDate,
-          tvmtResult: pstoRepeatCycles.tvmtResult,
-          tvmtConclusionDate: pstoRepeatCycles.tvmtConclusionDate,
-          tvmtConclusion: pstoRepeatCycles.tvmtConclusion,
-        })
-        .from(pstoRepeatCycles)
-        .innerJoin(weldJoints, eq(weldJoints.id, pstoRepeatCycles.weldJointId))
-        .where(scopeWhere)
-        .orderBy(asc(pstoRepeatCycles.weldJointId), asc(pstoRepeatCycles.sequence)) : []
+  const subtitles = normalizeStatisticsSelection(data.selectedSubtitles)
+  const snapshot = await db.transaction(async (db) => {
+    // Expand each visible choice to its stored spellings in the same snapshot.
+    // Equality on raw text can use the project and subtitle column indexes.
     const projectRows = await db.selectDistinct({ value: weldJoints.projectTitle }).from(weldJoints)
-    const subtitleRows = data.tab === 'lineSummary' ? []
+    const projectWhere = statisticsSelectionWhere(weldJoints.projectTitle, projectRows, projects)
+    const subtitleRows = data.tab === 'lineSummary' && !subtitles.length ? []
       : await db.selectDistinct({ value: weldJoints.subtitleCode }).from(weldJoints).where(projectWhere)
+    const subtitleWhere = statisticsSelectionWhere(weldJoints.subtitleCode, subtitleRows, subtitles)
+    const scopeWhere = buildStatisticsScopeWhere(data, projectWhere, subtitleWhere)
     const stampRows = data.tab === 'welders' || data.tab === 'supports'
-        ? await db.select().from(welderStamps).orderBy(asc(welderStamps.id)) : []
+        ? await db.select({
+          naksStamp: sql<string>`coalesce(${welderStamps.naksStamp}, '')`,
+          internalStamp: sql<string>`coalesce(${welderStamps.internalStamp}, '')`,
+          welderName: sql<string>`coalesce(${welderStamps.welderName}, '')`,
+        }).from(welderStamps).orderBy(asc(welderStamps.id)) : []
     const settingsRows = await db
         .select()
         .from(appSettings)
         .where(inArray(appSettings.key, [PROJECT_SETTING_KEYS.systemIndex, PROJECT_SETTING_KEYS.other, PROJECT_SETTING_KEYS.controlProcesses]))
-    if (data.tab === 'general' || data.tab === 'supports' || data.tab === 'lineSummary') await attachProgramChainStates(sourceRows, db)
-    const schemes = data.tab === 'lineSummary' ? await readLineSummarySchemes(db, sourceRows) : undefined
-    return { sourceRows, duplicateRows, preControlRows, repeatCycleRows, projectRows, subtitleRows, stampRows, settingsRows, schemes }
+    const controlSettings = normalizeControlProcessSettings(getStoredSetting(settingsRows, PROJECT_SETTING_KEYS.controlProcesses))
+    const systemIndexSettings = normalizeSystemIndexSettings(getStoredSetting(settingsRows, PROJECT_SETTING_KEYS.systemIndex) ?? DEFAULT_SYSTEM_INDEX_SETTINGS)
+    const otherSettings = normalizeOtherSettings(getStoredSetting(settingsRows, PROJECT_SETTING_KEYS.other) ?? DEFAULT_OTHER_SETTINGS)
+    const filterOptions = {
+      projectOptions: getStatisticsFilterOptions(projectRows.map(row => row.value)),
+      subtitleOptions: data.tab === 'lineSummary' ? [] : getStatisticsFilterOptions(subtitleRows.map(row => row.value)),
+    }
+    const tab = data.tab
+    const batchHistories = tab === 'general' || tab === 'lnk' || tab === 'psto' || tab === 'welders'
+    const order = [desc(weldJoints.weldDate), asc(weldJoints.line), asc(weldJoints.joint)]
+    // Keep the same ordering in both projections, even for identical displayed names.
+    if (batchHistories) order.push(asc(weldJoints.id))
+    const selection = db.select(getStatisticsRowSelect(tab)).from(weldJoints).where(scopeWhere).orderBy(...order)
+    const rows = await (batchHistories ? selection.limit(DIRECT_STATISTICS_ROW_LIMIT + 1) : selection) as WeldRow[]
+    if (batchHistories && rows.length > DIRECT_STATISTICS_ROW_LIMIT) {
+      rows.length = 0
+      if (tab === 'welders') {
+        const selected = await db.select({ id: weldJoints.id }).from(weldJoints).where(scopeWhere).orderBy(...order)
+        const totals = createWelderStatisticsAccumulator(stampRows, String(data.from ?? '').trim(),
+          String(data.to ?? '').trim(), data.unit ?? 'joints', data.jointFilter ?? 'all', systemIndexSettings)
+        for await (const { rows } of readControlBatches(db, selected, controlSettings, STATISTICS_WELDER_ROW_SELECT)) {
+          applyStatisticsWdi(rows, data, otherSettings)
+          totals.add(rows)
+        }
+        return { finish: () => ({
+          ...buildStatisticsServerResult({ rows: [], welderStamps: [], request: data, systemIndexSettings, filterOptions }),
+          welderSummary: totals.finish(),
+        }) } as const
+      }
+      const fields = tab === 'general' ? STATISTICS_LINE_ROW_SELECT : {
+        id: weldJoints.id, joint: weldJoints.joint, weldDate: weldJoints.weldDate, officiality: WELD_EFFECTIVE_OFFICIALITY,
+      }
+      const scope = await db.select(fields).from(weldJoints).where(scopeWhere).orderBy(...order) as WeldRow[]
+      if (tab === 'general') await attachProgramChainStates(scope, db)
+      const finish = await accumulateControlStatistics(db, scope, data, controlSettings, otherSettings, systemIndexSettings, filterOptions)
+      return { finish } as const
+    }
+    if (tab === 'lineSummary' || tab === 'supports' || tab === 'general') await attachProgramChainStates(rows, db)
+    if (tab !== 'lineSummary') await prepareStatisticsBatch(db, rows, scopeWhere, controlSettings)
+    const schemes = tab === 'lineSummary' ? await readLineSummarySchemes(db, rows, projects) : undefined
+    return { rows, filterOptions, stampRows, otherSettings, systemIndexSettings, schemes } as const
   }, { isolationLevel: 'repeatable read', accessMode: 'read only' })
-  const otherSettings = normalizeOtherSettings(
-    getStoredSetting(settingsRows, PROJECT_SETTING_KEYS.other) ?? DEFAULT_OTHER_SETTINGS,
-  )
-  const rows = !needsControlHistory
-    ? (sourceRows as WeldRow[]).map(row => isSystemWdiMode(otherSettings) ? withSystemWdi(row, otherSettings) : row)
-    : prepareReportRowsInPlace(
-    prepareStatisticsHeatTreatmentRowsInPlace(
-      sourceRows as WeldRow[],
-      repeatCycleRows,
-      preControlRows,
-      normalizeControlProcessSettings(getStoredSetting(settingsRows, PROJECT_SETTING_KEYS.controlProcesses)),
-    ),
-    duplicateRows.map(toDuplicateControlRecord),
-  )
-  if (needsControlHistory && isSystemWdiMode(otherSettings)) {
-    for (const row of rows) Object.assign(row, withSystemWdi(row, otherSettings))
-  }
-  const systemIndexSettings = normalizeSystemIndexSettings(
-    getStoredSetting(settingsRows, PROJECT_SETTING_KEYS.systemIndex) ?? DEFAULT_SYSTEM_INDEX_SETTINGS,
-  )
-
-  const result = buildStatisticsServerResult({
-    rows,
-    welderStamps: stampRows.map(toWelderStampPayload),
-    systemIndexSettings,
-    request: data,
-  })
+  if (snapshot.finish) return snapshot.finish()
+  const { rows, filterOptions, stampRows, otherSettings, systemIndexSettings, schemes } = snapshot
+  applyStatisticsWdi(rows, data, otherSettings)
+  const result = buildStatisticsServerResult({ rows, welderStamps: stampRows, systemIndexSettings,
+    request: data, populateControlDisplayStatuses: true, filterOptions })
   if (schemes) for (const row of result.lineSummary.rows) row.scheme = schemes.get(row.lineKey)
-  return {
-    ...result,
-    projectOptions: toFilterOptions(projectRows.map((row) => row.value)),
-    subtitleOptions: toFilterOptions(subtitleRows.map((row) => row.value)),
+  return result
+}
+
+type StatisticsReader = Pick<ReturnType<typeof requireDb>, 'select'>
+type StatisticsControlSettings = ReturnType<typeof normalizeControlProcessSettings>
+
+// Moderate selections are faster in one read. Only larger reports need bounded histories.
+const DIRECT_STATISTICS_ROW_LIMIT = 32_768
+const STATISTICS_BATCH_SIZE = 4096
+
+function applyStatisticsWdi(rows: WeldRow[], request: StatisticsServerRequest, settings: OtherSettings) {
+  // Welding dynamics always includes WDI, even when the headline displays joints.
+  if ((request.tab === 'general' || request.unit === 'wdi') && isSystemWdiMode(settings)) {
+    for (let i = 0; i < rows.length; i++) rows[i] = withSystemWdi(rows[i], settings)
   }
+}
+
+async function* readControlBatches(
+  db: StatisticsReader, selected: WeldRow[], settings: StatisticsControlSettings,
+  fields: typeof STATISTICS_GENERAL_ROW_SELECT | typeof STATISTICS_WELDER_ROW_SELECT = STATISTICS_GENERAL_ROW_SELECT,
+) {
+  for (let offset = 0; offset < selected.length; offset += STATISTICS_BATCH_SIZE) {
+    const selection = selected.slice(offset, offset + STATISTICS_BATCH_SIZE)
+    const ids = selection.map(row => row.id)
+    const where = buildNumberArrayMatch(weldJoints.id, ids)
+    const records = await db.select(fields).from(weldJoints).where(where) as WeldRow[]
+    await prepareStatisticsBatch(db, records, ids, settings)
+    const byId = new Map(records.map(row => [row.id, row]))
+    yield { selection, rows: selection.map(row => byId.get(row.id)!) }
+  }
+}
+
+/** Resolve chains before filtering, using only structural fields. Release each
+ * batch's detailed control histories as soon as its contributions are counted. */
+async function accumulateControlStatistics(
+  db: StatisticsReader, scope: WeldRow[], request: StatisticsServerRequest,
+  controlSettings: StatisticsControlSettings, otherSettings: OtherSettings,
+  settings: ReturnType<typeof normalizeSystemIndexSettings>,
+  filterOptions: Pick<StatisticsServerResult, 'projectOptions' | 'subtitleOptions'>,
+) {
+  const selected = selectStatisticsControlRows(scope, request, settings)
+  const rejectedKeys = new Set<string>()
+  if (selected.some(row => !String(row.weldDate ?? '').trim() && !isUnofficialJoint(row))) {
+    const history = (request.tab === 'general' ? scope : selected).filter(isUnofficialJoint)
+    for await (const { rows } of readControlBatches(db, history, controlSettings)) {
+      for (const key of buildFinalStatusRowsContext(rows).rejectedUnofficialSameNameRepairKeys) rejectedKeys.add(key)
+    }
+  }
+  const context = { rejectedUnofficialSameNameRepairKeys: rejectedKeys }
+  const result = buildStatisticsServerResult({ rows: [], welderStamps: [], request, systemIndexSettings: settings, filterOptions })
+  const summary = createStatisticsSummaryAccumulator()
+  const completed = new Set<number>()
+  const productionRows: WeldRow[] = []
+  const daily = { ...request, controlDynamicsScale: 'day' as const }
+  for await (const { selection, rows } of readControlBatches(db, selected, controlSettings)) {
+    applyStatisticsWdi(rows, request, otherSettings)
+    const part = summarizeStatisticsControlRows(rows, rows, daily, settings, true, context)
+    summary.add(part.summary)
+    for (const key of Object.keys(part.stateIds) as (keyof typeof part.stateIds)[]) {
+      for (const id of part.stateIds[key]) result.generalStateRowIds[key].push(id)
+    }
+    result.unofficialCount += part.unofficialCount
+    result.unofficialValue += part.unofficialValue
+    for (const id of part.unofficialRowIds) result.unofficialRowIds.push(id)
+    if (request.tab === 'general') {
+      for (let i = 0; i < rows.length; i++) {
+        selection[i].wdi = rows[i].wdi
+        if (isCompletedProductionRow(rows[i], part.readFinalStatus)) completed.add(rows[i].id)
+      }
+      // Keep only the fields welding dynamics uses. Its distinct welders, shifts
+      // and top material/project groups are calculated across the entire period.
+      for (const { id, weldDate, wdi, projectTitle, materialGroup, joint, stamp1KFact, stamp1ZFact } of part.productionRows) {
+        productionRows.push({ id, weldDate, wdi, projectTitle, materialGroup, joint, stamp1KFact, stamp1ZFact })
+      }
+    }
+  }
+  // All reads are complete. Release the transaction before sorting IDs and
+  // building the final calendar, welding graphs and line progress.
+  return () => {
+    const from = String(request.from ?? '').trim()
+    const to = String(request.to ?? '').trim()
+    const unit = request.unit === 'wdi' ? 'wdi' : 'joints'
+    result.unofficialRowIds.sort((a, b) => a - b)
+    result.summary = summary.finish(from, to, request.controlDynamicsScale ?? 'auto')
+    if (request.tab === 'general') {
+      result.generalProgressSummary = summarizePhysicalLineRows(selected, unit, settings, undefined, row => completed.has(row.id))
+      result.weldingDynamics = buildWeldingDynamics(productionRows, from, to, unit, settings, request.weldingDynamicsScale ?? 'auto')
+    }
+    return result
+  }
+}
+
+async function prepareStatisticsBatch(
+  db: StatisticsReader, rows: WeldRow[], scope: SQL | number[] | undefined, controlSettings: StatisticsControlSettings,
+) {
+  // A batch already has its exact joint IDs from this snapshot. Its histories
+  // can use their own foreign-key indexes without reading the joint table again.
+  const duplicates = db
+    .select({
+      id: duplicateControls.id,
+      weldJointId: duplicateControls.weldJointId,
+      method: duplicateControls.method,
+      result: duplicateControls.result,
+      controlDate: duplicateControls.controlDate,
+      conclusion: duplicateControls.conclusion,
+      conclusionDate: duplicateControls.conclusionDate,
+      updatedAt: duplicateControls.updatedAt,
+    })
+    .from(duplicateControls)
+  const duplicateRows = await (Array.isArray(scope)
+    ? duplicates.where(buildNumberArrayMatch(duplicateControls.weldJointId, scope))
+    : duplicates.innerJoin(weldJoints, eq(weldJoints.id, duplicateControls.weldJointId)).where(scope))
+    .orderBy(asc(duplicateControls.weldJointId), asc(duplicateControls.id))
+  const preControls = db
+    .select({
+      id: preHeatTreatmentControls.id,
+      weldJointId: preHeatTreatmentControls.weldJointId,
+      method: preHeatTreatmentControls.method,
+      requestName: preHeatTreatmentControls.requestName,
+      requestDate: preHeatTreatmentControls.requestDate,
+      result: preHeatTreatmentControls.result,
+      conclusionDate: preHeatTreatmentControls.conclusionDate,
+      conclusionName: preHeatTreatmentControls.conclusionName,
+      defectDescription: preHeatTreatmentControls.defectDescription,
+      rkExposureConfirmedDiameter: preHeatTreatmentControls.rkExposureConfirmedDiameter,
+    })
+    .from(preHeatTreatmentControls)
+  const preControlRows = await (Array.isArray(scope)
+    ? preControls.where(buildNumberArrayMatch(preHeatTreatmentControls.weldJointId, scope))
+    : preControls.innerJoin(weldJoints, eq(weldJoints.id, preHeatTreatmentControls.weldJointId)).where(scope))
+    .orderBy(asc(preHeatTreatmentControls.weldJointId), asc(preHeatTreatmentControls.id))
+  const repeatCycles = db
+    .select({
+      id: pstoRepeatCycles.id,
+      weldJointId: pstoRepeatCycles.weldJointId,
+      sequence: pstoRepeatCycles.sequence,
+      pstoRequest: pstoRepeatCycles.pstoRequest,
+      pstoRequestDate: pstoRepeatCycles.pstoRequestDate,
+      pstoDate: pstoRepeatCycles.pstoDate,
+      heatTreatmentDiagram: pstoRepeatCycles.heatTreatmentDiagram,
+      pstoResult: pstoRepeatCycles.pstoResult,
+      pstoNote: pstoRepeatCycles.pstoNote,
+      tvmtRequest: pstoRepeatCycles.tvmtRequest,
+      tvmtRequestDate: pstoRepeatCycles.tvmtRequestDate,
+      tvmtResult: pstoRepeatCycles.tvmtResult,
+      tvmtConclusionDate: pstoRepeatCycles.tvmtConclusionDate,
+      tvmtConclusion: pstoRepeatCycles.tvmtConclusion,
+    })
+    .from(pstoRepeatCycles)
+  const repeatCycleRows = await (Array.isArray(scope)
+    ? repeatCycles.where(buildNumberArrayMatch(pstoRepeatCycles.weldJointId, scope))
+    : repeatCycles.innerJoin(weldJoints, eq(weldJoints.id, pstoRepeatCycles.weldJointId)).where(scope))
+    .orderBy(asc(pstoRepeatCycles.weldJointId), asc(pstoRepeatCycles.sequence))
+  prepareStatisticsHeatTreatmentRowsInPlace(rows, repeatCycleRows, preControlRows, controlSettings)
+  prepareReportControlRowsInPlace(rows, duplicateRows.map(toDuplicateControlRecord))
 }
 
 function getStatisticsRowSelect(tab: StatisticsServerRequest['tab']) {
@@ -334,26 +459,32 @@ function getStoredSetting(rows: Array<{ key: string; value: string }>, key: stri
   }
 }
 
-function buildStatisticsScopeWhere(data: StatisticsServerRequest, projectWhere: SQL | undefined) {
+function statisticsSelectionWhere(
+  column: typeof weldJoints.projectTitle | typeof weldJoints.subtitleCode,
+  stored: { value: string | null }[],
+  selected: string[],
+) {
+  if (!selected.length) return undefined
+  const choices = new Set(selected)
+  return buildTextArrayMatch(column, stored.flatMap(({ value }) =>
+    value && choices.has(normalizeStatisticsFilterValue(value)) ? [value] : []))
+}
+
+function buildStatisticsScopeWhere(data: StatisticsServerRequest, projectWhere?: SQL, subtitleWhere?: SQL) {
   const clauses: SQL[] = []
   if (data.tab === 'supports') clauses.push(supportConnectionTypeWhere(weldJoints.connectionType))
   else if (data.tab === 'general' || data.tab === 'welders') clauses.push(sql`not (${supportConnectionTypeWhere(weldJoints.connectionType)})`)
-  if (projectWhere) clauses.push(projectWhere)
-  const subtitles = normalizeStatisticsSelection(data.selectedSubtitles)
-  if (subtitles.length) clauses.push(sql`lower(trim(coalesce(${weldJoints.subtitleCode}, ''))) = any(${sql.param(subtitles)}::text[])`)
-  return clauses.length > 0 ? and(...clauses) : undefined
-}
-
-function toFilterOptions(values: unknown[]) {
-  const unique = new Map<string, string>()
-  for (const value of values) {
-    const label = String(value ?? '').trim()
-    const normalized = label.toLowerCase()
-    if (normalized && !unique.has(normalized)) unique.set(normalized, label)
+  if (data.tab === 'welders') {
+    // Welder contributions require an actual weld date. Their status cannot be
+    // the undated namesake repair that needs the history outside this period.
+    clauses.push(isNotNull(weldJoints.weldDate))
+    const from = String(data.from ?? '').trim(), to = String(data.to ?? '').trim()
+    if (from && parseDateLikeToIso(from) === from) clauses.push(gte(weldJoints.weldDate, from))
+    if (to && parseDateLikeToIso(to) === to) clauses.push(lte(weldJoints.weldDate, to))
   }
-  return Array.from(unique, ([value, label]) => ({ value, label })).sort((left, right) =>
-    left.label.localeCompare(right.label, 'ru', { numeric: true }),
-  )
+  if (projectWhere) clauses.push(projectWhere)
+  if (subtitleWhere) clauses.push(subtitleWhere)
+  return clauses.length > 0 ? and(...clauses) : undefined
 }
 
 function toDuplicateControlRecord(

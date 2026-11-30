@@ -25,8 +25,7 @@ export type StatisticsFinalStatusReader = (row: WeldRow) => ReturnType<typeof ca
 /** Reuse status work only while aggregating this unchanged row snapshot.
  * Keep the exact history scope and object identity; never share across calls
  * or attach cached state to the caller's rows. */
-export function createStatisticsFinalStatusReader(statusRows: readonly WeldRow[]): StatisticsFinalStatusReader {
-  const context = buildFinalStatusRowsContext(statusRows)
+export function createStatisticsFinalStatusReader(statusRows: readonly WeldRow[], context = buildFinalStatusRowsContext(statusRows)): StatisticsFinalStatusReader {
   const statuses = new WeakMap<WeldRow, ReturnType<typeof calculateFinalStatusInRows>>()
   return row => {
     const cached = statuses.get(row)
@@ -807,7 +806,16 @@ function buildControlDynamics(
     }
   }
 
-  const daily = Array.from(dailyBuckets.values()).sort((left, right) => left.date.localeCompare(right.date))
+  return groupStatisticsControlDynamics(dailyBuckets.values(), from, to, scaleSetting)
+}
+
+export function groupStatisticsControlDynamics(
+  dailyBuckets: Iterable<StatisticsControlDynamicsDraft | StatisticsControlDynamicsBucket>,
+  from: string,
+  to: string,
+  scaleSetting: StatisticsControlDynamicsScaleSetting,
+) {
+  const daily = Array.from(dailyBuckets).sort((left, right) => left.date.localeCompare(right.date))
   const scale = scaleSetting === 'auto'
     ? resolveAutomaticControlDynamicsScale(daily, from, to)
     : scaleSetting
@@ -853,7 +861,7 @@ function buildControlDynamics(
 }
 
 function resolveAutomaticControlDynamicsScale(
-  buckets: readonly StatisticsControlDynamicsDraft[],
+  buckets: readonly { date: string }[],
   from: string,
   to: string,
 ): StatisticsControlDynamicsScale {
@@ -901,7 +909,7 @@ function formatIsoDateUtc(value: Date) {
   return value.toISOString().slice(0, 10)
 }
 
-function addIds(target: Set<number>, source: ReadonlySet<number>) {
+function addIds(target: Set<number>, source: Iterable<number>) {
   for (const id of source) target.add(id)
 }
 
@@ -933,7 +941,7 @@ function isCompletedRepeatedJoint(row: WeldRow, systemIndexSettings?: SystemInde
   return parseJointChainName(String(row.joint ?? ''), systemIndexSettings).segments.length > 0
 }
 
-function getPercent(value: number, total: number) {
+export function getPercent(value: number, total: number) {
   return total > 0 ? Math.min(100, Math.max(0, (value / total) * 100)) : 0
 }
 

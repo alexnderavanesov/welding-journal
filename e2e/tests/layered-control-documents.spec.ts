@@ -7,6 +7,7 @@ import { expect, test, type Page } from '@playwright/test'
 import { LNK_VISIBLE_FIELD_SECTIONS } from '@/lib/lnk-visible-field-layout'
 
 import { withE2eDatabase } from '../database'
+import { withLineProgramFixture } from '../line-program-fixtures'
 
 const JOINT = 'F217'
 const WELD_DATE = '2026-08-15'
@@ -164,7 +165,7 @@ test('послойное назначение вместе с результат
   const joint = 'F218'
   const pvkDate = '2026-08-17'
   await seedLayeredControlJoint(joint, 'E2K8')
-  await withE2eDatabase(async (client) => {
+  await withLineProgramFixture(async (client) => {
     await client.query("update weld_joints set has_pvk = 'да', pvk_result = 'ожидает НК', pvk_conclusion = null, pvk_conclusion_date = null, pvk_request_date = $2 where joint = $1", [joint, pvkDate])
   })
   const loadState = () => withE2eDatabase(async (client) => (await client.query(`
@@ -296,7 +297,7 @@ test('послойное назначение вместе с результат
 test('послойные отметки сохраняются отдельно для У-стыков смешанной заявки, назначенная отметка заблокирована', async ({ page }) => {
   const joints = ['F219', 'F220', 'F221', 'F222']
   for (let index = 0; index < joints.length; index++) await seedLayeredControlJoint(joints[index], `E2M${index}`)
-  await withE2eDatabase(async (client) => {
+  await withLineProgramFixture(async (client) => {
     await client.query(`update weld_joints set pvk_request = 'PVK-MIX', spool = 'PVK-MIX', has_pvk = 'да',
       pvk_result = 'ожидает НК', pvk_conclusion = null, pvk_conclusion_date = null,
       layered_control_assigned = (joint = 'F219'), connection_type = case when joint = 'F222' then 'С17' else 'У17' end
@@ -353,7 +354,7 @@ test('послойные отметки сохраняются отдельно 
 })
 
 async function seedLayeredControlJoint(joint = JOINT, stamp = STAMP) {
-  await withE2eDatabase(async (client) => {
+  await withLineProgramFixture(async (client) => {
     await client.query(`
       insert into app_settings (key, value, updated_at)
       values ($1, $2, now())

@@ -3,9 +3,45 @@ import { getDispatcherTaskIndexSnapshot } from '../../src/server/dispatcher-task
 import { attachDispatcherTaskCodesToPage } from '../../src/server/weld-read'
 import { cleanupLineProgramProjects, withLineProgramFixture } from '../line-program-fixtures'
 import { withE2eDatabase } from '../database'
+import { revealJournalColumn } from '../journal-grid'
 
 const project = 'E2E T-OP stored dispatcher'
 test.afterEach(() => cleanupLineProgramProjects([project]))
+
+test('СП-13 указывает на опору в следующем шаге, картине стыка, подробностях и поиске диспетчера', async ({ page }) => {
+  const joint = 'ОП-713'
+  const title = 'Проверить параметры опоры'
+  const description = 'Для Т комбинированная сварка запрещена.'
+  await withLineProgramFixture(async db => {
+    await db.query(`insert into weld_joints
+      (project_title,subtitle_code,line,joint,connection_type,welding_method,material_group,d1,t1,weld_length,
+       weld_date,has_vik,vik_request,vik_request_date,vik_conclusion,vik_conclusion_date,vik_result)
+      values ($1,'T21','T-LABEL',$2,'Т1','РАД+РД','М01',57,6,150,
+       '2026-09-01','да','ВИК-713','2026-09-01','ВИК-713','2026-09-01','годен')`, [project, joint])
+  })
+  await page.goto('/journal')
+  await page.getByRole('searchbox', { name: 'Быстрый поиск по отчету' }).fill(joint)
+  await revealJournalColumn(page, 'jointNextAction')
+  const next = page.locator('[data-joint-next-action-cell]').filter({ hasText: title })
+  await expect(next).toContainText(`СП-13 · ${title}`)
+  await expect(next).toHaveAttribute('data-journal-tip-body', new RegExp(description))
+  await page.getByRole('button', { name: joint, exact: true }).click()
+  const picture = page.getByRole('dialog').filter({ has: page.getByRole('heading', { name: `Картина стыка ${joint}` }) })
+  await expect(picture.getByText(`СП-13 · ${title}`, { exact: true })).toBeVisible()
+  await picture.getByRole('tab', { name: /^Требует действия/ }).click()
+  const toggle = picture.getByRole('button', { name: 'Показать описание СП-13' })
+  await expect(toggle).toContainText(title)
+  await toggle.click()
+  await expect(picture.getByText(description, { exact: false })).toBeVisible()
+  await picture.getByRole('button', { name: 'Закрыть картину' }).click()
+  await page.getByLabel('Диспетчер задач', { exact: true }).getByRole('button', { name: 'Открыть диспетчер' }).click()
+  const dispatcher = page.getByRole('dialog', { name: 'Диспетчер задач' })
+  await dispatcher.getByRole('textbox', { name: 'Поиск задач диспетчера' }).fill(`${joint} ${title}`)
+  await dispatcher.getByRole('button', { name: 'Найти' }).click()
+  const task = dispatcher.locator('[data-dispatcher-workspace-task-row]').filter({ hasText: title })
+  await expect(task.locator('[data-dispatcher-workspace-task-location]')).toContainText(joint)
+  await expect(task.locator('[data-dispatcher-task-details]')).toContainText(description)
+})
 
 test('stored support violations and live own quotas update persisted and virtual dispatcher fields', async () => {
   const { lineId, ids } = await withLineProgramFixture(async db => {

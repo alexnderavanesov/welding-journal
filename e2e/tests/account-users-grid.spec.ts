@@ -79,6 +79,18 @@ test('users: combined column filters, name/email/title search, reset, refresh an
   await expect(page.getByText('Показано: 3 из 5', { exact: true })).toBeVisible()
   await selectFilter(page, 'statusLabel', 'Активирован')
   await expect(page.getByText('Показано: 2 из 5', { exact: true })).toBeVisible()
+  await expect.poll(() => Object.keys(JSON.parse(new URL(page.url()).searchParams.get('userFilters') ?? '{}')).sort()).toEqual(['roleLabel', 'statusLabel'])
+  const shared = page.url()
+  const other = await page.context().newPage()
+  try {
+    await other.goto(shared)
+    await expect(other.getByText('Показано: 2 из 5', { exact: true })).toBeVisible()
+  } finally { await other.close() }
+  await page.goBack()
+  await expect(page.getByText('Показано: 3 из 5', { exact: true })).toBeVisible()
+  await page.goForward()
+  await expect(page).toHaveURL(shared)
+  await expect(page.getByText('Показано: 2 из 5', { exact: true })).toBeVisible()
   await selectFilter(page, 'activityLabel', 'Был(а) на сайте')
   await expect(page.getByText('Показано: 1 из 5', { exact: true })).toBeVisible()
   await search.fill('Монтажник')

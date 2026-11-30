@@ -2,8 +2,9 @@ import { describe, expect, it, vi } from 'vitest'
 
 import type { WeldJoint } from '@/db/schema'
 import type { WeldRow } from '@/lib/dispatcher-types'
+import { JOURNAL_INLINE_FIELDS } from '@/lib/journal-inline-edit'
 import { LNK_METHODS } from '@/lib/report-config'
-import { buildWeldBatchUpdatePayload, toDbInsert, updateWeldJointsInBatches, WELD_BATCH_UPDATE_SET } from '@/server/weld-persistence'
+import { buildWeldBatchUpdatePayload, isJournalFieldOnlyChange, toDbInsert, updateWeldJointsInBatches, WELD_BATCH_UPDATE_SET } from '@/server/weld-persistence'
 import { getPrimaryPstoCyclePersistenceValues } from '@/server/psto-cycle-state'
 import * as weldStatus from '@/lib/weld-status'
 
@@ -131,6 +132,25 @@ describe('recorded control history persistence opt-in', () => {
       'tvmtRequest', 'tvmtRequestDate', 'tvmtResult', 'tvmtConclusion', 'tvmtConclusionDate'] as const) {
       expect(payload[key], key).toBe(record[key])
     }
+  })
+})
+
+describe('historical document sync after a full card save', () => {
+  const previous = { id: 1, createdAt: new Date('2026-11-01'), weldingUpdatedAt: null } as WeldJoint
+  const updated = { ...previous, createdAt: new Date(previous.createdAt.getTime()), updatedAt: new Date(), weldingUpdatedAt: new Date() }
+
+  it('permits every journal field when only that field and the welding save stamps changed', () => {
+    for (const field of JOURNAL_INLINE_FIELDS) {
+      expect(isJournalFieldOnlyChange(previous, { ...updated, [field]: 'changed' }), field).toBe(true)
+    }
+    expect(isJournalFieldOnlyChange(previous, updated)).toBe(false)
+  })
+
+  it.each([
+    { weldDate: '2026-11-01' }, { finalStatus: 'годен' }, { lineProgramId: 17 },
+    { pstoRequest: 'Заявка' }, { layeredControlAssigned: true }, { lnkUpdatedAt: new Date() },
+  ])('uses full sync for an effective change outside the submitted journal field, %j', otherChange => {
+    expect(isJournalFieldOnlyChange(previous, { ...updated, isometry: 'new', ...otherChange })).toBe(false)
   })
 })
 

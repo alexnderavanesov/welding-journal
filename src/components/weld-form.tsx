@@ -1,3 +1,4 @@
+import { useWorkspaceNavigationGuard, useWorkspaceParam } from '@/lib/workspace-navigation'
 import { WorkClosureEditor } from './work-closure-editor'
 import { previewControlRequestRemoval } from '@/server/weld-mutations-api'
 import { getClearedControlAssignments } from '@/lib/control-assignment-request-removal'
@@ -7,7 +8,7 @@ import { isTopModalDialog } from '@/lib/modal-layer'
 import { ConfirmActionDialog } from './confirm-action-dialog'
 import { getControlAssignmentCancellations } from '@/lib/control-assignment-history'
 import { AlertTriangle, CheckCircle2 } from 'lucide-react'
-import { useEffect, useMemo, useRef, useState } from 'react'
+import { useCallback, useEffect, useMemo, useReducer, useRef, useState, type SetStateAction } from 'react'
 import { LargeDialogShell } from '@/components/large-dialog-shell'
 import { Button } from '@/components/ui/button'
 import { WeldFormFooter } from '@/components/weld-form-footer'
@@ -96,14 +97,18 @@ export function WeldForm({
   const checkingRef = useRef(false)
   const [confirmationText, setConfirmationText] = useState('')
   const [cancellationDraft, setCancellationDraft] = useState<(WeldInput & { controlRequestRemovalToken?: string }) | null>(null)
-  const [draft, setDraft] = useState<WeldInput>(value)
+  const [{ draft, edited }, updateDraft] = useReducer(changeFormDraft, value, draft => ({ draft, edited: new Map() }))
+  const setDraft = useCallback((next: SetStateAction<WeldInput>) => updateDraft({ next, manual: false }), [])
+  const setUserDraft = useCallback((next: SetStateAction<WeldInput>) => updateDraft({ next, manual: true }), [])
   const latestDraft = useRef(draft); latestDraft.current = draft
   const otherSettings = useOtherSettings()
   const saveCheckSettings = useSaveCheckSettings()
   const systemIndexSettings = useSystemIndexSettings()
   const systemWdiEnabled = isSystemWdiMode(otherSettings)
   const [collapsedSections, setCollapsedSections] = useState<Set<string>>(() => new Set())
-  const [activeTab, setActiveTab] = useState<WeldFormTab>(() => getWeldFormTabForField(focusField))
+  const [activeTab, setActiveTab] = useWorkspaceParam<WeldFormTab>('editTab',
+    value.id && closureAccess ? ['joint', 'control', 'weldingMaterials', 'testing', 'closures'] : ['joint', 'control', 'weldingMaterials', 'testing'],
+    getWeldFormTabForField(focusField))
   const [openedClosureJoint, setOpenedClosureJoint] = useState<number>()
   const contentRef = useRef<HTMLDivElement | null>(null)
   const fieldRefs = useRef<Partial<Record<WeldFieldKey, HTMLInputElement | HTMLSelectElement | HTMLButtonElement | null>>>({})
@@ -129,6 +134,12 @@ export function WeldForm({
     () => getWeldFormFieldStatusKeys(draft, value, fieldsByGroup, isEditing),
     [draft, fieldsByGroup, isEditing, value],
   )
+  const dirty = edited.size > 0
+  const shouldKeepDraft = () => busy || (dirty && !window.confirm('Закрыть карточку и потерять несохранённые изменения?'))
+  useWorkspaceNavigationGuard(dirty || busy, (current, next) =>
+    (current.pathname !== next.pathname || ['editor','field'].some(key => current.searchParams.get(key) !== next.searchParams.get(key))) && shouldKeepDraft())
+  const closeEditor = () => { if (!shouldKeepDraft()) onCancel() }
+
   const resolvedStampSelectOptions = useMemo(
     () => resolveStampSelectOptions(stampSelectOptions, validationDraft),
     [stampSelectOptions, validationDraft],
@@ -238,7 +249,6 @@ export function WeldForm({
 
   useEffect(() => {
     if (!focusField) return
-    setActiveTab(getWeldFormTabForField(focusField))
 
     const focusedSection = fieldsByGroup.find((group) => group.fields.some((field) => field.key === focusField))?.section
     if (focusedSection) {
@@ -292,8 +302,8 @@ export function WeldForm({
   }, [draft, otherSettings, systemWdiEnabled])
 
   useEffect(() => {
-    setActiveTab(getWeldFormTabForField(focusField))
-  }, [value.id, focusField])
+    if (activeTab === 'closures' && value.id && closureAccess) setOpenedClosureJoint(value.id)
+  }, [activeTab, value.id, closureAccess])
 
   function toggleSection(section: string) {
     setCollapsedSections((current) => {
@@ -308,7 +318,7 @@ export function WeldForm({
   }
 
   return (
-    <LargeDialogShell onEscape={onCancel} escapeDisabled={busy} ariaLabel={isEditing ? 'Редактирование стыка' : 'Новый стык'}
+    <LargeDialogShell onEscape={closeEditor} escapeDisabled={busy} ariaLabel={isEditing ? 'Редактирование стыка' : 'Новый стык'}
       maxWidthClassName="max-w-[min(1500px,96vw)]"
       maxHeightClassName="h-[calc(100dvh-2rem)] max-h-[96vh]"
       overlayClassName={elevated ? 'z-[110] bg-slate-950/30 py-4' : 'z-[70] bg-slate-950/20 py-4'}
@@ -316,7 +326,7 @@ export function WeldForm({
       panelClassName="bg-slate-50"
       returnPageScrollPosition={returnPageScrollPosition}
     >
-      <WeldFormHeader draft={draft} isEditing={isEditing} onCancel={onCancel} />
+      <WeldFormHeader draft={draft} isEditing={isEditing} onCancel={closeEditor} />
 
       <div ref={contentRef} className="min-h-0 flex-1 overflow-y-auto px-6 pb-6 pt-0">
         <WeldFormSections
@@ -332,7 +342,8 @@ export function WeldForm({
           systemWdiEnabled={systemWdiEnabled}
           fieldRefs={fieldRefs}
           onToggleSection={toggleSection}
-          setDraft={setDraft}
+          setDraft={setUserDraft}
+          setDerivedDraft={setDraft}
           showClosures={!!value.id && !!closureAccess}
           activeTab={activeTab}
           onActiveTabChange={tab => {
@@ -380,12 +391,32 @@ export function WeldForm({
           : undefined}
         fieldStatusCount={fieldStatusKeys.size}
         fieldStatusLabel={fieldStatusLabel}
-        onCancel={onCancel}
+        onCancel={closeEditor}
         onSave={handleSave}
       />}
       {cancellationDraft ? <ConfirmActionDialog title="Сохранить изменения назначений?" tone="warning" description={confirmationText} confirmLabel="Подтвердить и сохранить" cancelLabel="Вернуться к редактированию" onClose={() => setCancellationDraft(null)} onConfirm={() => { setCancellationDraft(null); onSave(withCalculatedFinalStatus(cancellationDraft)) }} /> : null}
     </LargeDialogShell>
   )
+}
+
+type DraftState = { draft: WeldInput; edited: Map<keyof WeldInput, unknown> }
+
+function changeFormDraft(state: DraftState, { next, manual }: { next: SetStateAction<WeldInput>; manual: boolean }): DraftState {
+  const draft = typeof next === 'function' ? next(state.draft) : next
+  if (draft === state.draft) return state
+  if (!manual && !state.edited.size) return { ...state, draft }
+  const edited = new Map(state.edited)
+  if (manual) {
+    const remember = (key: keyof WeldInput) => {
+      if (!edited.has(key) && !areWeldFormValuesEqual(state.draft[key], draft[key])) edited.set(key, state.draft[key])
+    }
+    for (const key of Object.keys(draft) as (keyof WeldInput)[]) remember(key)
+    for (const key of Object.keys(state.draft) as (keyof WeldInput)[]) if (!(key in draft)) remember(key)
+  }
+  // Undoing an edit must compare with what the operator actually saw,
+  // including defaults already supplied by the line program.
+  for (const [key, original] of edited) if (areWeldFormValuesEqual(original, draft[key])) edited.delete(key)
+  return { draft, edited }
 }
 
 export function getWeldFormFieldStatusKeys(

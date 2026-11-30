@@ -7,15 +7,16 @@ import { LINE_PROGRAM_OVERVIEW_CACHE_PREFIX, writeDerivedCalculationCache } from
 
 export const LINE_PROGRAM_OVERVIEW_CACHE_READ_BATCH_SIZE = 500
 export const MAX_LINE_PROGRAM_OVERVIEW_CACHE_PAYLOAD_BYTES = 256 * 1024
-export type LineProgramOverviewCacheLine = Pick<LineProgramRecord, 'id' | 'version' | 'projectTitle' | 'subtitleCode' | 'line'>
+export type LineProgramOverviewCacheLine = Pick<LineProgramRecord, 'id' | 'version' | 'projectTitle' | 'subtitleCode' | 'line' | 'family'>
 export type CachedLineProgramOverview = {
+  family?: 'supports'
   identityKey: string
   lineId: number
   version: string
   overviewPayload: { overview: LineProgramOverview; searchStamps: string[] }
 }
 
-const cacheKey = (lineId: number) => `${LINE_PROGRAM_OVERVIEW_CACHE_PREFIX}${lineId}`
+const cacheKey = (lineId: number, family?: 'supports') => `${LINE_PROGRAM_OVERVIEW_CACHE_PREFIX}${family ? 'supports:' : ''}${lineId}`
 // This module can be traversed by the browser build before server-call pruning.
 // Use the standard UTF-8 encoder, not a top-level Node builtin import.
 const utf8ByteLength = (value: string) => new TextEncoder().encode(value).byteLength
@@ -33,7 +34,7 @@ export async function readLineProgramOverviewCache(
   const unique = [...new Map(lines.map(line => [line.id, line])).values()]
   for (let offset = 0; offset < unique.length; offset += LINE_PROGRAM_OVERVIEW_CACHE_READ_BATCH_SIZE) {
     const batch = unique.slice(offset, offset + LINE_PROGRAM_OVERVIEW_CACHE_READ_BATCH_SIZE)
-    const expected = new Map(batch.map(line => [cacheKey(line.id), line]))
+    const expected = new Map(batch.map(line => [cacheKey(line.id, line.family), line]))
     const stored = await tx.select({ cacheKey: derivedCalculationCache.cacheKey, payload: derivedCalculationCache.payload })
       .from(derivedCalculationCache).where(and(eq(derivedCalculationCache.sourceRevision, sourceRevision),
         inArray(derivedCalculationCache.cacheKey, [...expected.keys()])))
@@ -43,7 +44,7 @@ export async function readLineProgramOverviewCache(
       try {
         const entry: unknown = JSON.parse(row.payload)
         if (!isCachedOverview(entry) || entry.namespace !== LINE_PROGRAM_OVERVIEW_CACHE_PREFIX ||
-          entry.lineId !== line.id || entry.version !== line.version || entry.identityKey !== getLineProgramIdentityKey(line)) continue
+          entry.lineId !== line.id || entry.family !== line.family || entry.version !== line.version || entry.identityKey !== getLineProgramIdentityKey(line)) continue
         const { namespace: _namespace, ...value } = entry
         hits.set(line.id, value)
       } catch { /* Corrupt display cache is a miss; never repair inside the snapshot. */ }
@@ -59,12 +60,12 @@ export async function writeLineProgramOverviewCache(sourceRevision: number, entr
     if (!isCachedOverview(entry)) return []
     const payload = JSON.stringify({
       namespace: LINE_PROGRAM_OVERVIEW_CACHE_PREFIX,
-      identityKey: entry.identityKey, lineId: entry.lineId, version: entry.version,
+      identityKey: entry.identityKey, lineId: entry.lineId, version: entry.version, family: entry.family,
       overviewPayload: entry.overviewPayload,
     })
     // A cache admission limit, not a feature limit: callers keep the full result.
     return utf8ByteLength(payload) > MAX_LINE_PROGRAM_OVERVIEW_CACHE_PAYLOAD_BYTES
-      ? [] : [{ cacheKey: cacheKey(entry.lineId), payload }]
+      ? [] : [{ cacheKey: cacheKey(entry.lineId, entry.family), payload }]
   }), 'line-overviews')
 }
 
@@ -74,7 +75,8 @@ const isCount = (value: unknown) => typeof value === 'number' && Number.isFinite
 
 function isCachedOverview(value: unknown): value is CacheEnvelope {
   if (!isObject(value) || !Number.isSafeInteger(value.lineId) || Number(value.lineId) <= 0 ||
-    typeof value.version !== 'string' || !value.version || typeof value.identityKey !== 'string' || !isObject(value.overviewPayload)) return false
+    (value.family !== undefined && value.family !== 'supports') || typeof value.version !== 'string' || !value.version ||
+    typeof value.identityKey !== 'string' || !isObject(value.overviewPayload)) return false
   // The explicit envelope identity, not a parsed cache key, drives retention.
   try {
     const parts: unknown = JSON.parse(value.identityKey)

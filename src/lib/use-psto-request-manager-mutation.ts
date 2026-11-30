@@ -1,9 +1,9 @@
 import { useMutation, useQueryClient } from '@tanstack/react-query'
-import { type PstoRequestManagerAction } from '@/lib/psto-field-updates'
+import type { PstoRequestManagerVariables } from '@/lib/psto-report-action-types'
 import { PSTO_GENERATED_HIGHLIGHT_FIELDS } from '@/lib/psto-report-mutation-highlight-fields'
 import { loadRequestConclusionSettings } from '@/lib/request-conclusion-settings'
 import { isSystemDocumentNameForRows } from '@/lib/system-document-types'
-import { scheduleWeldDataRefresh } from '@/lib/weld-query-utils'
+import { PSTO_WORKFLOW_REQUEST_OPTIONS_QUERY_KEY, PSTO_WORKFLOW_ROWS_QUERY_KEY, scheduleWeldDataRefresh } from '@/lib/weld-query-utils'
 import type { WeldRow } from '@/lib/dispatcher-types'
 import type { UsePstoReportMutationsOptions } from '@/lib/psto-report-mutation-types'
 import { isSameRequestDocument } from '@/lib/request-document-identity'
@@ -25,12 +25,8 @@ export function usePstoRequestManagerMutation({
       requestDate,
       nextRequestName,
       action,
-    }: {
-      requestName: string
-      requestDate: string
-      nextRequestName?: string
-      action: PstoRequestManagerAction
-    }) => {
+      expectedVersions,
+    }: PstoRequestManagerVariables) => {
       const currentName = requestName.trim()
       const renamedName = nextRequestName?.trim() ?? ''
       if (!currentName) throw new Error('Выберите заявку ПСТО')
@@ -73,7 +69,7 @@ export function usePstoRequestManagerMutation({
           requestDate,
           nextRequestName: renamedName,
           action,
-          expectedVersions: requestRows.map((row) => ({
+          expectedVersions: expectedVersions ?? requestRows.map((row) => ({
             id: row.id,
             version: String(row.rowVersion ?? ''),
           })),
@@ -97,8 +93,13 @@ export function usePstoRequestManagerMutation({
       scheduleWeldDataRefresh(queryClient, { upsertRows: savedRows })
       onWorkflowCorrectionSaved?.()
     },
-    onError: (error) => {
+    onError: async (error, variables) => {
       setMessage((error as Error).message)
+      if (variables.action === 'delete') await Promise.all(
+        [PSTO_WORKFLOW_REQUEST_OPTIONS_QUERY_KEY, PSTO_WORKFLOW_ROWS_QUERY_KEY].map(queryKey =>
+          queryClient.invalidateQueries({ queryKey, type: 'active' }),
+        ),
+      )
     },
   })
 }

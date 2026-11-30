@@ -31,6 +31,14 @@ describe('dispatcher metrics use achievable debt and the matching control percen
     expect(screen.getByText('Контроль').parentElement).toHaveTextContent('Контроль30%')
   })
 
+  it.each([['common', 15], ['pvk', 80]] as const)('uses the support quota for %s in expanded details', (kind, percent) => {
+    const support: WeldRow = { ...rows[9], joint: 'ОП-10', connectionType: 'Т1',
+      supportUzkControlPercent: 15, supportPvkControlPercent: 80 }
+    const task = buildPercentageLineControlTasks([support]).find(task => (task.demandKind ?? 'common') === kind)!
+    render(<DispatcherTaskDetails task={task} />)
+    expect(screen.getByText('Контроль').parentElement).toHaveTextContent(`Контроль${percent}%`)
+  })
+
   it('leaves no missing task when the two available joints have been assigned', () => {
     const assigned = rows.map(row => row.id > 8 ? { ...row, hasRk: 'да', hasPvk: 'да' } : row)
     expect(buildPercentageLineControlTasks(assigned).filter(task => task.issue === 'missing')).toEqual([])

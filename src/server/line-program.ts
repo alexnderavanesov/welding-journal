@@ -282,12 +282,11 @@ export async function loadLineProgramSection(data: ProgramSectionRequest) {
 async function loadCachedLineProgramOverviews(
   db: Pick<SystemDocumentSequenceTransaction, 'select'>, lines: LineProgramRecord[], revision: number,
 ) {
-  if (lines.some(line => line.family === 'supports')) return { rows: await loadLineProgramOverviews(db, lines), cacheEntries: [] as CachedLineProgramOverview[] }
   const cached = await readLineProgramOverviewCache(db, revision, lines)
   const computed = await loadLineProgramOverviews(db, lines.filter(line => !cached.has(line.id)))
   const byId = new Map(computed.map(line => [line.id, line]))
   const cacheEntries: CachedLineProgramOverview[] = computed.map(line => ({
-    identityKey: getLineProgramIdentityKey(line), lineId: line.id, version: line.version,
+    identityKey: getLineProgramIdentityKey(line), lineId: line.id, version: line.version, family: line.family,
     overviewPayload: { overview: line.overview, searchStamps: line.searchStamps },
   }))
   const rows = lines.map(line => {

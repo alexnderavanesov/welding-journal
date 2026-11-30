@@ -13,6 +13,28 @@ import { loadDuplicateControlCandidatePage, loadDuplicateControlCandidateRowsByI
 const project = 'E2E workflow coherent source'
 test.afterEach(() => cleanupLineProgramProjects([project]))
 
+test('joint picture keeps the legacy scope and orders full namesake records after selecting members', async () => {
+  const { target, legacyVisible } = await withLineProgramFixture(async db => {
+    const lines = ['A B', 'ab', 'A\tB', 'AB', 'AB', 'A\uFEFFB', 'AB', 'OTHER']
+    const joints = ['S12', 's12', 'S12', 'S12R1', 'S12Y2', 'S12W1', 'S123', 'S12W2']
+    const dates = ['2026-09-03', '2026-09-02', '2026-09-01', null, null, null, null, null]
+    const inserted = await db.query<{ id: number; joint: string; weld_date: string }>(`insert into weld_joints
+      (project_title, line, joint, weld_date, officiality)
+      select $1, line, joint, date, case when pos in (2,3) then 'неофициальный' else 'действующий' end
+      from unnest($2::text[], $3::text[], $4::date[]) with ordinality as r(line,joint,date,pos)
+      returning id, joint, weld_date`, [project, lines, joints, dates])
+    const { rows: [legacy] } = await db.query<{ visible: boolean }>(
+      "select lower(regexp_replace($1::text, '\\s+', '', 'g')) = 'ab' as visible", [lines[5]])
+    return { target: inserted.rows[0].id, legacyVisible: legacy.visible }
+  })
+  const result = await asE2eOwner(listWeldJointChain, 'welding.view')({ data: { id: target } })
+  expect(result.rows.map(row => [row.joint, row.weldDate])).toEqual([
+    ['S12', '2026-09-01'], ['s12', '2026-09-02'], ['S12', '2026-09-03'],
+    ['S12R1', null], ...(legacyVisible ? [['S12W1', null]] : []), ['S12Y2', null],
+  ])
+  expect(result.record?.id).toBe(target)
+})
+
 for (const workflow of ['LNK', 'PSTO', 'duplicate-page', 'duplicate-selected', 'selected', 'card', 'chain', 'snapshot-page', 'context'] as const) for (const action of ['change', 'delete'] as const) {
   test(`${workflow}: ${action} between source and relations cannot mix workflow histories`, async () => {
     const id = await withLineProgramFixture(async db => {

@@ -59,7 +59,16 @@ test('composition uses exact document membership in every automatic registry, cl
   for (const tab of tabs) {
     await page.getByRole('button', { name: tab, exact: true }).click()
     const grid = page.locator('[data-document-history-grid]')
+    // The unfiltered fixture can have exactly the same count and cell text.
+    // Copy only after the server has returned the requested filter.
+    const filtered = page.waitForResponse(response => {
+      if (!/^(listSystemDocumentHistoryGrid|listRemoteGeneratedDocumentHistoryGrid)_/.test(rpcName(response.url()))) return false
+      const { data } = deserializeRpcPayload(response.request().postData()!) as { data: { search?: string; cells?: unknown } }
+      return data.search === 'COMPOSITION-' && !data.cells
+    })
     await grid.getByRole('textbox', { name: 'Поиск документов', exact: true }).fill('COMPOSITION-')
+    expect((await filtered).ok()).toBe(true)
+    await expect(grid.locator('.document-grid-frame')).not.toHaveAttribute('data-journal-updating', '')
     const count = tab === 'Заключения ЛНК' ? 4 : tab.startsWith('Послойный') ? 2 : 1
     await expect(grid.getByText(`Найдено: ${count}`, { exact: true })).toBeVisible()
     await revealDocumentColumn(page, 'jointComposition')

@@ -1,3 +1,5 @@
+import { useReportScreenLocation, workspaceRecordId } from '@/lib/use-report-screen-location'
+import { useWorkspaceNavigationGuard, useWorkspaceParam } from '@/lib/workspace-navigation'
 import { getPstoProgramState } from '@/lib/psto-chain-policy'
 import { createContext, useContext, useEffect, useMemo, useState } from 'react'
 import type { ColDef, ICellRendererParams } from 'ag-grid-community'
@@ -67,7 +69,9 @@ export function PstoLineProgramDialog({
 }: PstoLineProgramDialogProps) {
   const queryClient = useQueryClient()
   const [filters, setFilters] = useState<Record<string, string>>({})
-  const [exceptionsOpen, setExceptionsOpen] = useState(false)
+  const [programTab, setProgramTab] = useWorkspaceParam('programTab', ['lines','exceptions'] as const, 'lines', { clear: ['lineId','exception'] })
+  const exceptionsOpen = programTab === 'exceptions'
+  const setExceptionsOpen = (open: boolean) => setProgramTab(open ? 'exceptions' : 'lines')
   const [exceptionsBusy, setExceptionsBusy] = useState(false)
   const [page, setPage] = useState(1)
   const [pageSize, setPageSize] = useState(25)
@@ -127,7 +131,6 @@ export function PstoLineProgramDialog({
     if (!open) return
     tracePstoProgram('mounted')
     setFilters({})
-    setExceptionsOpen(false)
     setPage(1)
     setPageSize(25)
     setView({ type: 'list' })
@@ -152,7 +155,6 @@ export function PstoLineProgramDialog({
     const next = new Set(current); if (move) next.add(rowId); else next.delete(rowId); return next
   })
 
-  if (!open) return null
 
   const closeDisabled = previewMutation.isPending || saveMutation.isPending || exceptionsBusy
   const handleClose = () => {
@@ -187,6 +189,30 @@ export function PstoLineProgramDialog({
     setView({ type: action, line })
     previewMutation.mutate(toIdentity(line))
   }
+  useReportScreenLocation(['lineId'], {
+    lineId: (view.type === 'assign' || view.type === 'reactivate') && view.line.lineId ? String(view.line.lineId) : null,
+  }, open && !exceptionsOpen, async (params, signal) => {
+    previewMutation.reset()
+    setView({ type: 'list' })
+    setTransferRowIds(new Set())
+    const raw = params.get('lineId')
+    if (!raw) return
+    const id = workspaceRecordId(raw)
+    try {
+      const result = id && await listPstoLineAssignmentPage({ signal, data: { lineId: id } })
+      if (signal.aborted) return
+      const line = result && result.rows.find(item => item.lineId === id)
+      if (!line) { onSaved([], 'Линия по этой ссылке больше не доступна.'); return }
+      const state = getPstoProgramState(line)
+      if (state === 'cancelled') openReactivate(line)
+      else if (state !== 'assigned') openAssign(line)
+      else onSaved([], 'ПСТО на эту линию уже назначена.')
+    } catch { if (!signal.aborted) onSaved([], 'Не удалось открыть назначение линии.') }
+  })
+  useWorkspaceNavigationGuard(saveMutation.isPending || transferRowIds.size > 0 || Boolean(cancellationBasis), (from, to) =>
+    (from.pathname !== to.pathname || ['lineId', 'panel', 'programTab'].some(key => from.searchParams.get(key) !== to.searchParams.get(key)))
+    && (saveMutation.isPending || !window.confirm('Закрыть несохранённые изменения назначения ПСТО?')))
+  if (!open) return null
   const submitAssignment = () => {
     if (
       (view.type !== 'assign' && view.type !== 'reactivate') ||

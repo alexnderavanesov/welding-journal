@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest'
 
 import { getDispatcherTaskCode, getDispatcherTaskTypeLabel } from '@/lib/dispatcher-settings'
-import { getRepeatedJointTaskTitle } from '@/lib/dispatcher-text'
+import { getRepeatedJointTaskDetails, getRepeatedJointTaskDetailsHeading, getRepeatedJointTaskTitle } from '@/lib/dispatcher-text'
 import {
   buildControlHistoryCheckTasks,
   buildLnkResultRuleCheckTasks,
@@ -10,12 +10,50 @@ import {
   buildLnkChronologyCheckTasks,
   buildPrimaryLnkStageDebtSystemWarnings,
   buildPstoChronologyCheckTasks,
+  buildSupportJointCheckTasks,
   buildWelderStampCompatibilityCheckTasks,
 } from '@/lib/repeated-joint-check-tasks'
+import { buildJointNextActions } from '@/lib/joint-next-actions'
+import { buildDuplicateJointCheckTasks } from '@/lib/repeated-joint-duplicate-tasks'
 import type { WeldRow } from '@/lib/dispatcher-types'
 import { DEFAULT_CONTROL_PROCESS_SETTINGS } from '@/lib/control-process-settings'
 
 describe('dispatcher data quality tasks', () => {
+  it('identifies the support in the card, details and next action for СП-13', () => {
+    const support = row({ joint: 'ОП-2/2', connectionType: 'Т1', hasRk: 'да', weldDate: '2026-07-01' })
+    const [task] = buildSupportJointCheckTasks([support])
+    expect(getRepeatedJointTaskTitle(task).type).toBe('Проверить параметры опоры')
+    expect(getRepeatedJointTaskDetails(task)).toContain('РК')
+    expect(getRepeatedJointTaskDetails({ ...task, details: undefined })).not.toMatch(/цепочк/i)
+    expect(buildJointNextActions(support, [task])).toContainEqual(expect.objectContaining({
+      title: 'СП-13 · Проверить параметры опоры', description: getRepeatedJointTaskDetails(task),
+    }))
+  })
+
+  it('uses the full matching repair number for a possible duplicate', () => {
+    const [task] = buildDuplicateJointCheckTasks([row({ joint: 'F1R2' }), row({ id: 2, joint: 'F1R2' })])
+    expect(getRepeatedJointTaskTitle(task).joint).toBe('F1R2')
+    expect(getRepeatedJointTaskDetailsHeading(task)).toContain('F1R2')
+    expect(getRepeatedJointTaskDetails(task)).toContain('F1R2')
+  })
+
+  it('describes missing PSTO results without claiming the assignment is disabled', () => {
+    const [task] = buildControlHistoryCheckTasks([row({ pstoRequired: 'да', pstoDate: '2026-07-01' })])
+    expect(getDispatcherTaskCode(task)).toBe('СП-11')
+    expect(getRepeatedJointTaskDetails(task)).toContain('«проведено»')
+    expect(getRepeatedJointTaskDetails(task)).not.toContain('назначение контроля выключено')
+  })
+
+  it('names only recorded primary results alongside unfinished pre-TO control', () => {
+    const base = row({ preHeatTreatmentRequired: true, pstoRequired: 'да', pstoResult: 'проведено',
+      hasVik: 'да', hasRk: 'да', vikResult: 'годен' })
+    const [mixed] = buildPrimaryLnkStageDebtSystemWarnings([base])
+    expect(mixed.details).toContain('по методам ВИК, но')
+    const [pstoOnly] = buildPrimaryLnkStageDebtSystemWarnings([{ ...base, vikResult: null }])
+    expect(pstoOnly.details).toContain('фактические данные ПСТО или ТВМТ')
+    expect(pstoOnly.details).not.toMatch(/ожидает ТВМТ|ожидает заявк[уи] ТВМТ/i)
+  })
+
   it('moves LNK control-before-weld chronology into one DЗ-20 task and does not emit DЗ-16', () => {
     const tasks = buildLnkChronologyCheckTasks([
       row({
@@ -52,7 +90,7 @@ describe('dispatcher data quality tasks', () => {
     expect(pendingWarnings).toHaveLength(1)
     expect(getDispatcherTaskCode(pendingWarnings[0])).toBe('СП-06')
     expect(getDispatcherTaskTypeLabel(pendingWarnings[0])).toBe('Последовательность этапов')
-    expect(getRepeatedJointTaskTitle(pendingWarnings[0]).type).toBe('Предыдущие этапы пропущены')
+    expect(getRepeatedJointTaskTitle(pendingWarnings[0]).type).toBe('Подтвердить предыдущие этапы контроля')
     expect(pendingWarnings[0].details).toContain('уже внесены данные результата основного НК по методам ВИК')
     expect(pendingWarnings[0].details).toContain('Подтвердите этапы после получения фактических данных')
     expect(pendingWarnings[0].details).not.toContain('фиктивные документы')
@@ -299,7 +337,13 @@ describe('dispatcher data quality tasks', () => {
 
     expect(tasks).toHaveLength(1)
     expect(getDispatcherTaskCode(tasks[0])).toBe('СП-10')
+    expect(getRepeatedJointTaskTitle(tasks[0]).type).toBe('Проверить основание повторной ПСТО')
+    expect(getRepeatedJointTaskDetailsHeading(tasks[0])).toContain('Проверить основание повторной ПСТО')
+    expect(getRepeatedJointTaskDetails({ ...tasks[0], details: undefined })).not.toContain('нарушен порядок дат')
     expect(tasks[0].details).toContain('без негодной ТВМТ предыдущего цикла')
+    expect(tasks[0].rootCauseActions?.[0]).toMatchObject({
+      label: 'Проверить результат ТВМТ цикла №1', target: { sequence: 1, stage: 'tvmtResult' },
+    })
   })
 
   it('separates SP-04 chronology from SP-03 incompleteness without auditing an optional name format', () => {
@@ -309,6 +353,7 @@ describe('dispatcher data quality tasks', () => {
 
     expect(tasks).toHaveLength(2)
     expect(tasks.map(getDispatcherTaskCode)).toEqual(['СП-04', 'СП-03'])
+    expect(getRepeatedJointTaskTitle(tasks[0]).type).toBe('Проверить даты стыка')
     expect(tasks[0].details).toContain('позже сегодняшней даты')
     expect(tasks[1].details).toContain(
       'при заполненной дате сварки не указаны группа материалов, тип соединения и способ сварки',

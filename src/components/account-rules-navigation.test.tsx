@@ -9,7 +9,7 @@ vi.mock('@/lib/security-context', () => ({
   useAccess: () => ({ identity: { id: 'reader', name: 'Читатель', title: '', email: 'reader@local.invalid', role: 'user', revision: 1 }, refresh: vi.fn(), can: () => false }),
 }))
 vi.mock('@tanstack/react-query', () => ({ useQueryClient: () => ({ invalidateQueries: vi.fn(), clear: vi.fn() }) }))
-vi.mock('@tanstack/react-router', () => ({ useNavigate: () => vi.fn() }))
+vi.mock('@tanstack/react-router', async importOriginal => ({ ...await importOriginal<typeof import('@tanstack/react-router')>(), useNavigate: () => vi.fn() }))
 vi.mock('./app-sidebar', () => ({ AppSidebar: () => null }))
 vi.mock('./account-users-panel', () => ({ UsersPanel: users, accountRoleLabel: () => 'Пользователь' }))
 vi.mock('./system-rules-page', () => ({ SystemRulesPage: () => <p>Таблица соединений</p> }))

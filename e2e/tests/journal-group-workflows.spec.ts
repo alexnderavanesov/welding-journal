@@ -258,7 +258,12 @@ test('сохранение поля группировки и фильтра: с
   })
   const edited = rows.find(row => row.joint === 'F0002')!, remaining = rows.find(row => row.joint === 'F0001')!
   const errors: string[] = []
+  const prompts: string[] = []
   page.on('pageerror', error => errors.push(error.message))
+  page.on('dialog', async dialog => {
+    prompts.push(dialog.message())
+    await dialog.dismiss()
+  })
   await openProject(page, EDIT_PROJECT, 3)
   await groupBy(page, 'isometry')
   await filterIsometry(page, 'GROUP-A')
@@ -290,6 +295,8 @@ test('сохранение поля группировки и фильтра: с
   await editJournalJoint(page, remaining.id)
   await expect(editor.getByRole('textbox', { name: 'Стык', exact: true })).toHaveValue('F0001')
   await editor.getByRole('button', { name: 'Отмена', exact: true }).click()
+  expect(prompts).toEqual([])
+  await expect(editor).toBeHidden()
   await filterIsometry(page, null)
   await expect(page.getByText('Найдено: 3', { exact: true })).toBeVisible()
   const groupB = page.locator('.ag-row-group:not(.ag-opacity-zero)').filter({ has: page.getByText('GROUP-B', { exact: true }) })
@@ -302,6 +309,8 @@ test('сохранение поля группировки и фильтра: с
   await expect(editor.getByRole('textbox', { name: 'Изометрия', exact: true })).toHaveValue('GROUP-B')
   expect(await withE2eDatabase(async db => (await db.query('select isometry from weld_joints where id=$1', [edited.id])).rows[0].isometry)).toBe('GROUP-B')
   await editor.getByRole('button', { name: 'Отмена', exact: true }).click()
+  expect(prompts).toEqual([])
+  await expect(editor).toBeHidden()
   // Moving the last child removes its open store. The refresh must complete
   // without waiting for an event from that destroyed store or keeping its total.
   if (await groupA.getAttribute('aria-expanded') === 'false') await groupA.locator('.ag-group-contracted').click()

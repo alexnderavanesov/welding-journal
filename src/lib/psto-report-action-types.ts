@@ -7,6 +7,7 @@ import type { SaveCheckSettings } from '@/lib/save-check-settings'
 import type { RequestDocumentIdentity } from '@/lib/request-document-identity'
 import type { RequestConclusionSettings } from '@/lib/request-conclusion-settings'
 import type { SystemDocumentCreationGroup } from '@/lib/system-document-creation-plan'
+import type { WeldRowVersionTarget } from '@/lib/weld-row-version'
 
 export type RowWithId = WeldRow
 
@@ -28,8 +29,10 @@ export type PstoRequestManagerVariables = {
   requestName: string
   requestDate: string
   nextRequestName?: string
-  action: 'rename' | 'delete'
-}
+} & (
+  | { action: 'rename'; expectedVersions?: never }
+  | { action: 'delete'; expectedVersions: WeldRowVersionTarget[] }
+)
 
 export type PstoRequestCorrectionVariables = {
   record: RowWithId

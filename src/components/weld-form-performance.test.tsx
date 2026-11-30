@@ -11,6 +11,31 @@ import { ConfirmActionProvider } from '@/lib/confirm-action-context'
 vi.mock('@/lib/security-context', () => ({ useAccess: () => ({ can: () => true }), useSecurityGuard: () => ({ requireEditPassword: vi.fn() }) }))
 
 describe('weld form input performance', () => {
+  it('guards only operator edits after the line program supplies its defaults', async () => {
+    HTMLElement.prototype.scrollTo = vi.fn()
+    const identity = { projectTitle: 'Проект', subtitleCode: 'Шифр', line: 'L1' }
+    const client = new QueryClient({ defaultOptions: { queries: { retry: false } } })
+    client.setQueryData(['line-program', 'identity', identity], { ...identity, id: 9, groupName: 'A', category: 'II', weldControlPercent: '10' })
+    const confirm = vi.spyOn(window, 'confirm').mockReturnValue(false)
+    const close = vi.fn()
+    const form = render(<QueryClientProvider client={client}><WeldForm value={{ ...identity, id: 1, joint: 'F1' }} onSave={vi.fn()} onCancel={close} /></QueryClientProvider>)
+    try {
+      await waitFor(() => expect(screen.getByRole('textbox', { name: 'Группа трубопровода' })).toHaveValue('A'))
+      const cancel = screen.getByRole('button', { name: 'Отмена' })
+      fireEvent.click(cancel)
+      expect(close).toHaveBeenCalledTimes(1)
+      expect(confirm).not.toHaveBeenCalled()
+      const field = screen.getByRole('textbox', { name: 'Изометрия' })
+      fireEvent.change(field, { target: { value: 'ISO-1' } })
+      fireEvent.click(cancel)
+      expect(confirm).toHaveBeenCalledTimes(1)
+      expect(close).toHaveBeenCalledTimes(1)
+      fireEvent.change(field, { target: { value: '' } })
+      fireEvent.click(cancel)
+      expect(confirm).toHaveBeenCalledTimes(1)
+      expect(close).toHaveBeenCalledTimes(2)
+    } finally { confirm.mockRestore(); form.unmount() }
+  })
   it('selects the complete line identity and reopens choices without requiring a blur', () => {
     function Harness() {
       const [draft, setDraft] = useState<WeldInput>({ line: 'L1', isometry: 'KEEP' })

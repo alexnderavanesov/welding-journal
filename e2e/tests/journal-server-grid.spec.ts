@@ -248,7 +248,9 @@ test('journal keyboard loaded group: immediate checks and rapid toggles despite 
   await expect(first).not.toBeChecked()
   await expect(second).toBeChecked()
   await expect(group).toHaveJSProperty('indeterminate', true)
-  await page.unrouteAll({ behavior: 'wait' })
+  // Superseded count requests may already be cancelled while their test
+  // handlers are delayed. This context owns no requests for the next case.
+  await page.unrouteAll({ behavior: 'ignoreErrors' })
 })
 
 test('journal interaction: pointer menus do not preselect commands or create cell ranges', async ({ page }) => {
@@ -1456,8 +1458,10 @@ test('grouped browser wheel preserves horizontal input, page boundaries and filt
   // trace the wheel preceded the facet response, so there was nothing to scroll.
   await expect(values).toHaveAttribute('aria-busy', 'false')
   await expect(values.getByText('S0001', { exact: true })).toBeVisible()
-  const before = await page.evaluate(() => scrollY)
   await values.hover()
+  // Playwright can bring the popup into view to position the pointer.
+  // Measure the native wheel gesture starting at that actual position.
+  const before = await page.evaluate(() => scrollY)
   await page.mouse.wheel(0, 200)
   await expect.poll(() => values.evaluate(el => el.scrollTop)).toBeGreaterThan(100)
   expect(await page.evaluate(() => scrollY)).toBe(before)

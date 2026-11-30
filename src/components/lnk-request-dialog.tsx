@@ -1,3 +1,6 @@
+import { useWorkflowDraftNavigation, useWorkflowSelectionChanges } from '@/lib/use-workflow-draft-navigation'
+import { getLnkWorkflowRequestSummary } from '@/server/weld-read-api'
+import { useWorkspaceQueryValue, useWorkspaceUpdate, workspaceRecordId, useWorkspaceParam } from '@/lib/workspace-navigation'
 import { overflowTitle } from '@/lib/overflow-title'
 import { useEffect, useMemo, useRef, useState, type MouseEvent } from 'react'
 import { WorkflowDialogShell } from '@/components/workflow-dialog-shell'
@@ -116,7 +119,7 @@ export function LnkRequestDialog({
   selectedRows,
   requestNaming,
   requestDate,
-  requestExtensionOptions,
+  requestExtensionOptions: availableRequests,
   requestOptionsHasMore = false,
   initialMode,
   initialRequestKey,
@@ -141,10 +144,10 @@ export function LnkRequestDialog({
   onRequestSearchChange,
   onCandidateMethodsChange,
   onExistingRequestSearchChange,
-  onClearSelection,
-  onSetSelectedRows,
-  onToggleAllRows,
-  onToggleRow,
+  onClearSelection: applyClearSelection,
+  onSetSelectedRows: applySetSelectedRows,
+  onToggleAllRows: applyToggleAllRows,
+  onToggleRow: applyToggleRow,
   onOpenJournalRows,
   onOpenPstoHistory,
   onStageChange,
@@ -155,14 +158,49 @@ export function LnkRequestDialog({
   const requestConclusionSettings = useRequestConclusionSettings()
   const contextMenuRef = useRef<DialogContextMenuLayerHandle>(null)
   const requestDateInputRef = useRef<HTMLInputElement>(null)
+  const rowChanges = useWorkflowSelectionChanges(selectedIds)
+  const onClearSelection = rowChanges.track(applyClearSelection)
+  const onSetSelectedRows = rowChanges.track(applySetSelectedRows)
+  const onToggleAllRows = rowChanges.track(applyToggleAllRows)
+  const onToggleRow = rowChanges.track(applyToggleRow)
   const stableOnToggleRow = useStableEventCallback(onToggleRow)
-  const [submitMode, setSubmitMode] = useState<LnkRequestComposerMode>(initialMode)
-  const [existingRequestKey, setExistingRequestKey] = useState(initialRequestKey)
+  const [modeParam, setModeParam] = useWorkspaceParam('mode', ['new','add'] as const, initialMode === 'extend' ? 'add' : 'new', { clear: ['requestId'] })
+  const submitMode: LnkRequestComposerMode = modeParam === 'add' ? 'extend' : 'create'
+  const setSubmitMode = (next: LnkRequestComposerMode) => setModeParam(next === 'extend' ? 'add' : 'new')
+  const [localRequestKey, setExistingRequestKey] = useState(initialRequestKey)
+  const rawRequestId = useWorkspaceQueryValue('requestId')
+  const requestId = submitMode === 'extend' ? workspaceRecordId(rawRequestId ?? null) : null
+  const updateLocation = useWorkspaceUpdate()
+  const optionInList = requestId ? availableRequests.find(option => option.documentId === requestId) : undefined
+  const [linked, setLinked] = useState<{ id: number; option: LnkRequestExtensionOption | null }>()
+  useEffect(() => {
+    if (!requestId || optionInList) return
+    const controller = new AbortController()
+    void getLnkWorkflowRequestSummary({ signal: controller.signal, data: { documentId: requestId, limit: 1 } })
+      .then(result => {
+        if (!controller.signal.aborted) setLinked({ id: requestId, option: result.requestOptions.find(option => option.documentId === requestId) ?? null })
+      }, () => { if (!controller.signal.aborted) setLinked({ id: requestId, option: null }) })
+    return () => controller.abort()
+  }, [requestId, optionInList])
+  const addressed = optionInList ?? (linked?.id === requestId ? linked.option : null)
+  const requestExtensionOptions = useMemo(() => addressed && !optionInList
+    ? [addressed, ...availableRequests] : availableRequests, [addressed, availableRequests, optionInList])
+  const existingRequestKey = submitMode === 'extend' && rawRequestId ? addressed?.key ?? '' : localRequestKey
+  const initialAddressApplied = useRef(false)
+  useEffect(() => {
+    if (initialAddressApplied.current || rawRequestId || submitMode !== 'extend' || !initialRequestKey) return
+    const option = availableRequests.find(item => item.key === initialRequestKey)
+    if (!option) return
+    initialAddressApplied.current = true
+    if (option.documentId) updateLocation({ requestId: String(option.documentId) }, { replace: true })
+  }, [availableRequests, initialRequestKey, rawRequestId, submitMode, updateLocation])
   const [existingRequestSearch, setExistingRequestSearch] = useState('')
-  const [selectedMethods, setSelectedMethods] = useState(() => new Set(initialSelectedMethods))
+  const [selectedMethods, applySelectedMethods] = useState(() => new Set(initialSelectedMethods))
+  const methodChanges = useWorkflowSelectionChanges(selectedMethods)
+  const setSelectedMethods = methodChanges.track(applySelectedMethods)
   const [initiallySelectedIds] = useState(() => new Set(selectedIds))
   const [rowsViewMode, setRowsViewMode] = useState<SelectedRowsViewMode>('all')
-  const [workspaceTab, setWorkspaceTab] = useState<DocumentWorkspaceTab>('joints')
+  const [workspaceTab, setWorkspaceTab] = useWorkspaceParam<DocumentWorkspaceTab>('workTab', ['joints','documents'], 'joints')
   const [selectedRowsSearch, setSelectedRowsSearch] = useState('')
   const selectedMethodKeys = useMemo(() => [...selectedMethods], [selectedMethods])
   const createTargetCount = useMemo(
@@ -191,7 +229,7 @@ export function LnkRequestDialog({
     return [selectedExistingRequest, ...filteredRequestExtensionOptions]
   }, [filteredRequestExtensionOptions, selectedExistingRequest])
   useEffect(() => {
-    if (submitMode !== 'extend' || selectedExistingRequest) return
+    if (submitMode !== 'extend' || rawRequestId || selectedExistingRequest) return
     setExistingRequestKey(
       requestExtensionOptions.find((request) => !request.disabledReason)?.key ?? requestExtensionOptions[0]?.key ?? '',
     )
@@ -357,6 +395,7 @@ export function LnkRequestDialog({
       onOpenJournalRows,
     }))
   })
+  const canChangeStage = useWorkflowDraftNavigation(requestDate, requestNaming, '', rowChanges.changed || methodChanges.changed, isPending)
   const content = (
     <>
       <RequestDialogHeader
@@ -367,7 +406,7 @@ export function LnkRequestDialog({
           <LnkControlStageSwitch
             value="primary"
             disabled={isPending}
-            onChange={(stage) => onStageChange(stage, [...selectedIds], submitMode)}
+            onChange={(stage) => { if (canChangeStage()) onStageChange(stage, [...selectedIds], submitMode) }}
           />
         ) : undefined}
       />
@@ -421,10 +460,15 @@ export function LnkRequestDialog({
                 ariaLabel="Существующая заявка"
                 value={existingRequestKey}
                 options={visibleRequestExtensionOptions}
-                onChange={(request) => setExistingRequestKey(request?.key ?? '')}
+                onChange={(request) => {
+                  setExistingRequestKey(request?.key ?? '')
+                  const savedId = requestExtensionOptions.find(option => option.key === request?.key)?.documentId
+                  updateLocation({ requestId: savedId ? String(savedId) : null })
+                }}
               />
             </label>
           </div>
+          {rawRequestId && !addressed && (!requestId || linked?.id === requestId) ? <p role="alert" className="text-sm text-amber-700">Заявка по ссылке не найдена. Выберите доступную заявку.</p> : null}
           {requestOptionsHasMore ? (
             <p className="mt-2 text-xs text-slate-500">
               Показаны первые 200 заявок. Уточните поиск, чтобы найти заявку вне списка.

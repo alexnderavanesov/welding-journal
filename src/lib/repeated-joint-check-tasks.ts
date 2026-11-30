@@ -67,8 +67,10 @@ export function buildPrimaryLnkStageDebtSystemWarnings(
     const methodDebts = LNK_METHODS.flatMap((method) => {
       if (!isEnabledControlValue(row[method.enabledKey])) return []
       const debt = getPrimaryLnkStageDebt(row, method.code)
-      if (!hasPrimaryLnkResultTrace(row, method.code) && !(hasPstoExecutionHistory(row) && debt?.missingPreHeatTreatmentControls.length)) return []
-      return debt ? [{ method, debt }] : []
+      if (!debt) return []
+      const hasResult = hasPrimaryLnkResultTrace(row, method.code)
+      if (!hasResult && !(debt.missingPreHeatTreatmentControls.length && hasPstoExecutionHistory(row))) return []
+      return [{ method, debt, hasResult }]
     })
     if (methodDebts.length === 0) return []
 
@@ -83,11 +85,12 @@ export function buildPrimaryLnkStageDebtSystemWarnings(
     }
     const joint = String(row.joint ?? '').trim() || `ID ${row.id}`
     const methodCodes = methodDebts.map(({ method }) => method.code)
+    const recordedMethods = methodDebts.filter(entry => entry.hasResult).map(({ method }) => method.code)
     const missingStages = [
       ...debt.missingPreHeatTreatmentControls.map(({ methodCode, nextAction }) =>
         `${nextAction === 'request' ? 'заявка' : 'результат'} ${methodCode} до ТО`,
       ),
-      ...(debt.pstoState !== 'complete' && debt.pstoState !== 'not-required'
+      ...(recordedMethods.length && debt.pstoState !== 'complete' && debt.pstoState !== 'not-required'
         ? [getPstoTvmtWorkflowLabel(debt.pstoState)]
         : []),
     ]
@@ -104,7 +107,7 @@ export function buildPrimaryLnkStageDebtSystemWarnings(
       baseJoint: sourceJoint,
       suffix: 'R' as const,
       reason: PRIMARY_LNK_STAGE_DEBT_SYSTEM_WARNING_REASON,
-      details: `Стык ${joint}: ${methodDebts.some(({ method }) => hasPrimaryLnkResultTrace(row, method.code)) ? `уже внесены данные результата основного НК по методам ${methodCodes.join(', ')}` : 'уже внесены фактические данные ПСТО или ТВМТ'}, ` +
+      details: `Стык ${joint}: ${recordedMethods.length ? `уже внесены данные результата основного НК по методам ${recordedMethods.join(', ')}` : 'уже внесены фактические данные ПСТО или ТВМТ'}, ` +
         `но в системе не подтверждено завершение предыдущих этапов: ${missingStages.join(', ')}. ` +
         'Подтвердите этапы после получения фактических данных. После этого предупреждение исчезнет автоматически.',
       rootCauseActions: [getPrimaryLnkStageDebtRootCauseAction(row, debt)],
@@ -251,7 +254,7 @@ export function buildJointCoreDataCheckTasks(
       row,
       `${getJointChainConsistencyKey(row, systemIndexSettings) ?? row.id}:joint-core-data:${row.id}:${code}:${group.keys.join('|')}`,
       JOINT_CORE_DATA_REASON,
-      `Стык ${joint}: ${group.issues.join('; ')}. Проверь основные данные карточки стыка.`,
+      `Стык ${joint}: ${group.issues.join('; ')}.`,
       systemIndexSettings,
     ), systemWarningCode: code }))
   })
@@ -292,7 +295,7 @@ export function buildControlHistoryCheckTasks(
       row,
       `${getJointChainConsistencyKey(row, systemIndexSettings) ?? row.id}:control-history:${row.id}:${issues.map((issue) => issue.code).join('|')}`,
       CONTROL_HISTORY_REASON,
-      `Стык ${joint}: назначение контроля выключено, но сохранена история: ${issues.map((issue) => issue.message).join(' ')}`,
+      `Стык ${joint}: ${issues.map((issue) => issue.message).join(' ')}`,
       systemIndexSettings,
     )]
   })

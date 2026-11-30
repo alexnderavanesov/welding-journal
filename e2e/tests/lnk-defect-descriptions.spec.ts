@@ -251,7 +251,7 @@ async function openDefectEditor(
 }
 
 async function seedDefectDescriptionJoint(joint = JOINT) {
-  await withE2eDatabase(async (client) => {
+  await withLineProgramFixture(async (client) => {
     const inserted = await client.query<{ id: number }>(`
       insert into weld_joints (
         weld_date, project_title, subtitle_code, line, isometry, joint, spool,

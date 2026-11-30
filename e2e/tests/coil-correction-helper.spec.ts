@@ -98,7 +98,7 @@ test('помощник: переходы, удаление сторон, исп�
     await helper.getByRole('button', { name: 'Открыть НК сторон' }).click()
     await expect(helper).toBeHidden()
     await expect(picture).toBeHidden()
-    await expect(page).toHaveURL(/\/lnk$/)
+    await expect(page).toHaveURL(url => url.pathname === '/lnk' && !url.searchParams.has('panel') && !url.searchParams.has('joint'))
     for (const side of sides) await expect(page.locator(`.ag-row[row-id="${side.id}"]`)).toBeVisible()
     expect(await loadRoot()).toBe(true)
     // Use the existing dedicated workflow, not raw field updates: the helper is
@@ -141,7 +141,7 @@ test('помощник: переходы, удаление сторон, исп�
     expect(await loadRoot()).toBe(false)
     await expect(page.getByRole('button', { name: 'Вернуться к исправлению катушки', exact: true })).toHaveCount(0)
     // The helper returns to the source-chain LNK report opened above.
-    await expect(page).toHaveURL(/\/lnk$/)
+    await expect(page).toHaveURL(url => url.pathname === '/lnk' && !url.searchParams.has('panel') && !url.searchParams.has('joint'))
     await page.locator(`.ag-row[row-id="${rootId}"]`).getByRole('button', { name: 'F902', exact: true }).click()
     await expect(picture.getByRole('button', { name: 'Исправить ошибочную катушку' })).toHaveCount(0)
     await picture.getByRole('button', { name: 'История отмен ошибочной катушки' }).click()

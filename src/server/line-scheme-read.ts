@@ -268,6 +268,8 @@ export async function readSchemeBundle(db: SchemeDb, bundleId: number): Promise<
     revisions: revisions.map(row => ({ ...row, createdAt: row.createdAt.toISOString() })) }
 }
 
+const schemeJointOrder = new Intl.Collator('ru', { numeric: true })
+
 export async function readSchemeJoints(data: { bundleId: number; revisionId?: string; page?: number; search?: string; unplaced?: boolean }) {
   schemeId(data.bundleId)
   if (data.revisionId) schemeToken(data.revisionId)
@@ -279,12 +281,27 @@ export async function readSchemeJoints(data: { bundleId: number; revisionId?: st
     if (!bundle) throw new Error('Схема не найдена. Обновите список линий.')
     if (!bundle.hasRevision) throw new Error('Редакция не принадлежит этой линии.')
     const topology = await readSchemeTopology(db, bundle.deleted ? [] : [bundle.lineId])
-    const placed = data.revisionId ? await db.select({ physicalId: lineSchemePoints.physicalId, page: lineSchemePoints.page }).from(lineSchemePoints).where(eq(lineSchemePoints.revisionId, data.revisionId)) : []
-    const placedById = new Map(placed.map(row => [row.physicalId, row.page]))
     const search = String(data.search ?? '').trim().toLocaleLowerCase('ru').slice(0, 200)
-    const filtered = (topology.groups.get(bundle.lineId) ?? []).filter(group => !group.inactive && (!data.unplaced || !group.physicalId || !placedById.has(group.physicalId)) && (!search || group.label.toLocaleLowerCase('ru').includes(search)))
-      .sort((a, b) => a.label.localeCompare(b.label, 'ru', { numeric: true }) || a.rootId - b.rootId)
-    const page = Math.max(0, Math.trunc(Number(data.page) || 0)), selected = filtered.slice(page * SCHEME_PAGE_SIZE, (page + 1) * SCHEME_PAGE_SIZE)
+    const groups = topology.groups.get(bundle.lineId) ?? []
+    let excluded: Set<number> | undefined
+    if (data.unplaced && data.revisionId && groups.length) {
+      // Placement changes the membership and total before pagination.
+      const placed = await db.select({ physicalId: lineSchemePoints.physicalId }).from(lineSchemePoints)
+        .where(eq(lineSchemePoints.revisionId, data.revisionId))
+      excluded = new Set(placed.map(point => point.physicalId))
+    }
+    const filtered = groups.filter(group => !group.inactive &&
+      (!excluded || group.physicalId === null || !excluded.has(group.physicalId)) &&
+      (!search || group.label.toLocaleLowerCase('ru').includes(search)))
+      .sort((a, b) => schemeJointOrder.compare(a.label, b.label) || a.rootId - b.rootId)
+    const page = Math.max(0, Math.trunc(Number(data.page) || 0))
+    const selected = filtered.slice(page * SCHEME_PAGE_SIZE, (page + 1) * SCHEME_PAGE_SIZE)
+    // In the ordinary list placement is only a badge on each returned row.
+    const ids = selected.flatMap(group => group.physicalId === null ? [] : [group.physicalId])
+    const placed = !data.unplaced && data.revisionId && ids.length ? await db
+      .select({ physicalId: lineSchemePoints.physicalId, page: lineSchemePoints.page }).from(lineSchemePoints)
+      .where(and(eq(lineSchemePoints.revisionId, data.revisionId), buildNumberArrayMatch(lineSchemePoints.physicalId, ids))) : []
+    const placedById = new Map(placed.map(point => [point.physicalId, point.page]))
     const states = await hydrateSchemeGroups(db, selected, topology)
     return { rows: selected.map(group => ({ ...states.get(group.key)!, placedPage: placedById.get(group.physicalId ?? -1) ?? null })), total: filtered.length, updatedAt: new Date().toISOString() }
   })

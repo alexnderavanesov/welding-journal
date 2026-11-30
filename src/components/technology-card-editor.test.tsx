@@ -23,6 +23,21 @@ it('limits methods and groups to two, allowing deselection and replacement', () 
   }
 })
 
+it('releases the navigation guard after optional material and welding methods return to the displayed values', () => {
+  render(<TechnologyCardEditor card={null} busy={false} message="" onClose={vi.fn()} onSave={vi.fn()} />)
+  const method = screen.getByRole('checkbox', { name: 'РАД' })
+  const material = screen.getByRole('textbox', { name: 'Сварочные электроды' })
+  const canUnload = () => window.dispatchEvent(new Event('beforeunload', { cancelable: true }))
+  expect(canUnload()).toBe(true)
+  fireEvent.click(method)
+  fireEvent.change(material, { target: { value: 'Электрод' } })
+  expect(canUnload()).toBe(false)
+  fireEvent.click(method)
+  expect(canUnload()).toBe(false)
+  fireEvent.change(material, { target: { value: '' } })
+  expect(canUnload()).toBe(true)
+})
+
 it('keeps form errors together and help outside the scrollable editor', () => {
   const save = vi.fn(), close = vi.fn()
   render(<TechnologyCardEditor card={null} busy={false} message="" onClose={close} onSave={save} />)

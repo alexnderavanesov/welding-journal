@@ -1,3 +1,5 @@
+import { useReportScreenLocation, workspaceRecordId } from '@/lib/use-report-screen-location'
+import { useWorkspaceNavigationGuard } from '@/lib/workspace-navigation'
 import { useEffect, useMemo, useState } from 'react'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import type { ColDef, ICellRendererParams } from 'ag-grid-community'
@@ -41,8 +43,12 @@ export function PstoChainExceptions({ onBusyChange, onRunProtectedEdit, onRunPro
   const changeFilter = (field: string, value: string) => {
     setFilters(old => { const next = { ...old }; if (value) next[field] = value; else delete next[field]; return next }); setPage(0)
   }
-  const preview = useMutation({ mutationFn: (data: { rowId: number; required: boolean | null | 'auto' }) => getPstoChainExceptionPreview({ data }),
-    onSuccess: (result, request) => { setRequired(request.required === null ? null : result.required); setBasis(result.exception?.basis ?? ''); setTransfers(new Set()); setPreviewOpen(true) } })
+  const preview = useMutation({ mutationFn: async ({ signal, expectedId, ...data }: { rowId: number; required: boolean | null | 'auto'; signal?: AbortSignal; expectedId?: number }) => {
+    const result = await getPstoChainExceptionPreview({ data, signal })
+    if (expectedId !== undefined && result.exception?.id !== expectedId) throw new Error('Исключение больше не найдено.')
+    return result
+  },
+    onSuccess: (result, request) => { if (request.signal?.aborted) return; setRequired(request.required === null ? null : result.required); setBasis(result.exception?.basis ?? ''); setTransfers(new Set()); setPreviewOpen(true) } })
   const resolve = useMutation({ mutationFn: async ({ entry, remove }: { entry: Entry; remove: boolean }) => {
     const rowId = await getPstoExceptionRowId({ data: entry.id })
     if (rowId === null) { setEmptyEntry(entry); return }
@@ -99,6 +105,25 @@ export function PstoChainExceptions({ onBusyChange, onRunProtectedEdit, onRunPro
   }
   const correctionRows = preview.data?.rows.filter(row => row.stageCorrection) ?? []
   const resetPreview = () => { preview.reset(); setPreviewOpen(false); save.reset(); resolve.reset() }
+  const savedId = previewOpen && !adding && required !== null ? preview.data?.exception?.id : null
+  useReportScreenLocation(['exception'], { exception: savedId ? String(savedId) : null }, true, async (location, signal) => {
+    const raw = location.get('exception')
+    resetPreview()
+    setAdding(false)
+    setEmptyEntry(null)
+    if (!raw) return
+    try {
+      const id = workspaceRecordId(raw)
+      const rowId = id && await getPstoExceptionRowId({ data: id, signal })
+      if (signal.aborted) return
+      if (!rowId || !id) { onSaved([], 'Цепочка по ссылке на исключение недоступна.'); return }
+      await preview.mutateAsync({ rowId, required: 'auto', expectedId: id, signal })
+    } catch { if (!signal.aborted) onSaved([], 'Не удалось открыть сохранённое исключение.') }
+  })
+  const dirty = previewOpen && (basis !== (preview.data?.exception?.basis ?? '') || transfers.size > 0 || required !== preview.data?.required)
+  useWorkspaceNavigationGuard(dirty || save.isPending, (from, to) =>
+    (from.pathname !== to.pathname || ['panel','programTab','exception'].some(key => from.searchParams.get(key) !== to.searchParams.get(key)))
+    && (save.isPending || !window.confirm('Закрыть несохранённые изменения исключения?')))
   const changeList = (nextAdding: boolean) => { resetPreview(); setEmptyEntry(null); setAdding(nextAdding); setFilters({}); setPage(0) }
   const total = current.data?.totalCount ?? 0
   const pageCount = Math.max(1, Math.ceil(total / pageSize))

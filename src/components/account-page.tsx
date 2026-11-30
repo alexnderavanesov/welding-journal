@@ -1,3 +1,5 @@
+import { useWorkspaceNavigation, useWorkspaceNavigationGuard } from '@/lib/workspace-navigation'
+import { useConfirmAction } from '@/lib/confirm-action-context'
 import { lazy, Suspense, useEffect, useRef, useState, type ReactNode } from 'react'
 import { useQueryClient } from '@tanstack/react-query'
 import { useNavigate } from '@tanstack/react-router'
@@ -28,7 +30,10 @@ export function AccountPage({ initialTab }: { initialTab?: AccountTab }) { retur
 function AccountPanel({ initialTab }: { initialTab?: AccountTab }) {
   const { identity, refresh, can } = useAccess()
   const queryClient = useQueryClient()
-  const [requestedTab, setTab] = useState<AccountTab | null>(() => initialTab ?? (new URLSearchParams(window.location.search).get('tab') as AccountTab | null))
+  const { params, update } = useWorkspaceNavigation(['tab', 'jointId'])
+  const navigate = useNavigate()
+  const confirm = useConfirmAction(true)
+  const requestedTab = initialTab ?? params.get('tab') as AccountTab | null
   const tabList = useRef<HTMLDivElement>(null)
   useEffect(() => {
     const list = tabList.current
@@ -49,17 +54,18 @@ function AccountPanel({ initialTab }: { initialTab?: AccountTab }) {
     window.addEventListener('resize', revealSelected)
     return () => { resize.disconnect(); window.removeEventListener('resize', revealSelected) }
   }, [requestedTab, identity?.role])
-  useEffect(() => {
-    const restoreTab = () => setTab(window.location.pathname === '/activity' ? 'activity' : new URLSearchParams(window.location.search).get('tab') as AccountTab | null)
-    window.addEventListener('popstate', restoreTab)
-    return () => window.removeEventListener('popstate', restoreTab)
-  }, [])
   const [message, setMessage] = useState(''), [busy, setBusy] = useState(false)
   const [name, setName] = useState(identity?.name ?? ''), [title, setTitle] = useState(identity?.title ?? '')
   useEffect(() => { const timer = window.setTimeout(() => clearChunkReloadAttempt(window.location.pathname), 30000); return () => window.clearTimeout(timer) }, [])
   const [currentPassword, setCurrentPassword] = useState(''), [password, setPassword] = useState(''), [repeat, setRepeat] = useState('')
+  const profileChanged = !!identity && (name !== identity.name || title !== (identity.title ?? '') || !!currentPassword || !!password || !!repeat)
+  useWorkspaceNavigationGuard(profileChanged || busy, async (current, next) => {
+    if (current.pathname === next.pathname) return false // Profile forms stay mounted across tabs.
+    if (busy) return true
+    return !await confirm({ title: 'Уйти из профиля?', description: 'В профиле есть несохранённые изменения.', confirmLabel: 'Уйти без сохранения', cancelLabel: 'Остаться' })
+  })
   if (!identity) return null
-  const jointId = new URLSearchParams(window.location.search).get('jointId')
+  const jointId = params.get('jointId')
   const tabs = [
     { id: 'profile', label: 'Мой профиль', icon: UserRound },
     ...(identity.role !== 'user' ? [{ id: 'users', label: 'Пользователи и права', icon: UsersRound }] : []),
@@ -70,14 +76,13 @@ function AccountPanel({ initialTab }: { initialTab?: AccountTab }) {
   const defaultTab = identity.role === 'user' ? 'profile' : 'users'
   const tab = requestedTab && tabs.some(item => item.id === requestedTab) ? requestedTab : requestedTab === 'activity' ? 'activity' : defaultTab
   function changeTab(next: AccountTab) {
-    setTab(next)
-    const url = new URL(window.location.href)
-    url.pathname = '/account'; url.searchParams.set('tab', next)
-    if (next !== 'activity') url.searchParams.delete('jointId')
-    if (next === 'rules') {
-      if (tab !== 'rules') url.searchParams.set('section', 'connections')
-    } else url.searchParams.delete('section')
-    if (url.href !== window.location.href) window.history.pushState(window.history.state, '', url)
+    if (next === tab) return
+    if (window.location.pathname === '/activity') {
+      void navigate({ href: '/account?tab=' + next }); return
+    }
+    update({ tab: next, section: next === 'rules' ? 'connections' : null, operation: null,
+      jointId: null, user: null, userView: null, userFilters: null, mode: null, q: null, ruleQ: null, ruleFilters: null,
+      from: null, until: null, actorId: null, action: null }, { hash: '' })
   }
   async function action(run: () => Promise<unknown>) {
     setBusy(true); setMessage('')

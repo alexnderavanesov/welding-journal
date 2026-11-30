@@ -1,3 +1,5 @@
+import { useWorkspaceNavigation, useWorkspaceNavigationGuard } from '@/lib/workspace-navigation'
+import { workspaceRecordId } from '@/lib/use-report-screen-location'
 import { PSTO_DOCUMENTS } from '@/lib/workflow-document-choices'
 import { WorkflowManagerViews, WorkflowDocumentLink, useWorkflowManagerView } from './workflow-manager-views'
 import { useDocumentPositionChange } from '@/lib/use-document-position-change'
@@ -124,6 +126,11 @@ export function PstoResultManagerDialog({
   onRegistrySearchChange,
 }: PstoResultManagerDialogProps) {
   const saveCheckSettings = useSaveCheckSettings()
+  const { params, update } = useWorkspaceNavigation()
+  const urlRow = workspaceRecordId(params.get('rowId'))
+  const urlCycle = workspaceRecordId(params.get('cycle'))
+  const urlStage = params.get('stage')
+  const stageFocus = useRef<HTMLDivElement>(null)
   const managerView = useWorkflowManagerView()
   const documentReferences = useMemo(() => registryScope === 'selected'
     ? rows.flatMap(row => buildPstoCycleTimeline(row, row.pstoRepeatCycles ?? []).flatMap(cycle => {
@@ -144,6 +151,9 @@ export function PstoResultManagerDialog({
       return next
     })
   }, [])
+  useWorkspaceNavigationGuard(dirtyStages.size > 0, (current, next) =>
+    (current.pathname !== next.pathname || ['panel','rowId','cycle'].some(key => current.searchParams.get(key) !== next.searchParams.get(key)))
+    && !window.confirm('Закрыть несохранённые изменения этапа ПСТО или ТВМТ?'))
   const contextMenuRef = useRef<DialogContextMenuLayerHandle>(null)
   const [search, setSearch] = useState('')
   const filteredRows = useMemo(() => {
@@ -181,7 +191,7 @@ export function PstoResultManagerDialog({
       ? { ...current, token: 0 }
       : current)
   }, [])
-  const selectedRow = filteredRows.find((row) => row.id === selectedRowId) ?? filteredRows[0] ?? null
+  const selectedRow = filteredRows.find((row) => row.id === (urlRow ?? selectedRowId)) ?? (urlRow ? null : filteredRows[0]) ?? null
   const timeline = useMemo(
     () => selectedRow ? buildPstoCycleTimeline(selectedRow, selectedRow.pstoRepeatCycles ?? []) : [],
     [selectedRow],
@@ -190,20 +200,26 @@ export function PstoResultManagerDialog({
     () => initialSequence ?? timeline.at(-1)?.sequence ?? 1,
   )
   const selectionBeforeRootCauseRef = useRef<{ rowId: number | null; sequence: number } | null>(null)
-  const selectedCycle = timeline.find((cycle) => cycle.sequence === selectedSequence)
-    ?? timeline.at(-1)
+  const selectedCycle = timeline.find((cycle) => cycle.sequence === (urlCycle ?? selectedSequence))
+    ?? (urlCycle ? null : timeline.at(-1))
     ?? null
 
   useEffect(() => {
-    if (selectedRow && selectedRow.id !== selectedRowId) {
+    const stage = ['tvmt', 'psto', 'pstoRequest', 'pstoResult', 'tvmtRequest', 'tvmtResult'].find(item => item === urlStage)
+    if (!stage || !selectedCycle) return
+    const target = stageFocus.current?.querySelector<HTMLElement>(`[data-cycle-stage^="${stage}"]`)
+    if (target && !target.contains(document.activeElement)) target.focus()
+  }, [urlStage, selectedRow?.id, selectedCycle?.sequence])
+  useEffect(() => {
+    if (!urlRow && selectedRow && selectedRow.id !== selectedRowId) {
       setSelectedRowId(selectedRow.id)
       setSelectedSequence(timeline.at(-1)?.sequence ?? 1)
     }
-  }, [selectedRow, selectedRowId, timeline])
+  }, [selectedRow, selectedRowId, timeline, urlRow])
   useEffect(() => {
     // Search/refetch can temporarily have no rows. Keep the user's cycle
     // until the next response instead of resetting it to the primary cycle.
-    if (!selectedRow) return
+    if (!selectedRow || urlRow) return
     setSelectedSequence((current) => {
       if (initialRowId === selectedRow?.id && initialSequence && timeline.some((cycle) => cycle.sequence === initialSequence)) {
         return initialSequence
@@ -212,7 +228,7 @@ export function PstoResultManagerDialog({
         ? current
         : timeline.at(-1)?.sequence ?? 1
     })
-  }, [initialRowId, initialSequence, selectedRow?.id, timeline])
+  }, [initialRowId, initialSequence, selectedRow?.id, timeline, urlRow])
   useEffect(() => {
     if (initialRowId && rows.some((row) => row.id === initialRowId)) setSelectedRowId(initialRowId)
   }, [initialRowId, rows])
@@ -334,8 +350,7 @@ export function PstoResultManagerDialog({
                       key={row.id}
                       type="button"
                       onClick={() => {
-                        setSelectedRowId(row.id)
-                        setSelectedSequence(cycles.at(-1)?.sequence ?? 1)
+                        update({ rowId: String(row.id), cycle: String(cycles.at(-1)?.sequence ?? 1), stage: null })
                       }}
                       className={`w-full rounded-md border px-3 py-3 text-left transition ${selected
                         ? 'border-sky-300 bg-white shadow-sm ring-1 ring-sky-100'
@@ -383,7 +398,7 @@ export function PstoResultManagerDialog({
         <main className="min-h-0 overflow-y-auto bg-white">
           {!selectedRow || !selectedCycle ? (
             <div className="flex min-h-[420px] items-center justify-center p-8">
-              <RequestManagerEmptyState>Выберите стык слева.</RequestManagerEmptyState>
+              <RequestManagerEmptyState>{selectedRow && urlCycle ? 'Указанный цикл больше не найден. Выберите стык или другой цикл.' : 'Выберите стык слева.'}</RequestManagerEmptyState>
             </div>
           ) : (
             <div className="space-y-5 p-5 lg:p-6">
@@ -409,7 +424,7 @@ export function PstoResultManagerDialog({
                       type="button"
                       role="tab"
                       aria-selected={cycle.sequence === selectedCycle.sequence}
-                      onClick={() => setSelectedSequence(cycle.sequence)}
+                      onClick={() => update({ cycle: String(cycle.sequence), rowId: String(selectedRow!.id), stage: null })}
                       className={`border-b-2 px-4 py-2 text-sm font-medium transition ${cycle.sequence === selectedCycle.sequence
                         ? 'border-sky-500 text-sky-800'
                         : 'border-transparent text-slate-500 hover:text-slate-800'}`}
@@ -419,7 +434,10 @@ export function PstoResultManagerDialog({
                   ))}
                 </div>
               </section>
-              <section className="grid min-w-0 gap-3 xl:grid-cols-2">
+              <section ref={stageFocus} className="grid min-w-0 gap-3 xl:grid-cols-2" onClickCapture={event => {
+                const stage = (event.target as HTMLElement).closest<HTMLElement>('[data-cycle-stage]')?.dataset.cycleStage
+                if (stage && stage !== urlStage) update({ rowId: String(selectedRow.id), cycle: String(selectedCycle.sequence), stage })
+              }}>
                 {getDisplayedStages(
                   selectedCycle,
                   rootCauseTarget?.rowId === selectedRow.id &&
@@ -452,7 +470,9 @@ export function PstoResultManagerDialog({
                       getCycleDocumentRow(selectedRow, selectedCycle),
                       getStageDocumentField(stage),
                     )}
-                    onOpenCycle={setSelectedSequence}
+                    onOpenCycle={sequence => {
+                      update({ cycle: String(sequence), rowId: String(selectedRow.id), stage: null })
+                    }}
                     onCorrectTvmtAndRemoveLaterCycles={onCorrectTvmtAndRemoveLaterCycles
                       ? (draft) => onCorrectTvmtAndRemoveLaterCycles(selectedRow, {
                           rowId: selectedRow.id,
@@ -568,7 +588,7 @@ function CycleStageEditor({
   )
 
   return (
-    <article
+    <article tabIndex={-1} data-cycle-stage={stage}
       className="min-w-0 rounded-md border border-slate-200 bg-slate-50/60 p-4"
       onContextMenu={onOpenContextMenu}
     >

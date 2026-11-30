@@ -66,7 +66,8 @@ test('ПКМ: переходы раскрываются одной кнопко�
     ['/lnk', 'Открыть в ПСТО', '/psto'],
     ['/psto', 'Открыть в сварочном журнале', '/journal'],
   ]) {
-    await expect(page).toHaveURL(new RegExp(`${path}$`))
+    await expect(page).toHaveURL(url => url.pathname === path)
+    const sourceUrl = page.url()
     await openRowMenu(page)
     const navigate = page.getByRole('button', { name: 'Перейти', exact: true })
     await expect(navigate).toHaveAttribute('aria-expanded', 'false')
@@ -76,11 +77,11 @@ test('ПКМ: переходы раскрываются одной кнопко�
 
     await navigate.click()
     await expect(navigate).toHaveAttribute('aria-expanded', 'true')
-    await expect(page).toHaveURL(new RegExp(`${path}$`))
+    await expect(page).toHaveURL(sourceUrl)
     await expect(page.getByRole('menu').getByRole('button')).toHaveCount(4)
     await expect(page.getByRole('button', { name: 'Открыть в программе линий', exact: true })).toBeEnabled()
     await page.getByRole('button', { name: targetLabel, exact: true }).click()
-    await expect(page).toHaveURL(new RegExp(`${targetPath}$`))
+    await expect(page).toHaveURL(url => url.pathname === targetPath)
     await expect(jointRow(page)).toBeVisible()
     await expect(navigate).toBeHidden()
   }
@@ -97,7 +98,7 @@ test('ПКМ: переходы раскрываются одной кнопко�
     await openRowMenu(page)
     await page.getByRole('button', { name: 'Перейти', exact: true }).click()
     await page.getByRole('button', { name: 'Открыть в программе линий', exact: true }).click()
-    await expect(page).toHaveURL(/\/line-program$/)
+    await expect(page).toHaveURL(url => url.pathname === '/line-program')
     await expect(page.getByTestId('line-program').getByRole('button', { name: 'Расчёт линии E2E-L1', exact: true })).toHaveAttribute('aria-expanded', 'true')
   }
 })
@@ -131,7 +132,7 @@ test('групповые переходы сохраняют счетчики и
   await expect(page.getByText('Выбранные стыки относятся к разным линиям', { exact: true })).toHaveCount(2)
   await expect(page.getByRole('button', { name: 'Открыть в ЛНК (1)', exact: true })).toBeEnabled()
   await page.getByRole('button', { name: 'Открыть в ПСТО (1)', exact: true }).click()
-  await expect(page).toHaveURL(/\/psto$/)
+  await expect(page).toHaveURL(url => url.pathname === '/psto')
   await expect(jointRow(page)).toBeVisible()
   await expect(jointRow(page, 'F2')).toBeHidden()
 })

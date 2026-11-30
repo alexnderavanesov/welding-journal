@@ -1,3 +1,4 @@
+import { useWorkspaceGridFilters } from '@/lib/use-workspace-grid-filters'
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import { AgGridProvider, AgGridReact, type AgGridReactProps } from 'ag-grid-react'
 import {
@@ -48,8 +49,14 @@ const LOCALE = { noRowsToShow: 'По текущему поиску и фильт
 
 /** Local presentation only. Screens own source data and export; the optional
  * displayed-row callback includes the whole filtered set, not just the viewport. */
-export function ReadOnlyGrid<T>({ label, pageScroll = false, expandedIds, columnFilters = false, popupClassName, onDisplayedRowsChange, ...props }: AgGridReactProps<T> & {
+function GridFilterLocation<T>({ api, name }: { api: GridApi<T>; name: string }) {
+  useWorkspaceGridFilters(api, name)
+  return null
+}
+
+export function ReadOnlyGrid<T>({ label, filterLocation, pageScroll = false, expandedIds, columnFilters = false, popupClassName, onDisplayedRowsChange, ...props }: AgGridReactProps<T> & {
   label: string
+  filterLocation?: string
   pageScroll?: boolean
   expandedIds?: ReadonlySet<string>
   columnFilters?: boolean
@@ -94,6 +101,7 @@ export function ReadOnlyGrid<T>({ label, pageScroll = false, expandedIds, column
   }, [api, expandedIds, props.rowData])
   return <div ref={root} className={`read-only-grid ${pageScroll ? 'read-only-grid-page' : 'read-only-grid-dialog'}`}
     onKeyDownCapture={event => { if (api) gridHeaderKeyboard(event, api) }}>
+    {filterLocation && api ? <GridFilterLocation api={api} name={filterLocation} /> : null}
     <div className="program-grid-frame">
       <AgGridProvider modules={MODULES} licenseKey={import.meta.env.VITE_AG_GRID_LICENSE_KEY || undefined}>
         <AgGridReact<T>

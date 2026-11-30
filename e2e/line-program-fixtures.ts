@@ -27,6 +27,12 @@ export async function withLineProgramFixture<T>(run: (db: Client) => Promise<T>)
   })
 }
 
+// A repair with no original joint gives the dispatcher panel a real task.
+export function seedDispatcherPanelTask(project: string) {
+  return withLineProgramFixture(db => db.query(`insert into weld_joints(project_title, subtitle_code, line, joint, weld_date)
+    values ($1, 'PANEL', 'PANEL-L1', 'F91R1', '2026-09-01')`, [project]))
+}
+
 // A joint number is only unique within a line. Do not leave a second F1/F2 in
 // unrelated scenarios, or grow their first report page with our large fixtures.
 export async function cleanupLineProgramProjects(projects: string[]) {

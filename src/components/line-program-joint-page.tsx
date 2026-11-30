@@ -1,3 +1,6 @@
+import { useSearchHistory } from '@/lib/use-search-history'
+import { useWorkspaceNavigation } from '@/lib/workspace-navigation'
+import { programLocationPatch } from '@/lib/line-program-location'
 import { formatControlRequestRemovals, type ControlRequestRemoval } from '@/lib/control-request-removal-preview'
 import { PROGRAM_BASIS_FIELDS } from '@/lib/line-program-workspace'
 import { createProgramAssignmentRowsSelector } from '@/lib/line-program-assignment-refresh'
@@ -74,7 +77,16 @@ export function LineJointPage({ line, workspaces, onOpenReportRows, enabled = tr
   const [editingReduction, setEditingReduction] = useProgramSessionState(`editor:editingReduction:${line.family ?? 'welds'}:${line.id}`, false)
   const [editingSlice, setEditingSlice] = useProgramSessionState(`editor:editingSlice:${line.family ?? 'welds'}:${line.id}`, true)
   const [focusedJoint, setFocusedJoint] = useState<number | null>(null)
-  const [jointSearch, setJointSearch] = useProgramSessionState(`editor:jointSearch:${line.family ?? 'welds'}:${line.id}`, '')
+  const [localSearch, setLocalSearch] = useProgramSessionState(`editor:jointSearch:${line.family ?? 'welds'}:${line.id}`, '')
+  const { params, update } = useWorkspaceNavigation()
+  const assignmentOpen = params.get('lineId') === String(line.id) && params.get('lineView') === 'assignments'
+  const jointSearch = assignmentOpen ? params.get('assignmentQ') ?? '' : localSearch
+  const searchHistory = useSearchHistory(jointSearch)
+  const setJointSearch = (value: string) => {
+    if (assignmentOpen) update({ assignmentQ: value || null }, { replace: searchHistory.replace(value) })
+    else setLocalSearch(value)
+  }
+
   const [editingFilter, setEditingFilter] = useProgramSessionState<ProgramQuickFilter>(`editor:editingFilter:${line.family ?? 'welds'}:${line.id}`, 'all')
   const [batchError, setBatchError] = useState('')
   const [batchBasis, setBatchBasis] = useState('')
@@ -96,6 +108,9 @@ export function LineJointPage({ line, workspaces, onOpenReportRows, enabled = tr
     void query.refetch({ cancelRefetch: false }).then(() => { if (active) setReadyComposition(revealToken) })
     return () => { active = false }
   }, [enabled, revealToken, readyComposition, query.refetch])
+  // Zero means there is no outstanding explicit reveal. Closing assignments
+  // or switching back to an existing branch still uses the loaded rows.
+  const compositionPending = query.isFetching || revealToken > 0 && readyComposition !== revealToken
   const retryComposition = useStableEventCallback(() => { void query.refetch() })
   const rows = query.data?.rows ?? []
   const rowVersions = useMemo(() => getExpectedWeldRowVersions(rows), [rows])
@@ -211,13 +226,15 @@ export function LineJointPage({ line, workspaces, onOpenReportRows, enabled = tr
     }
     setManual(previous => { const next = new Map(previous); for (const { row, values } of updates) Object.keys(values).length ? next.set(row.id, values) : next.delete(row.id); return next })
   }
-  const openAssignments = useStableEventCallback((scope: ProgramSelection, id?: number, method?: ProgramMethod) => {
+  useEffect(() => { if (!assignmentOpen) setEditingAssignments(false) }, [assignmentOpen])
+  const openAssignments = useStableEventCallback((scope: ProgramSelection, id?: number, method?: ProgramMethod, restoring = false) => {
+    if (!restoring) update({ lineId: String(line.id), lineView: 'assignments', ...programLocationPatch(scope), assignmentJoint: id ? String(id) : null, assignmentMethod: method ?? null, assignmentQ: scope.search ?? null })
     if (busy) return
     // Keep useful selections on return, but never carry hidden joints from another scope.
     const scopedIds = new Set(selectRows(scope).map(row => row.id))
     setSelected(previous => new Set([...previous].filter(id => scopedIds.has(id))))
     setSelection(scope)
-    setJointSearch(scope.search ?? '')
+    setLocalSearch(scope.search ?? '')
     setFocusedJoint(id ?? null)
     setFocusedMethod(method)
     setEditingStamp(stampOptions.find(stamp => stamp.toLocaleLowerCase('ru') === scope.stamp?.toLocaleLowerCase('ru')) ?? scope.stamp ?? '')
@@ -232,7 +249,7 @@ export function LineJointPage({ line, workspaces, onOpenReportRows, enabled = tr
     if (!enabled) { onAssignmentRequestHandled?.(assignmentRequest); return }
     if (!query.data || busy) return
     handledAssignmentRequest.current = assignmentRequest
-    openAssignments(assignmentRequest.selection, assignmentRequest.jointId)
+    openAssignments(assignmentRequest.selection, assignmentRequest.jointId, PROGRAM_METHODS.find(value => value === params.get('assignmentMethod')), true)
     onAssignmentRequestHandled?.(assignmentRequest)
   }, [assignmentRequest, enabled, query.data, busy, onAssignmentRequestHandled])
   // Scroll to the requested joint without changing the table order or any draft values.
@@ -275,8 +292,8 @@ export function LineJointPage({ line, workspaces, onOpenReportRows, enabled = tr
   const hiddenSelected = selected.size - filteredEditingRows.filter(row => selected.has(row.id)).length
   const overLimit = changes.length > 1000
   const resetButton = <button type="button" disabled={busy || !selected.size} className="h-9 rounded-lg border border-slate-200 bg-white px-3 text-xs text-slate-600 disabled:opacity-40" onClick={() => setSelected(new Set())}>Сбросить выбор</button>
-  return <>{workspaces.map(workspace => workspace.container ? <ProgramWorkspaceView key={workspace.key} line={line} selection={{ ...workspace.selection, reveal: workspace.open && workspace.selection.reveal === revealToken ? workspace.selection.reveal : undefined }} rows={selectRows(workspace.selection)} removalHints={savedHints} container={workspace.container} error={query.error} pending={query.isPending || !!workspace.selection.explanationList && (readyComposition !== revealToken || query.isFetching)} onRetry={retryComposition} feedback={feedback && !editingAssignments ? feedback : ''} onAssignments={openAssignments} onContextMenu={openWorkspaceContext} /> : null)}
-    {editingAssignments && enabled ? <LineProgramAssignmentDialog line={line.line} context={<>{line.line} → {editingUnassigned ? 'Клеймо не назначено' : editingStamp ? <span className="rounded bg-violet-50 px-1.5 py-0.5 text-violet-700">Клеймо {editingStamp}</span> : 'Все стыки линии'} · стыков: {editingRows.length}{focusedRow ? <span className="ml-2 font-semibold text-sky-800">→ Стык {String(focusedRow.joint)}</span> : null}<span className="mt-1 block text-xs text-slate-500">{editingReduction ? REDUCTION_SCOPE_LABEL : editingSlice ? selection.explanationList ? PROGRAM_EXPLANATION_LISTS[selection.explanationList] : slices[selection.slice] : 'Все стыки'}</span></>} busy={busy} onClose={() => setEditingAssignments(false)}
+  return <>{workspaces.map(workspace => workspace.container ? <ProgramWorkspaceView key={workspace.key} line={line} selection={{ ...workspace.selection, reveal: workspace.open && workspace.selection.reveal === revealToken ? workspace.selection.reveal : undefined }} rows={selectRows(workspace.selection)} removalHints={savedHints} container={workspace.container} error={query.error} pending={query.isPending || !!workspace.selection.explanationList && compositionPending} onRetry={retryComposition} feedback={feedback && !editingAssignments ? feedback : ''} onAssignments={openAssignments} onContextMenu={openWorkspaceContext} /> : null)}
+    {editingAssignments && enabled ? <LineProgramAssignmentDialog line={line.line} context={<>{line.line} → {editingUnassigned ? 'Клеймо не назначено' : editingStamp ? <span className="rounded bg-violet-50 px-1.5 py-0.5 text-violet-700">Клеймо {editingStamp}</span> : 'Все стыки линии'} · стыков: {editingRows.length}{focusedRow ? <span className="ml-2 font-semibold text-sky-800">→ Стык {String(focusedRow.joint)}</span> : null}<span className="mt-1 block text-xs text-slate-500">{editingReduction ? REDUCTION_SCOPE_LABEL : editingSlice ? selection.explanationList ? PROGRAM_EXPLANATION_LISTS[selection.explanationList] : slices[selection.slice] : 'Все стыки'}</span></>} busy={busy} onClose={() => { setEditingAssignments(false); update({ lineView: null, assignmentJoint: null, assignmentMethod: null, assignmentQ: null }) }}
       searchControl={<div className="relative"><Search aria-hidden="true" className="pointer-events-none absolute left-2.5 top-2 h-4 w-4 text-slate-400" /><Input ref={searchInput} className="h-8 bg-white pl-8 pr-8 text-xs" aria-label="Поиск стыков в назначениях" placeholder="Поиск стыков…" aria-description="Стык, клеймо, состояние или назначение" value={jointSearch} onChange={event => { setJointSearch(event.target.value); setFocusedJoint(null) }} />{jointSearch ? <button type="button" aria-label="Очистить поиск стыков" className="absolute right-1 top-1 flex h-6 w-6 items-center justify-center rounded text-slate-400 hover:bg-slate-100 hover:text-slate-700 focus-visible:outline focus-visible:outline-2 focus-visible:outline-sky-500" onClick={() => { setJointSearch(''); searchInput.current?.focus() }}><X aria-hidden="true" className="h-3.5 w-3.5" /></button> : null}</div>}
       scopeControl={<Select aria-label="Стыки в окне назначений" value={editingReduction ? 'reduction:' : editingSlice && (selection.slice !== 'all' || !!selection.explanationList) ? '__selection' : editingUnassigned ? 'unassigned:' : editingStamp ? `stamp:${editingStamp}` : ''} disabled={busy} className="w-auto h-8 max-w-64 rounded-md border border-slate-200 bg-white pl-3 pr-8 text-xs text-slate-700" onChange={event => { setEditingReduction(event.target.value === 'reduction:'); setEditingUnassigned(event.target.value === 'unassigned:'); setEditingStamp(event.target.value.startsWith('stamp:') ? event.target.value.slice(6) : ''); setEditingSlice(false); setEditingFilter('all'); setFocusedJoint(null); setSelected(new Set()) }}>
         {editingSlice && (selection.slice !== 'all' || !!selection.explanationList) ? <option value="__selection">{selection.explanationList ? PROGRAM_EXPLANATION_LISTS[selection.explanationList] : slices[selection.slice]}{editingStamp ? ` · ${editingStamp}` : ''}</option> : null}

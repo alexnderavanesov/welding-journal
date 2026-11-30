@@ -29,9 +29,13 @@ export async function getSnapshot() {
 export async function changeCard(input: TechnologyCardChange) {
   await assertSecurityScope('settings')
   return requireDb().transaction(async tx => {
+    if (input?.action === 'archive') {
+      const card = await setTechnologyCardArchivedInTransaction(tx, input)
+      if (card.revision !== input.expectedRevision) await markDispatcherTaskIndexDirty(tx)
+      return card
+    }
     const saved = input?.action === 'create' ? await createTechnologyCardInTransaction(tx, input.card)
       : input?.action === 'update' ? await updateTechnologyCardInTransaction(tx, input)
-      : input?.action === 'archive' ? await setTechnologyCardArchivedInTransaction(tx, input)
       : input?.action === 'delete' ? await deleteTechnologyCardInTransaction(tx, input)
       : null
     if (!saved) throw new Error('Неизвестное действие с технологической картой.')

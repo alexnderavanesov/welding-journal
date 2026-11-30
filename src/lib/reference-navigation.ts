@@ -1,3 +1,4 @@
+import { workspaceParams } from './workspace-address'
 export const CONNECTION_RULES_HREF = '/account?tab=rules&section=connections'
 export const ASSIGNMENT_CALCULATIONS_HREF = '/account?tab=rules&section=assignments'
 export const CHECK_PARAMETERS_HREF = '/account?tab=rules&section=checks'
@@ -7,7 +8,7 @@ export const ASSIGNMENT_WARNINGS_HREF = '/settings#rules-warnings'
 export function isLegacyCheckParametersLocation(href: string) {
   try {
     const url = new URL(href, 'http://local.invalid')
-    return url.pathname === '/references' && url.searchParams.get('tab') === 'checks'
+    return url.pathname === '/references' && workspaceParams(url).get('tab') === 'checks'
   } catch { return false }
 }
 

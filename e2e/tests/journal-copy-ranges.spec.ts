@@ -106,6 +106,25 @@ test('copy keeps native text selection in filters and reports denied clipboard a
   await expect(page.getByText('Копируем…', { exact: true })).toHaveCount(0)
   expect(await copied(page)).toBe(PROJECT)
 })
+test('copy from an outdated selection offers a table refresh and can be retried without reloading the page', async ({ page }) => {
+  await select(page, [{ first: 0, last: 1, columns: ['joint'] }])
+  await expect(page.getByText('Количество: 2', { exact: true })).toBeVisible()
+  await page.evaluate(() => navigator.clipboard.writeText('KEEP-CLIPBOARD'))
+  let navigations = 0
+  page.on('framenavigated', frame => { if (frame === page.mainFrame()) navigations++ })
+  await withLineProgramFixture(db => db.query('update weld_joints set isometry=$1 where project_title=$2 and joint=$3', ['Changed elsewhere', PROJECT, 'C001']))
+  await page.keyboard.press('ControlOrMeta+c')
+  await expect(page.getByText('Данные журнала изменились. Обновите таблицу и повторите действие.', { exact: true })).toBeVisible()
+  expect(await copied(page)).toBe('KEEP-CLIPBOARD')
+
+  await page.getByRole('button', { name: 'Обновить таблицу', exact: true }).click()
+  await expect(page.getByText('Есть обновления', { exact: true })).toBeHidden()
+  await expect(page.locator('.journal-grid-frame')).toHaveAttribute('aria-busy', 'false')
+  await select(page, [{ first: 0, last: 1, columns: ['joint'] }])
+  await page.keyboard.press('ControlOrMeta+c')
+  await expect.poll(() => copied(page)).toBe('C001\nC002')
+  expect(navigations).toBe(0)
+})
 test('compatible overlapping ranges copy each row once in first-selection order', async ({ page }) => {
   await select(page, [{ first: 2, last: 3, columns: ['joint'] }, { first: 0, last: 4, columns: ['joint'] }])
   await expect(page.getByText('Количество: 5', { exact: true })).toBeVisible()

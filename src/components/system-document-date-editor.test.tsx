@@ -1,4 +1,5 @@
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
+import { createMemoryHistory, createRootRoute, createRouter, RouterProvider } from '@tanstack/react-router'
 import { act, fireEvent, render, screen, waitFor } from '@testing-library/react'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
@@ -10,6 +11,7 @@ import type { WeldRow } from '@/lib/dispatcher-types'
 import { documentContextKey } from '@/lib/use-system-document-context'
 import * as documentPlans from '@/lib/system-document-date-change'
 import * as chronologyActions from '@/lib/workflow-root-cause-actions'
+import { useWorkspaceNavigation } from '@/lib/workspace-navigation'
 
 const mocks = vi.hoisted(() => ({
   changeDate: vi.fn(),
@@ -45,6 +47,39 @@ describe('SystemDocumentDateEditor', () => {
     mocks.scheduleWeldDataRefresh.mockReset()
     mocks.loadRows.mockReset()
     mocks.can.mockReset().mockReturnValue(true)
+  })
+
+  it('keeps changed metadata on a denied exit and asks once before returning to a clean registry', async () => {
+    mocks.loadRows.mockResolvedValue({ rows: [row(1, { vikRequest: DEFAULT_REFERENCE.title, vikRequestDate: DEFAULT_REFERENCE.date })], sourcePositions: [] })
+    const confirm = vi.spyOn(window, 'confirm').mockReturnValueOnce(false).mockReturnValueOnce(true)
+    const history = createMemoryHistory({ initialEntries: ['/?panel=requests&workTab=documents'] })
+    const client = new QueryClient({ defaultOptions: { queries: { retry: false } } })
+    function Registry() {
+      const { params } = useWorkspaceNavigation(['panel'])
+      return params.has('panel') ? <QueryClientProvider client={client}>
+        <SystemDocumentDateEditor reference={DEFAULT_REFERENCE} label="Дата" nameLabel="Название" />
+      </QueryClientProvider> : null
+    }
+    const router = createRouter({ history, routeTree: createRootRoute({ component: Registry }) })
+    const view = render(<RouterProvider router={router} />)
+    try {
+      const date = await screen.findByLabelText('Дата')
+      await waitFor(() => expect(date).toBeEnabled())
+      fireEvent.change(date, { target: { value: '2026-08-10' } })
+      fireEvent.change(screen.getByLabelText('Название'), { target: { value: 'Изменённое название' } })
+      await act(async () => { history.push('/') })
+      expect(history.location.search).toContain('panel=requests')
+      expect(date).toHaveValue('2026-08-10')
+      expect(screen.getByLabelText('Название')).toHaveValue('Изменённое название')
+      expect(confirm).toHaveBeenCalledTimes(1)
+      await act(async () => { history.push('/') })
+      await waitFor(() => expect(screen.queryByLabelText('Дата')).toBeNull())
+      await act(async () => { history.back() })
+      expect(await screen.findByLabelText('Название')).toHaveValue(DEFAULT_REFERENCE.title)
+      expect(screen.getByLabelText('Дата')).toHaveValue(DEFAULT_REFERENCE.date)
+      expect(confirm).toHaveBeenCalledTimes(2)
+      expect(mocks.changeDate).not.toHaveBeenCalled()
+    } finally { view.unmount(); history.destroy() }
   })
 
   it.each([

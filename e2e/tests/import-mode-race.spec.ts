@@ -14,6 +14,16 @@ test('switching import mode retires a delayed line-validation response and allow
     await route.fulfill({ response })
   })
   try {
+    async function confirmDiscard(action: () => Promise<unknown>, discard: boolean) {
+      const answer = page.waitForEvent('dialog').then(async prompt => {
+        if (discard) await prompt.accept()
+        else await prompt.dismiss()
+        return prompt
+      })
+      const [prompt] = await Promise.all([answer, action()])
+      expect(prompt.type()).toBe('confirm')
+      expect(prompt.message()).toBe('Закрыть подготовленный импорт?')
+    }
     await page.goto('/journal')
     await page.getByRole('button', { name: 'Импорт', exact: true }).click()
     const dialog = page.getByRole('dialog', { name: 'Импорт данных', exact: true })
@@ -31,7 +41,12 @@ test('switching import mode retires a delayed line-validation response and allow
     }
     await upload('old.xlsx', 'OLD')
     await expect.poll(() => held).toBe(true)
-    await dialog.getByRole('button', { name: 'Замена данных', exact: true }).click()
+    const replace = dialog.getByRole('button', { name: 'Замена данных', exact: true })
+    await confirmDiscard(() => replace.click(), false)
+    await expect(page).not.toHaveURL(/importMode=replaceData/)
+    await expect(dialog.getByRole('button', { name: 'Загрузить шаблон', exact: true })).toBeDisabled()
+    await confirmDiscard(() => replace.click(), true)
+    await expect(page).toHaveURL(/importMode=replaceData/)
     const delivered = page.waitForResponse(response => rpcName(response.url()).startsWith('getLineProgramsForImport_'))
     release()
     await (await delivered).finished()
@@ -39,9 +54,16 @@ test('switching import mode retires a delayed line-validation response and allow
     await expect(dialog.getByText('Предпросмотр', { exact: true })).toHaveCount(0)
     await expect(dialog.getByRole('button', { name: /^Заменить/ })).toBeDisabled()
     await dialog.getByRole('button', { name: 'Импорт данных', exact: true }).click()
+    await expect(page).not.toHaveURL(/importMode=replaceData/)
+    await Promise.all([page.waitForEvent('download'), dialog.getByRole('button', { name: 'Скачать шаблон', exact: true }).click()])
+    await expect(dialog.getByRole('button', { name: 'Загрузить шаблон', exact: true })).toBeEnabled()
     await upload('fresh.xlsx', 'FRESH')
     await expect(dialog.locator('[data-import-preview-grid] [col-id="joint"]').getByText('FRESH', { exact: true })).toBeVisible()
     await expect(dialog.getByText(/fresh.xlsx · найдено: 1/)).toBeVisible()
     await expect(dialog.getByText(/old.xlsx · найдено/)).toHaveCount(0)
+    await confirmDiscard(() => page.keyboard.press('Escape'), false)
+    await expect(dialog.getByText(/fresh.xlsx · найдено: 1/)).toBeVisible()
+    await confirmDiscard(() => dialog.getByRole('button', { name: 'Закрыть', exact: true }).click(), true)
+    await expect(dialog).toBeHidden()
   } finally { release() }
 })

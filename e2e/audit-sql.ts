@@ -32,6 +32,13 @@ export async function auditSqlDetails() {
     statements: number
     rpcStatements?: Record<string, number>
     dispatcherCalculations: unknown[]
+    statisticsRequests?: {
+      startedAt: number
+      endedAt?: number
+      cacheHits: boolean[]
+      cacheWrites: number
+      rowsRead?: Record<string, number>
+    }[]
     resources?: { reads: Record<string, { calls: number; rows: number; totalMilliseconds: number }> }
   }
 }

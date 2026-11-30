@@ -1,11 +1,11 @@
-import type { WelderStampRecord } from './welder-stamp-types'
-import { buildWelderIdentityLookup } from './welder-statistics-summary'
+import { buildWelderIdentityLookup, type StatisticsWelderStamp } from './welder-statistics-summary'
 import type { WeldRow } from './dispatcher-types'
 import { isTConnectionType } from './connection-type'
 import { isActiveOfficialWeld } from './control-assignment-eligibility'
 import { getActualLineRows } from './line-summary'
 import { captureProgramChainStates } from './line-program-chain-state'
-import { buildFinalStatusRowsContext, calculateFinalStatusInRows, normalizeFinalStatus } from './weld-status'
+import { createStatisticsFinalStatusReader, type StatisticsFinalStatusReader } from './statistics-summary'
+import { normalizeFinalStatus } from './weld-status'
 import { parseDateLikeToIso } from './date-format'
 import type { SystemIndexSettings } from './system-index-settings'
 import type { PrintableReport } from './printable-report'
@@ -50,11 +50,11 @@ function lengthAccumulator() {
     },
   }
 }
-export function buildSupportStatistics(input: readonly WeldRow[], from: string, to: string, settings?: SystemIndexSettings, welderStamps: WelderStampRecord[] = []): SupportStatisticsSummary {
+export function buildSupportStatistics(input: readonly WeldRow[], from: string, to: string, settings?: SystemIndexSettings, welderStamps: StatisticsWelderStamp[] = []): SupportStatisticsSummary {
   const supportRows = input.filter(row => isTConnectionType(row.connectionType))
   const states = captureProgramChainStates(supportRows, settings)
   const rows = supportRows.map(row => ({ ...row, programChainState: states.get(row.id) }))
-  const context = buildFinalStatusRowsContext(rows)
+  const readFinalStatus = createStatisticsFinalStatusReader(rows)
   // Resolve the entire chain before restricting the period. Historical repairs do not add volume.
   const representatives = getActualLineRows(rows, settings)
   const bucket = () => ({ value: emptySupportStatistics(), mainLength: lengthAccumulator(), repairLength: lengthAccumulator() })
@@ -70,7 +70,7 @@ export function buildSupportStatistics(input: readonly WeldRow[], from: string, 
   for (const row of representatives) {
     const date = dateInPeriod(row)
     if (!date) continue
-    const rejected = normalizeFinalStatus(calculateFinalStatusInRows(row, rows, context)) === 'не годен'
+    const rejected = normalizeFinalStatus(readFinalStatus(row)) === 'не годен'
     for (const item of targets(date)) {
       item.value.physical++; item.value.rowIds.physical.push(row.id)
       if (rejected) { item.value.rejected++; item.value.rowIds.rejected.push(row.id) }
@@ -88,9 +88,9 @@ export function buildSupportStatistics(input: readonly WeldRow[], from: string, 
     const { months: _months, ...value } = item.value
     return { ...value, lengthMm: main.value, missingLength: main.missing, repairLengthMm: repair.value, repairMissingLength: repair.missing }
   }
-  return { ...finish(all), welders: buildSupportWelderStatistics(rows, from, to, welderStamps, context), months: [...months].sort(([a], [b]) => a.localeCompare(b)).map(([month, item]) => ({ month, ...finish(item) })) }
+  return { ...finish(all), welders: buildSupportWelderStatistics(rows, from, to, welderStamps, readFinalStatus), months: [...months].sort(([a], [b]) => a.localeCompare(b)).map(([month, item]) => ({ month, ...finish(item) })) }
 }
-function buildSupportWelderStatistics(rows: WeldRow[], from: string, to: string, stamps: WelderStampRecord[], context: ReturnType<typeof buildFinalStatusRowsContext>) {
+function buildSupportWelderStatistics(rows: WeldRow[], from: string, to: string, stamps: StatisticsWelderStamp[], readFinalStatus: StatisticsFinalStatusReader) {
   const identity = buildWelderIdentityLookup(stamps), stats = new Map<string, SupportWelderStatisticsRow>()
   for (const row of rows) {
     const date = parseDateLikeToIso(row.weldDate)
@@ -100,7 +100,7 @@ function buildSupportWelderStatistics(rows: WeldRow[], from: string, to: string,
     const item = stats.get(key) ?? { ...owner, total: 0, good: 0, waitingRequest: 0, waitingControl: 0, rejected: 0, defectPercent: 0 }
     // T has one factual welder; each welded record counts once.
     item.total++
-    const status = normalizeFinalStatus(calculateFinalStatusInRows(row, rows, context))
+    const status = normalizeFinalStatus(readFinalStatus(row))
     if (status === 'годен') item.good++
     if (status === 'не годен') item.rejected++
     if ((status === 'ожидает заявку' || status === 'ожидает заявку до ТО')) item.waitingRequest++

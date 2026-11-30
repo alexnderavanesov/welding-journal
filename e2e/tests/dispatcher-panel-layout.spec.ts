@@ -1,5 +1,12 @@
 import { expect, test, type Locator, type Request } from '@playwright/test'
 import { rpcName } from '../rpc'
+import { cleanupLineProgramProjects, seedDispatcherPanelTask } from '../line-program-fixtures'
+
+const project = 'E2E dispatcher panel layout'
+test.beforeAll(async () => {
+  await seedDispatcherPanelTask(project)
+})
+test.afterAll(() => cleanupLineProgramProjects([project]))
 
 async function waitForStablePanelGeometry(panel: Locator) {
   let previous: string | null = null

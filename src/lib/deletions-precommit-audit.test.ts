@@ -2,7 +2,7 @@ import { act, fireEvent, renderHook, screen, waitFor } from '@testing-library/re
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import { createElement, useState, type ReactNode } from 'react'
 import { describe, expect, it, vi } from 'vitest'
-import { ConfirmActionProvider } from './confirm-action-context'
+import { ConfirmActionProvider, useConfirmAction } from './confirm-action-context'
 import { DEFAULT_CONTROL_PROCESS_SETTINGS } from './control-process-settings'
 import type { WeldRow } from './dispatcher-types'
 import { getRetainedChainDependants } from './joint-chain-deletion'
@@ -14,6 +14,11 @@ import { DEFAULT_SYSTEM_INDEX_SETTINGS } from './system-index-settings'
 import { getUnofficialLnkResultIssues } from './unofficial-lnk-result-guard'
 import { useManagedLnkResultActions } from './use-managed-lnk-result-actions'
 import { useManagedLnkRequestActions } from './use-managed-lnk-request-actions'
+import { usePstoRequestManagerMutation } from './use-psto-request-manager-mutation'
+import { createPstoRequestActionHandlers } from './psto-request-action-handlers'
+import { createDefaultPstoResultDraft } from './report-draft-state'
+import { loadRequestConclusionSettings } from './request-conclusion-settings'
+import { DEFAULT_SAVE_CHECK_SETTINGS } from './save-check-settings'
 import { useLnkRequestManagerMutation } from './use-lnk-request-manager-mutation'
 import { defaultRequestNamingState } from './request-naming-state'
 import { createRequestDocumentIdentity } from './request-document-identity'
@@ -22,7 +27,7 @@ import { assertCurrentInteractiveWeldRowVersions } from './weld-row-version'
 const { manageRequest } = vi.hoisted(() => ({ manageRequest: vi.fn() }))
 // Replace the network boundary only; the React Query observer and confirmation
 // dialog are real, so changing props exercises the pending callback race.
-vi.mock('@/server/weld-mutations-api', () => ({ manageLnkRequestDocument: manageRequest }))
+vi.mock('@/server/weld-mutations-api', () => ({ manageLnkRequestDocument: manageRequest, managePstoRequestDocument: manageRequest }))
 vi.mock('@/lib/weld-query-utils', () => ({ scheduleWeldDataRefresh: vi.fn() }))
 
 // Read-only audit regressions. No real server calls, database fixtures or migrations.
@@ -123,6 +128,56 @@ describe('operator deletion cancellation and identity', () => {
       expect(manageRequest).toHaveBeenCalledOnce()
       // The server must see the originally confirmed set, so its full-membership
       // version check refuses deleting the unseen newly added position.
+      expect(manageRequest.mock.calls[0][0].data.expectedVersions).toEqual([{ id: 17, version: 'v1' }])
+    } finally {
+      unmount()
+      client.clear()
+    }
+  })
+
+  it('PSTO request deletion retains the membership and versions present before confirmation', async () => {
+    manageRequest.mockReset().mockResolvedValue([])
+    const client = new QueryClient({ defaultOptions: { mutations: { retry: false } } })
+    const identity = createRequestDocumentIdentity('PSTO audit', '2026-09-01')!
+    const target = joint(17, 'S17', { rowVersion: 'v1', pstoRequest: identity.name, pstoRequestDate: identity.date })
+    const added = { ...target, id: 18, joint: 'S18', rowVersion: 'v3' }
+    const noop = () => {}
+    const unusedMutation = { isPending: false, mutate: noop }
+    const { result, rerender, unmount } = renderHook(({ rows }: { rows: WeldRow[] }) => {
+      const shared = {
+        rows, heatTreatmentRows: rows, setMessage: noop, setIsPstoRequestManagerOpen: noop,
+        setManagedPstoRequestName: noop, setPstoRequestDate: noop, setPstoRequestNaming: noop,
+        setPstoRequestSearch: noop, setSelectedHeatTreatmentIds: noop, setIsPstoRequestModalOpen: noop,
+        setIsPstoResultModalOpen: noop, setPstoResultDraft: noop,
+      }
+      const manager = usePstoRequestManagerMutation({
+        ...shared, pstoRequestOptions: [], highlightChangedRows: noop, setHeatTreatmentFieldEditing: noop,
+        defaultPstoRequestNaming: defaultRequestNamingState, defaultPstoConclusionNaming: defaultRequestNamingState,
+      })
+      const actions = createPstoRequestActionHandlers({
+        ...shared, confirmAction: useConfirmAction(), pstoRequestManagerMutation: manager,
+        managedPstoRequestName: identity.name, managedPstoRequestDate: identity.date, pstoRequestManagerOptions: [identity],
+        filteredAvailablePstoRequestRows: [], filteredPstoResultRows: [], nextPstoDiagramName: '', nextPstoRequestName: '',
+        requestConclusionSettings: loadRequestConclusionSettings(), pstoRequestDate: '', pstoRequestNaming: defaultRequestNamingState,
+        pstoResultDraft: createDefaultPstoResultDraft(), pstoResultSaveBlockReason: null, selectedHeatTreatmentRows: [],
+        selectedPstoResultRows: [], saveCheckSettings: DEFAULT_SAVE_CHECK_SETTINGS, pstoRequestCorrectionMutation: unusedMutation,
+        pstoRequestMutation: unusedMutation, pstoResultCorrectionMutation: unusedMutation, pstoResultMutation: unusedMutation,
+        defaultRequestNaming: defaultRequestNamingState, defaultConclusionNaming: defaultRequestNamingState,
+        setIsPstoResultManagerOpen: noop, setManagedPstoRequestDate: noop, setPstoResultRequestSearch: noop,
+      })
+      return { manager, actions }
+    }, { initialProps: { rows: [target] }, wrapper: ({ children }) =>
+      createElement(QueryClientProvider, { client }, createElement(ConfirmActionProvider, { children })) })
+    try {
+      let pending!: Promise<void>
+      act(() => { pending = result.current.actions.deleteManagedPstoRequest() })
+      expect(screen.getByText('Название и дата заявки ПСТО будут очищены у всех стыков этой заявки.')).toBeVisible()
+      expect(screen.getByText('Если хотя бы у одного стыка внесён результат ПСТО или оформлен последующий этап, удаление будет заблокировано.')).toBeVisible()
+      rerender({ rows: [{ ...target, rowVersion: 'v2' }, added] })
+      fireEvent.click(screen.getByRole('button', { name: 'Удалить' }))
+      await act(async () => pending)
+      await waitFor(() => expect(result.current.manager.isSuccess).toBe(true))
+      expect(manageRequest).toHaveBeenCalledOnce()
       expect(manageRequest.mock.calls[0][0].data.expectedVersions).toEqual([{ id: 17, version: 'v1' }])
     } finally {
       unmount()

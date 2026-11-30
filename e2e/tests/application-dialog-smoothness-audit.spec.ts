@@ -1,6 +1,8 @@
-import { expect, test } from '@playwright/test'
+import { expect, test, type Request } from '@playwright/test'
 import * as XLSX from 'xlsx'
-import { readFile } from 'node:fs/promises'
+import { readFile, writeFile } from 'node:fs/promises'
+import { auditSqlDetails, auditSqlSnapshot } from '../audit-sql'
+import { deserializeRpcPayload, rpcName } from '../rpc'
 import { createSmoothnessProbe } from '../smoothness-probe'
 import { seedSmoothnessFixture, cleanupSmoothnessFixture, SMOOTHNESS_PROJECT } from '../smoothness-fixture'
 
@@ -10,6 +12,178 @@ test.use({ trace: 'off', video: 'off', actionTimeout: 10000 })
 test.beforeAll(async () => { if (enabled) { test.setTimeout(180000); await seedSmoothnessFixture() } })
 test.afterAll(async () => { if (enabled) { test.setTimeout(180000); await cleanupSmoothnessFixture() } })
 
+test('isolated actions: PSTO program readiness and completed import template download', async ({ page }, info) => {
+  test.skip(process.env.SECONDARY_WORKFLOW_AB !== '1', 'Explicit paired Chrome runs with --repeat-each=5')
+  test.setTimeout(120_000)
+  const probe = await createSmoothnessProbe(page, info)
+  const openSource = async (path: string) => {
+    const summary = page.waitForResponse(response => rpcName(response.url()).startsWith('getJournalReportSummary_') && response.ok())
+    await page.goto(path)
+    await summary
+    await page.waitForLoadState('networkidle')
+    await auditSqlSnapshot()
+  }
+  try {
+    await openSource('/psto')
+    const program = page.locator('header').getByRole('button', { name: 'Программа ПСТО', exact: true })
+    await program.evaluate(element => element.addEventListener('pointerdown', () => {
+      performance.mark('program-input')
+      const frame = () => {
+        const grid = document.querySelector('[aria-label="Линии программы ПСТО"]')
+        const line = grid?.querySelector('[row-index="0"] [col-id="line"]')
+        const action = grid?.querySelector('[row-index="0"] [col-id="actions"] button:not(:disabled)')
+        if (line?.textContent?.trim() && line.getClientRects().length && action?.getClientRects().length) {
+          performance.mark('program-ready')
+        } else requestAnimationFrame(frame)
+      }
+      requestAnimationFrame(frame)
+    }, { capture: true, once: true }))
+    await probe.measure('psto:program-ready', async () => {
+      await program.click()
+      await page.waitForFunction(() => performance.getEntriesByName('program-ready').length === 1)
+    })
+    const pstoMs = await page.evaluate(() => performance.measure('psto-open', 'program-input', 'program-ready').duration)
+
+    await openSource('/journal')
+    await page.getByRole('button', { name: 'Импорт', exact: true }).click()
+    const template = page.getByRole('dialog').getByRole('button', { name: 'Скачать шаблон', exact: true })
+    await expect(template).toBeEnabled()
+    await page.waitForLoadState('networkidle')
+    await auditSqlSnapshot()
+    await template.evaluate(element => element.addEventListener('pointerdown', () => {
+      performance.mark('download-input')
+    }, { capture: true, once: true }))
+    let path: string | null = null, completedAt = 0
+    await probe.measure('import:template-complete', async () => {
+      const downloading = page.waitForEvent('download')
+      await template.click()
+      const download = await downloading
+      path = await download.path()
+      // Browser and runner use the same host clock. path() resolves only once
+      // Chrome finishes the file; reading and validating it is untimed.
+      completedAt = Date.now()
+    })
+    expect(path).toBeTruthy()
+    const clickedAt = await page.evaluate(() => performance.timeOrigin + performance.getEntriesByName('download-input')[0].startTime)
+    const workbook = XLSX.read(await readFile(path!), { type: 'buffer' })
+    const header = XLSX.utils.sheet_to_json<string[]>(workbook.Sheets[workbook.SheetNames[0]], { header: 1 })[0]
+    expect(header).toEqual(expect.arrayContaining(['Проект', 'Линия', 'Стык']))
+    await writeFile(info.outputPath('psto-and-import.json'), JSON.stringify({ pstoMs, templateMs: completedAt - clickedAt }, null, 2))
+  } finally { await probe.finish() }
+})
+
+test('program: isolated SQL boundaries for opening the full-control tab', async ({ page }, info) => {
+  const build = process.env.PROGRAM_NAV_SQL
+  test.skip(build !== 'baseline' && build !== 'candidate', 'Explicit paired measurement on identical fixtures')
+  test.setTimeout(120_000)
+  expect(process.env.AUDIT_SQL_COUNTS_FILE).toBeTruthy()
+  const start = performance.now()
+  const now = () => Math.round(performance.now() - start)
+  type Call = { name: string; data?: { tab?: string; search?: string; page?: number }; start: number; end?: number }
+  const all: Call[] = []
+  const pending = new Map<Request, Call>()
+  page.on('request', request => {
+    if (!request.url().includes('/_serverFn/')) return
+    const name = rpcName(request.url()).split('_createServerFn_handler')[0]
+    const call: Call = { name, start: now() }
+    if (name === 'getLineProgramPage' || name === 'getLineProgramSection') {
+      const payload = new URL(request.url()).searchParams.get('payload') ?? request.postData()
+      if (payload) call.data = (deserializeRpcPayload(payload) as { data: Call['data'] }).data
+    }
+    all.push(call)
+    pending.set(request, call)
+  })
+  const finish = (request: Request) => {
+    const call = pending.get(request)
+    if (call) { call.end = now(); pending.delete(request) }
+  }
+  page.on('requestfinished', finish)
+  page.on('requestfailed', finish)
+  const settled = async () => {
+    await expect(page.getByLabel('Итоги раздела')).toBeVisible()
+    await page.waitForLoadState('networkidle')
+    await expect.poll(() => pending.size).toBe(0)
+    return await auditSqlSnapshot()
+  }
+  type Counts = { statements: number; rpcStatements?: Record<string, number> } | undefined
+  const delta = (before: Counts, after: Counts) => {
+    const byRpc: Record<string, number> = {}
+    for (const [id, value] of Object.entries(after?.rpcStatements ?? {})) {
+      const count = value - (before?.rpcStatements?.[id] ?? 0)
+      if (count) byRpc[rpcName('http://localhost/_serverFn/' + id).split('_createServerFn_handler')[0]] = count
+    }
+    return { total: (after?.statements ?? 0) - (before?.statements ?? 0), byRpc }
+  }
+  const assertProgramCalls = (calls: Call[], tab: string, search = '') => {
+    expect(calls.filter(call => call.name.startsWith('getLineProgram')).map(call => [call.name, call.data])).toEqual([
+      ['getLineProgramPage', { tab, search, page: 0 }], ['getLineProgramSection', { tab, search }],
+    ])
+  }
+  const initial = await auditSqlDetails()
+  await page.goto('/line-program')
+  await expect(page.locator('[data-program-grid="lines"] .ag-row').first()).toBeVisible()
+  const firstRow = now(), atFirstRow = await auditSqlDetails()
+  const sourceReady = await settled()
+  assertProgramCalls(all, 'lines')
+  const fullTab = page.getByRole('button', { name: '100%-ные линии', exact: true })
+  await fullTab.evaluate(tab => {
+    const firstLine = () => document.querySelector<HTMLButtonElement>(
+      '[data-program-grid="lines"] .ag-row[row-index="0"] [col-id="line"] button:not(:disabled)')
+    const name = (button: HTMLButtonElement | null) => button?.querySelector('[data-testid="line-name"]')?.textContent?.trim()
+    const sourceLine = name(firstLine())
+    if (!sourceLine) throw new Error('Нет исходной рабочей строки на вкладке «Все линии».')
+    tab.addEventListener('pointerdown', () => {
+      const start = performance.mark('full-tab-input').startTime
+      let frames = 0, previous = start, maxFrameGapMs = 0
+      function frame() {
+        const time = performance.now()
+        frames++
+        maxFrameGapMs = Math.max(maxFrameGapMs, time - previous)
+        previous = time
+        const button = firstLine(), line = name(button)
+        // SM lines divisible by 3 are the 100% fixture. Some are already in
+        // the source grid: its original first row must have been replaced.
+        if (tab.getAttribute('aria-pressed') === 'true' && button && line && line !== sourceLine &&
+            /^SM-\d{4}$/.test(line) && Number(line.slice(3)) % 3 === 0 &&
+            button.getAttribute('aria-label') === 'Расчёт линии ' + line && button.textContent?.includes('100% — вся линия')) {
+          const rect = button.getBoundingClientRect()
+          if (button.contains(document.elementFromPoint(rect.x + rect.width / 2, rect.y + rect.height / 2))) {
+            performance.mark('full-tab-row-ready', { detail: { sourceLine, line, frames, maxFrameGapMs } })
+            return
+          }
+        }
+        requestAnimationFrame(frame)
+      }
+      requestAnimationFrame(frame)
+    }, { once: true, capture: true })
+  })
+  const firstOfFull = all.length, switchAt = now()
+  await fullTab.click()
+  await expect(page.getByTestId('line-program-card').filter({ hasText: 'SM-0003' })).toBeVisible()
+  const fullReady = await settled()
+  await page.waitForFunction(() => performance.getEntriesByName('full-tab-row-ready').length === 1)
+  const firstWorkingRow = await page.evaluate(() => {
+    const ready = performance.getEntriesByName('full-tab-row-ready')[0] as PerformanceMark
+    return { ...ready.detail, pointerToFrameMs: ready.startTime - performance.getEntriesByName('full-tab-input')[0].startTime }
+  })
+  const clickCalls = all.slice(firstOfFull)
+  assertProgramCalls(clickCalls, 'full')
+  const switchSql = delta(sourceReady, fullReady)
+  expect(switchSql.byRpc.getLineProgramPage).toBeGreaterThan(0)
+  expect(switchSql.byRpc.getLineProgramSection).toBeGreaterThan(0)
+  expect(switchSql.byRpc.listAppSettingsSnapshot ?? 0).toBe(0)
+
+  const firstOfDirect = all.length
+  await page.goto('/line-program?' + new URLSearchParams({ tab: 'full', q: 'SM-0003' }))
+  const directReady = await settled()
+  const directCalls = all.slice(firstOfDirect)
+  assertProgramCalls(directCalls, build === 'candidate' ? 'full' : 'lines', build === 'candidate' ? 'sm-0003' : '')
+  if (build === 'candidate') await expect(page.getByTestId('line-program-card')).toHaveCount(1)
+  await writeFile(info.outputPath('program-tab-sql.json'), JSON.stringify({ build, firstRow, switchAt, firstWorkingRow, calls: all,
+    initialSql: delta(initial, sourceReady), remainingAtFirstRow: delta(atFirstRow, sourceReady),
+    switchSql, directSql: delta(fullReady, directReady) }, null, 2))
+})
+
 test('program: overview tabs, stamp detail, nested joints, assignments and PSTO exceptions', async ({ page }, info) => {
   test.setTimeout(600000)
   const probe = await createSmoothnessProbe(page, info)
@@ -17,6 +191,13 @@ test('program: overview tabs, stamp detail, nested joints, assignments and PSTO 
     await page.goto('/line-program')
     const lines = page.locator('[data-program-grid="lines"]')
     await expect(lines.locator('.ag-row').first()).toBeVisible()
+    if (process.env.AUDIT_SQL_COUNTS_FILE) {
+      // The first page can paint before the opening section finishes. Publish
+      // its SQL before timing a different tab against the same RPC counters.
+      await expect(page.getByLabel('Итоги раздела')).toBeVisible()
+      await page.waitForLoadState('networkidle')
+      await auditSqlSnapshot()
+    }
     for (const tab of ['100%-ные линии', 'Процентные линии', 'Опоры', 'Все линии']) {
       await probe.measure(`program:tab:${tab}`, async () => { await page.getByRole('button', { name: tab, exact: true }).click(); await expect(lines.locator('.ag-row').first()).toBeVisible() })
     }
@@ -71,7 +252,10 @@ test('references: large registry, permit editor, suspensions, specialists and te
       if (n === 0) {
         await probe.measure('references:permit-editor', async () => { await page.getByRole('button', { name: 'Редактировать этот допуск', exact: true }).first().click(); await expect(page.getByRole('dialog')).toBeVisible() })
         await probe.scroll('references:permit-editor-scroll', page.getByRole('dialog'))
-        await page.keyboard.press('Escape')
+        await probe.measure('references:permit-close', async () => {
+          await page.keyboard.press('Escape')
+          await expect(page.getByRole('dialog')).toBeHidden()
+        })
       }
       await probe.measure(`references:card-close:${n}`, async () => { await row.click(); await expect(page.getByRole('heading', { name: 'Сварщик плавности 0001', exact: true })).toBeHidden() })
     }

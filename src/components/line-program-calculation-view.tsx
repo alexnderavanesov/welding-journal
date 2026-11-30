@@ -1,3 +1,5 @@
+import { useWorkspaceNavigation } from '@/lib/workspace-navigation'
+import { programLocationPatch, programLocationSelection } from '@/lib/line-program-location'
 import { overflowTitle } from '@/lib/overflow-title'
 import { Select } from '@/components/ui/select'
 import { revealProgramComposition } from './line-program-reveal'
@@ -65,7 +67,9 @@ export function LineCalculation({ overview, onEdit, line, targetStamp, targetKin
   const [explainSelection, setExplainSelection] = useState<ProgramSelection>()
   const [assignmentRequest, setAssignmentRequest] = useState<ProgramScopeCommand>()
   const handledCommand = useRef<ProgramScopeCommand | undefined>(undefined)
-  const choose = (value: ProgramSelection) => {
+  const { params, update } = useWorkspaceNavigation()
+  const choose = (value: ProgramSelection, record = true) => {
+    if (record) update({ lineId: String(line.id), lineView: null, ...programLocationPatch(value) })
     cancelAnimationFrame(stampFocusFrame.current)
     setView(value.stamp || value.unassigned ? 'groups' : 'all')
     setQuickFilter(value.status ?? (value.slice === 'missing' ? 'missing' : 'all'))
@@ -80,6 +84,7 @@ export function LineCalculation({ overview, onEdit, line, targetStamp, targetKin
     const filter = { kind: undefined, explanationList: undefined, reveal: undefined, focusedJoint: undefined, slice: value === 'missing' ? 'missing' as const : 'all' as const,
       status: value !== 'all' && value !== 'missing' ? value : undefined }
     const openAll = ![...blocks].some(([key, block]) => block.open && (view === 'all' ? key === 'all:' : key !== 'all:'))
+    update({ lineId: String(line.id), lineView: null, ...programLocationPatch({ ...selection, ...filter }) })
     if (openAll) setView('all')
     setBlocks(previous => {
       const next = new Map([...previous].map(([key, block]) => [key, { ...block, selection: { ...block.selection, ...filter } }]))
@@ -87,12 +92,16 @@ export function LineCalculation({ overview, onEdit, line, targetStamp, targetKin
       return next
     })
   }
-  const execute = (request: ProgramScopeCommand) => {
+  const applyCommand = (request: ProgramScopeCommand) => {
     cancelAnimationFrame(stampFocusFrame.current)
     if (request.action === 'calculation') { setAssignmentRequest(undefined); setSelection(request.selection); setExplainSelection(request.explain ? request.selection : undefined); setShowCalculation(true) }
-    else { choose(request.selection); setAssignmentRequest(request) }
+    else { choose(request.selection, false); setAssignmentRequest(request) }
+  }
+  const execute = (request: ProgramScopeCommand) => {
+    update({ lineId: String(line.id), lineView: request.action, ...programLocationPatch(request.selection), explain: request.explain ? '1' : null })
   }
   const collapse = (scope: ProgramSelection) => {
+    update({ lineId: String(line.id), lineView: null, ...programLocationPatch() })
     cancelAnimationFrame(stampFocusFrame.current)
     setAssignmentRequest(current => current && programScopeKey(current.selection) === programScopeKey(scope) ? undefined : current)
     setBlocks(previous => new Map(previous).set(programScopeKey(scope), { selection: scope, open: false }))
@@ -117,7 +126,7 @@ export function LineCalculation({ overview, onEdit, line, targetStamp, targetKin
     if (!target) return
     // External dispatcher/report requests predate the explicit reveal token.
     // Only a new target prop triggers this; ordinary clicks/session state stay put.
-    choose(target.stamp || target.unassigned ? { ...target, reveal: target.reveal ?? Date.now() + ++revealSequence.current } : target)
+    choose(target.stamp || target.unassigned ? { ...target, reveal: target.reveal ?? Date.now() + ++revealSequence.current } : target, false)
   }, [targetSelection, targetStamp, targetKind])
   const query = useQuery({ queryKey: ['line-program', 'calculation', line.id, line.family ?? 'welds'], queryFn: () => getLineProgramCalculation({ data: { id: line.id, family: line.family } }), enabled, ...lineProgramQueryPolicy })
   const configured = !!query.data && !query.data.issue
@@ -129,9 +138,37 @@ export function LineCalculation({ overview, onEdit, line, targetStamp, targetKin
   useEffect(() => {
     if (!enabled || !command || handledCommand.current === command || !query.data) return
     handledCommand.current = command
-    if (configured) execute(command)
+    if (configured && params.get('lineView') !== command.action) execute(command)
     onCommandHandled?.(command)
   }, [command, enabled, configured, query.data, onCommandHandled])
+  const addressed = params.get('lineId') === String(line.id)
+  const requestedAction = addressed ? params.get('lineView') : null
+  const selectionKey = JSON.stringify(programLocationSelection(params))
+  const explain = params.get('explain') === '1'
+  const assignmentJoint = Number(params.get('assignmentJoint'))
+  useEffect(() => {
+    if (!enabled || !configured) return
+    if (requestedAction === 'calculation' || requestedAction === 'assignments') {
+      setShowCalculation(requestedAction === 'calculation')
+      applyCommand({ action: requestedAction, selection: JSON.parse(selectionKey), explain,
+        jointId: Number.isSafeInteger(assignmentJoint) && assignmentJoint > 0 ? assignmentJoint : undefined })
+    } else {
+      setShowCalculation(false)
+      setAssignmentRequest(undefined)
+      if (addressed && ['slice', 'kind', 'status', 'stamp', 'unassigned', 'list', 'focusJoint'].some(field => params.has(field))) {
+        const selected = programLocationSelection(params)
+        const key = programScopeKey(selected)
+        const block = blocks.get(key)
+        // Closing an overlay returns to its existing composition. A new reveal
+        // here would remove a nested filter deliberately applied by the user.
+        if (block?.open && view === (key === 'all:' ? 'all' : 'groups') && programScopeKey(selection) === key &&
+          (['kind', 'slice', 'status', 'focusedJoint', 'explanationList'] as const).every(field => block.selection[field] === selected[field])) return
+        // A link or dispatcher request may address a virtual stamp row far
+        // outside the viewport. Its child can mount only after revealing it.
+        choose(key !== 'all:' || selected.focusedJoint || selected.explanationList ? { ...selected, reveal: Date.now() + ++revealSequence.current } : selected, false)
+      }
+    }
+  }, [addressed, requestedAction, selectionKey, explain, assignmentJoint, configured, enabled])
   const stamps = useMemo(() => query.data?.stampRows ?? query.data?.stamps.filter(stamp => stamp.scope !== 'line').map(stamp => ({ ...stamp, journalRows: stamp.count, errors: 0, waitingWeld: 0, reducible: 0 })) ?? [], [query.data])
   const allGroups = query.data?.summary ? [query.data.summary, ...stamps] : query.data?.stamps ?? []
   const selectedStamp = stamps.find(stamp => stamp.stamp.toLocaleLowerCase('ru') === selection.stamp?.toLocaleLowerCase('ru'))?.stamp
@@ -229,7 +266,7 @@ export function LineCalculation({ overview, onEdit, line, targetStamp, targetKin
     </StampGridContext.Provider></div> : null}
     {configured && blocks.has('all:') ? <div hidden={view !== 'all' || !blocks.get('all:')?.open} data-testid="line-program-all-joints" data-scope="all:"><ScopeHost scopeKey="all:" register={registerContainer} /></div> : null}
     {blocks.size > 0 && configured ? <LineJointPage workspaces={workspaces} onOpenReportRows={onOpenReportRows} line={query.data!.line} enabled={enabled && workspaces.some(block => block.open)} assignmentRequest={assignmentRequest} onAssignmentRequestHandled={handled => setAssignmentRequest(current => current === handled ? undefined : current)} /> : null}
-    {enabled && showCalculation && configured ? <LineProgramCalculationDialog onOpenRow={onOpenReportRows ? id => onOpenReportRows([id], 'weldingJournal') : undefined} line={query.data!.line} groups={allGroups} initialSelection={explainSelection} stampOptions={stamps} stamp={selectedStamp} onClose={() => { setShowCalculation(false); onCalculationClose?.() }} onChoose={value => { choose({ ...value, reveal: Date.now() + ++revealSequence.current }); setShowCalculation(false) }} /> : null}
+    {enabled && showCalculation && configured ? <LineProgramCalculationDialog onOpenRow={onOpenReportRows ? id => onOpenReportRows([id], 'weldingJournal') : undefined} line={query.data!.line} groups={allGroups} initialSelection={explainSelection} stampOptions={stamps} stamp={selectedStamp} onClose={() => { update({ lineView: null, ...programLocationPatch() }); setShowCalculation(false); onCalculationClose?.() }} onChoose={value => { choose({ ...value, reveal: Date.now() + ++revealSequence.current }); setShowCalculation(false) }} /> : null}
   </div>
 }
 

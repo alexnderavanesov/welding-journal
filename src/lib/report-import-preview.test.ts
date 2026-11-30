@@ -1,5 +1,5 @@
 import * as XLSX from 'xlsx'
-import { afterEach, describe, expect, it } from 'vitest'
+import { afterEach, describe, expect, it, vi } from 'vitest'
 import { DEFAULT_DATA_LIST_SETTINGS, saveDataListSettings } from './data-list-settings'
 import { DEFAULT_OTHER_SETTINGS, saveOtherSettings } from './other-settings'
 import { DEFAULT_SAVE_CHECK_SETTINGS, saveSaveCheckSettings } from './save-check-settings'
@@ -40,6 +40,22 @@ const buildReportReplaceDataPreview: typeof buildReportReplaceDataPreviewImpl = 
   })
 
 describe('existing rows report import preview', () => {
+  it.each(['massFill', 'replaceData'] as const)('requests PSTO policies once for distinct target lines only in %s', async mode => {
+    const build = mode === 'massFill' ? buildReportMassFillPreview : buildReportReplaceDataPreview
+    const targets = vi.fn(async () => [{ key: getPstoLineIdentityKey({ ...REQUIRED_EXISTING_WELD_IDENTITY, line: 'B' }),
+      state: 'mixed' as const, exceptions: [] }])
+    const options = { activeReport: 'weldingJournal' as const, weldFormStampSelectOptions: {}, welderStamps: [], welderStampSuspensions: [],
+      rows: [7, 8, 9].map(id => ({ id, joint: 'F' + id, rowVersion: 'v1', line: id === 7 ? 'Линия' : '' } as WeldRow)), pstoLinePolicies: targets }
+    const fields = [MASS_FILL_ROW_ID_HEADER, 'Линия', FIELD_BY_KEY.get('isometry')!.label]
+    const singleLine = await build({ ...options, file: buildWorkbookFile(fields, [[7, 'Линия', 'И1']]) })
+    expect(targets).not.toHaveBeenCalled()
+    expect(singleLine.validRecords.map(row => row.id)).toEqual([7])
+    const moved = await build({ ...options, file: buildWorkbookFile(fields, [[7, 'Линия', 'И1'], [8, 'B', 'И2'], [9, 'B', 'И3']]) })
+    expect(targets.mock.calls).toEqual([[[{ ...REQUIRED_EXISTING_WELD_IDENTITY, line: 'B' }]]])
+    expect(moved.validRecords.map(row => row.id)).toEqual([7])
+    expect(moved.errors.map(error => [error.id, error.fieldKeys])).toEqual([[8, ['line']], [9, ['line']]])
+  })
+
   it.each(['massFill', 'replaceData'] as const)('marks every conflicting Excel row for the same update target in %s', async mode => {
     const preview = await (mode === 'massFill' ? buildReportMassFillPreview : buildReportReplaceDataPreview)({
       activeReport: 'weldingJournal', weldFormStampSelectOptions: {}, welderStamps: [], welderStampSuspensions: [],

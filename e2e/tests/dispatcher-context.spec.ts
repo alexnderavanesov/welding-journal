@@ -98,6 +98,11 @@ test('dispatcher search opens an omitted task picture; a newer revision cannot r
   await expect(getDispatcherTaskContext({ data: { mode: 'rows', rowIds: ids, computedRevision: revision } })).rejects.toThrow('Расчёт диспетчера изменился')
   revision = next.computedRevision
   await page.reload()
+  await expect(workspace).toBeVisible()
+  await expect(workspace.getByRole('textbox', { name: 'Поиск задач диспетчера' })).toHaveValue('S991R1')
+  await workspace.getByRole('button', { name: 'Закрыть диспетчер', exact: true }).click()
+  await expect(workspace).toBeHidden()
+  await expect(page).toHaveURL(url => url.pathname === '/journal' && !url.searchParams.has('panel'))
   await page.getByRole('searchbox', { name: 'Быстрый поиск по отчету' }).fill('S991W1R1')
   await page.getByRole('button', { name: 'S991W1R1', exact: true }).first().click()
   await expect(page.getByRole('heading', { name: 'Картина стыка S991W1R1', exact: true })).toBeVisible()

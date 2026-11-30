@@ -55,6 +55,7 @@ export function normalizeWeldImportScopeRequest(
   data: WeldImportScopeRequest | undefined,
 ): Required<WeldImportScopeRequest> {
   return {
+    includePstoLinePolicies: data?.includePstoLinePolicies !== false,
     columnFilters: migrateLegacyWeldFieldRecordKeys(Object.fromEntries(
       Object.entries(data?.columnFilters ?? {})
         .map(([key, value]) => [key, String(value ?? '').trim()] as const)

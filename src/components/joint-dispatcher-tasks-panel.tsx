@@ -12,10 +12,7 @@ import {
 import { getDispatcherTaskCode } from '@/lib/dispatcher-settings'
 import { getRepeatedJointTaskDetails, getRepeatedJointTaskTitle } from '@/lib/dispatcher-text'
 import { buildJointPictureTaskCollection } from '@/lib/joint-picture-tasks'
-import {
-  type RepeatedJointTask,
-  type WeldRow,
-} from '@/lib/dispatcher-types'
+import { isLineScopedDispatcherTask, type RepeatedJointTask, type WeldRow } from '@/lib/dispatcher-types'
 import { cn } from '@/lib/utils'
 
 export type JointDispatcherTaskActionHandler = (
@@ -302,14 +299,14 @@ export function JointDispatcherTaskItem({
 }
 
 function getTaskContext(task: RepeatedJointTask) {
-  if (task.kind === 'percentage-line-control') return `линия ${task.line}, клеймо ${task.stamp}`
+  if (task.kind === 'percentage-line-control') return `линия ${task.line}${task.stamp ? `, клеймо ${task.stamp}` : ''}`
   if (task.kind === 'line-consistency') return `линия ${task.line}`
   return `линия ${String(task.row.line ?? '-').trim() || '-'}`
 }
 
 function getLineTaskLabel(task: RepeatedJointTask) {
-  if (task.kind === 'percentage-line-control') return `Клеймо ${task.stamp}`
-  if (task.kind === 'line-consistency') return 'Вся линия'
+  if (task.kind === 'percentage-line-control') return task.stamp ? `Клеймо ${task.stamp}` : 'Вся линия'
+  if (isLineScopedDispatcherTask(task)) return 'Вся линия'
   const joint = getRepeatedJointTaskTitle(task).joint
   return joint ? `Стык ${joint}` : 'Задача линии'
 }
@@ -318,7 +315,7 @@ function getLineTaskContext(task: RepeatedJointTask) {
   if (task.kind === 'percentage-line-control') {
     const joint = String(task.row.joint ?? '').trim()
     const targetCount = task.targetRowIds?.length ?? 0
-    const parts = [targetCount > 0 ? `связанных стыков: ${targetCount}` : `стыков клейма: ${task.count}`]
+    const parts = [targetCount > 0 ? `связанных стыков: ${targetCount}` : `стыков: ${task.count}`]
     if (joint) parts.push(`опорный стык ${joint}`)
     return parts.join(' · ')
   }

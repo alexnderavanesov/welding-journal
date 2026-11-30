@@ -1,4 +1,6 @@
-import { useMemo } from 'react'
+import { useWorkspaceQueryValue } from './workspace-navigation'
+import { useReportScreenLocation } from './use-report-screen-location'
+import { useLayoutEffect, useMemo, useRef } from 'react'
 
 import type { ActiveReport } from '@/lib/home-state'
 import type { WeldField } from '@/lib/weld-fields'
@@ -6,6 +8,15 @@ import { useReportPreview } from '@/lib/use-report-preview'
 import type { AgGridWeldReport } from '@/lib/weld-report-grid-profile'
 import type { WeldReportExportFieldsRef } from '@/lib/weld-report-export-fields'
 import type { ReportOutputSnapshot } from '@/server/weld-contracts'
+
+const REPORT_KINDS = {
+    openWeldingJournalCurrentReport: 'current', openWeldingJournalSystemReport: 'system',
+    openWeldingJournalWaitingControlReport: 'waiting-control', openWeldingJournalWaitingRepairReport: 'waiting-repair',
+    openWeldingJournalWaitingRequestReport: 'waiting-request', openWeldingJournalWaitingWeldReport: 'waiting-weld',
+    openLnkCurrentReport: 'current', openLnkToRequestReport: 'waiting-request', openLnkWaitingNkReport: 'waiting-control',
+    openLnkWaitingRepairReport: 'waiting-repair', openLnkConclusionsReport: 'conclusions',
+    openPstoCurrentReport: 'current', openPstoWaitingRequestReport: 'waiting-request', openPstoResultsReport: 'results',
+} as const
 
 type LoadedOutput = ReportOutputSnapshot & { onDownloadExcel?: (signal?: AbortSignal) => Promise<void> }
 
@@ -22,6 +33,7 @@ export type WeldingJournalOutputRowsKind =
 type UseReportOutputActionsParams = {
   activeReport: ActiveReport
   outputContext?: string
+  canExport?: boolean
   currentRowsReady?: boolean
   reportExportFieldsRef: WeldReportExportFieldsRef
   loadLnkRows: (kind: LnkOutputRowsKind, fields?: WeldField[], signal?: AbortSignal) => Promise<LoadedOutput>
@@ -36,7 +48,7 @@ type UseReportOutputActionsParams = {
 export function useReportOutputActions({
   activeReport,
   outputContext,
-  currentRowsReady = true,
+  currentRowsReady = true, canExport = true,
   reportExportFieldsRef,
   loadLnkRows,
   loadPstoRows,
@@ -46,7 +58,7 @@ export function useReportOutputActions({
   setIsWeldingJournalShowMenuOpen,
   setMessage,
 }: UseReportOutputActionsParams) {
-  const { open, previewProps } = useReportPreview(outputContext ?? activeReport)
+  const { open, close, previewProps } = useReportPreview(outputContext ?? activeReport)
   const actions = useMemo(() => {
     function canOpenCurrentReport() {
       if (currentRowsReady) return true
@@ -193,5 +205,32 @@ export function useReportOutputActions({
     setIsWeldingJournalShowMenuOpen,
     setMessage,
   ])
-  return { ...actions, reportPreviewProps: previewProps }
+  const selected = useRef<string | null>(null)
+  const kinds = REPORT_KINDS satisfies Record<keyof typeof actions, string>
+  const prefix = activeReport === 'weldingJournal' ? 'openWeldingJournal' : activeReport === 'lnk' ? 'openLnk' : 'openPsto'
+  const addressable = ['weldingJournal','lnk','heatTreatment'].includes(activeReport)
+  const requested = useWorkspaceQueryValue('report')
+  const deferred = useRef<{ report: ActiveReport; key: keyof typeof kinds; signal: AbortSignal } | null>(null)
+  useReportScreenLocation(['report'], { report: previewProps ? selected.current : null }, addressable, (location, signal) => {
+    const kind = location.get('report')
+    deferred.current = null
+    close()
+    const key = (Object.keys(kinds) as (keyof typeof kinds)[]).find(key => key.startsWith(prefix) && kinds[key] === kind)
+    if (!key) return
+    if (!canExport) {
+      setMessage('Недостаточно прав для этого отчёта.'); return
+    }
+    selected.current = kind
+    if (!currentRowsReady) { deferred.current = { report: activeReport, key, signal }; return }
+    void actions[key]()
+  })
+  useLayoutEffect(() => {
+    const pending = deferred.current
+    if (!pending || !currentRowsReady || pending.signal.aborted) return
+    deferred.current = null
+    if (addressable && canExport && pending.report === activeReport && requested === kinds[pending.key]) void actions[pending.key]()
+  }, [currentRowsReady, addressable, canExport, actions, activeReport, requested, kinds])
+  const addressed = useMemo(() => Object.fromEntries((Object.keys(actions) as (keyof typeof actions)[]).map(key =>
+    [key, () => { selected.current = kinds[key]; return actions[key]() }])) as typeof actions, [actions, kinds])
+  return { ...addressed, reportPreviewProps: previewProps }
 }

@@ -1,5 +1,5 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest'
-import { ensureDispatcherTaskIndexFresh, readDispatcherTaskIndexState } from '@/server/dispatcher-task-index'
+import { ensureDispatcherTaskIndexFresh, readDispatcherPublicationStatus, readDispatcherTaskIndexState } from '@/server/dispatcher-task-index'
 import { prepareDispatcherCalculation } from './dispatcher-prewarm'
 import { serializeDispatcherTaskIndexPayload } from '@/lib/dispatcher-task-index-payload'
 
@@ -32,18 +32,31 @@ describe('dispatcher state initialization', () => {
     expect(mocks.limit).toHaveBeenCalledWith(1)
   })
 
+  it.each([
+    { missing: true }, { computedRevision: 6 }, { computedAt: new Date('2000-01-01') },
+    { fullRebuild: true }, { dirtyScopes: 'broken' }, { payload: '{"version":1}' },
+  ])('uses the normal refresh when a compact read cannot prove freshness: %j', async change => {
+    const current = { ...state, sourceRevision: 7, computedRevision: 7, fullRebuild: false,
+      repeatedTasks: serializeDispatcherTaskIndexPayload([]), dirtyScopes: '[]', computedAt: new Date(), updatedAt: new Date() }
+    mocks.limit.mockResolvedValueOnce('missing' in change ? [] : [{ ...current, token: 'fixture', payload: current.repeatedTasks, ...change }])
+    mocks.execute.mockResolvedValueOnce({ rows: [current] })
+    expect(await readDispatcherPublicationStatus(true)).toMatchObject({ computedRevision: 7, repeatedTasks: current.repeatedTasks })
+    expect(mocks.execute).toHaveBeenCalledOnce()
+  })
+
   it('coalesces operator and user checks and never starts a rebuild for a fresh calculation', async () => {
     const current = { ...state, sourceRevision: 7, computedRevision: 7, fullRebuild: false,
       repeatedTasks: serializeDispatcherTaskIndexPayload([]), dirtyScopes: '[]', computedAt: new Date(), updatedAt: new Date() }
     let finish!: (value: { rows: typeof current[] }) => void
     mocks.execute.mockImplementation(() => new Promise(resolve => { finish = resolve }))
-    const requests = [prepareDispatcherCalculation(), prepareDispatcherCalculation(), ensureDispatcherTaskIndexFresh()]
+    const requests = [prepareDispatcherCalculation(), prepareDispatcherCalculation(), ensureDispatcherTaskIndexFresh(), readDispatcherPublicationStatus(true)]
     await Promise.resolve()
     expect(mocks.execute).toHaveBeenCalledOnce()
     finish({ rows: [current] })
-    const [first, second, user] = await Promise.all(requests)
+    const [first, second, user, compact] = await Promise.all(requests)
     expect(first).toMatchObject({ ready: true, computedRevision: 7 })
     expect(second).toEqual(first)
+    expect(compact).toEqual(user)
     expect(user).toMatchObject({ sourceRevision: 7, computedRevision: 7 })
     expect(mocks.execute).toHaveBeenCalledOnce()
     expect(mocks.select).not.toHaveBeenCalled()

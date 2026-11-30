@@ -1,13 +1,13 @@
 import { expect, test, type Page, type Request } from '@playwright/test'
 import { withE2eDatabase } from '../database'
-import { cleanupLineProgramProjects } from '../line-program-fixtures'
+import { cleanupLineProgramProjects, withLineProgramFixture } from '../line-program-fixtures'
 import { rpcName } from '../rpc'
 
 const project = 'E2E duplicate officiality protection', lineName = 'DUP-OFFICIALITY'
 test.afterEach(() => cleanupLineProgramProjects([project]))
 
 async function seed() {
-  return withE2eDatabase(async db => {
+  return withLineProgramFixture(async db => {
     const { rows: [line] } = await db.query(`insert into line_programs(project_title,subtitle_code,line,category,group_name,weld_control_percent,pvk_control_percent) values ($1,'U',$2,'II','A',10,0) returning id`, [project, lineName])
     const { rows } = await db.query(`insert into weld_joints(line_program_id,project_title,subtitle_code,line,joint,officiality,revision_actuality,weld_date,connection_type,material_group,welding_method,d1,d2,t1,t2,wdi,stamp_1_k,has_vik,vik_result,vik_request,vik_request_date,vik_conclusion,vik_conclusion_date,has_uzk,uzk_result,uzk_request,uzk_request_date,uzk_conclusion,uzk_conclusion_date,final_status)
       select $1,$2,'U',$3,'F' || n,'действующий','актуальная','2026-09-01','С17','M01','РД',108,108,4,4,0.42,'A','да','годен','DO-VIK','2026-09-01','DO-VIK-C','2026-09-02','да','ремонт','DO-UZK','2026-09-02','DO-UZK-C','2026-09-03','не годен' from generate_series(741,742) n returning id`, [line.id, project, lineName])
@@ -116,7 +116,7 @@ test('старый клиент не сохраняет смешанную гр�
   await expect(duplicate).toBeHidden()
   expect(writes).toHaveLength(1)
   // Legacy fixture: only the second selected row becomes unofficial.
-  await withE2eDatabase(db => db.query(`update weld_joints set officiality='неофициальный' where id=$1`, [ids[1]]))
+  await withLineProgramFixture(db => db.query(`update weld_joints set officiality='неофициальный' where id=$1`, [ids[1]]))
   const before = await stored(), request = writes[0]
   const history = () => withE2eDatabase(async db => (await db.query('select * from duplicate_controls where weld_joint_id = any($1::int[]) order by id', [ids])).rows)
   const originalHistory = await history()
@@ -145,7 +145,7 @@ test('старый клиент не сохраняет смешанную гр�
 test('старый клиент: перенос дубля на неофициальный стык отклоняется без потери записи; повтор после восстановления разрешён', async ({ page }) => {
   const ids = await seed(), errors: string[] = []
   page.on('pageerror', error => errors.push(error.message))
-  const original = await withE2eDatabase(async db => (await db.query(`insert into duplicate_controls(weld_joint_id,method,result,control_date,conclusion,conclusion_date)
+  const original = await withLineProgramFixture(async db => (await db.query(`insert into duplicate_controls(weld_joint_id,method,result,control_date,conclusion,conclusion_date)
     values ($1,'РК','годен','2026-09-03','DO-ORIGINAL','2026-09-03') returning id,weld_joint_id,conclusion,updated_at`, [ids[0]])).rows[0])
   const control = () => withE2eDatabase(async db => (await db.query('select id,weld_joint_id,conclusion,updated_at from duplicate_controls where id=$1', [original.id])).rows[0])
   await page.goto('/lnk')
@@ -180,12 +180,12 @@ test('старый клиент: перенос дубля на неофициа
     expect(replaced).toBe(1)
     await route.continue({ postData: JSON.stringify(body) })
   })
-  await withE2eDatabase(db => db.query(`update weld_joints set officiality='неофициальный' where id=$1`, [ids[1]]))
+  await withLineProgramFixture(db => db.query(`update weld_joints set officiality='неофициальный' where id=$1`, [ids[1]]))
   await dialog.getByRole('textbox', { name: 'Заключение', exact: true }).fill('DO-MOVED')
   await dialog.getByRole('button', { name: 'Сохранить дубль', exact: true }).click()
   await expect(dialog.getByRole('alert')).toContainText('Дубль-контроль недоступен для неофициального стыка')
   expect(await control()).toEqual(original)
-  await withE2eDatabase(db => db.query('update weld_joints set officiality=null where id=$1', [ids[1]]))
+  await withLineProgramFixture(db => db.query('update weld_joints set officiality=null where id=$1', [ids[1]]))
   await dialog.getByRole('button', { name: 'Сохранить дубль', exact: true }).click()
   await expect(dialog).toBeHidden()
   expect(await control()).toMatchObject({ id: original.id, weld_joint_id: ids[1], conclusion: 'DO-MOVED' })
@@ -195,7 +195,7 @@ test('старый клиент: перенос дубля на неофициа
 
 test('неофициальный стык после очистки ошибочного результата остаётся доступным для возврата официальности', async ({ page }) => {
   await seed()
-  await withE2eDatabase(db => db.query(`update weld_joints set officiality='неофициальный',uzk_result=null,uzk_conclusion=null,uzk_conclusion_date=null,final_status='ожидает НК' where project_title=$1`, [project]))
+  await withLineProgramFixture(db => db.query(`update weld_joints set officiality='неофициальный',uzk_result=null,uzk_conclusion=null,uzk_conclusion_date=null,final_status='ожидает НК' where project_title=$1`, [project]))
   await page.goto('/lnk')
   const officiality = await openOfficiality(page, 'official')
   await officiality.getByRole('button', { name: 'Сохранить официальность', exact: true }).click()
@@ -206,7 +206,7 @@ test('неофициальный стык после очистки ошибоч
 test('старый неполный дубль на неофициальном стыке читается и удаляется штатно; отмена удаления сохраняет запись', async ({ page }) => {
   const [id] = await seed(), errors: string[] = []
   page.on('pageerror', error => errors.push(error.message))
-  await withE2eDatabase(async db => {
+  await withLineProgramFixture(async db => {
     await db.query(`update weld_joints set officiality='неофициальный' where id=$1`, [id])
     await db.query(`insert into duplicate_controls(weld_joint_id,method,result) values ($1,'УЗК','')`, [id])
   })

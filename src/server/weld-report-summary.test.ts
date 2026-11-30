@@ -12,6 +12,7 @@ vi.mock('@/server/security-functions', () => ({ assertSecurityScope: mocks.secur
 vi.mock('@/server/dispatcher-task-index', () => ({
   ensureDispatcherTaskIndexFresh: mocks.fresh, readDispatcherTaskIndexState: mocks.read,
   isDispatcherTaskIndexFresh: mocks.isFresh,
+  readDispatcherPublicationStatus: (wait: boolean) => wait ? mocks.fresh() : mocks.read(),
 }))
 vi.mock('@/server/derived-calculation-cache', () => ({ getOrComputeDerivedCalculation: mocks.compute }))
 vi.mock('@/server/weld-server-shared', async importOriginal => ({

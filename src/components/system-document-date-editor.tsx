@@ -6,6 +6,7 @@ import { BlockedActionHint } from '@/components/blocked-action-hint'
 import { Button } from '@/components/ui/button'
 import { Input } from '@/components/ui/input'
 import { useConfirmAction } from '@/lib/confirm-action-context'
+import { useWorkflowFormGuard } from '@/lib/use-workflow-draft-navigation'
 import { formatCustomDocumentName } from '@/lib/report-request-naming'
 import { formatDisplayDate, getDateInputValidationReason } from '@/lib/date-format'
 import { documentContextKey, effectiveDocumentReference, useSystemDocumentContext } from '@/lib/use-system-document-context'
@@ -100,6 +101,7 @@ export function SystemDocumentDateEditor({
   const normalizedTitle = formatCustomDocumentName(nextTitle)
   const hasChanges = (normalizedTitle !== effectiveReference.title) ||
     (nextDate !== effectiveReference.date)
+  useWorkflowFormGuard(hasChanges, saving)
   const dateReason = getDateInputValidationReason(targetDate, label)
   const nameReason = !normalizedTitle ? 'Укажите наименование документа' : null
   const preparation = useMemo(() => {

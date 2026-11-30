@@ -2,7 +2,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { useQueryClient } from '@tanstack/react-query'
 import { readJournalGrid, readJournalGridBlocks, getJournalReportSummary } from '@/server/journal-grid-api'
 import { type WeldReportSummaryResult, type WeldSort } from '@/server/weld-read-api'
-import { splitReportQuickSearch } from './report-quick-search'
+import { REPORT_QUICK_SEARCH_DELAY_MS, splitReportQuickSearch } from './report-quick-search'
 import { subscribeWeldPageRefresh } from './weld-page-refresh'
 import type { JournalSelectionSnapshot } from './journal-selection-summary'
 import type { WeldRow } from './dispatcher-types'
@@ -57,7 +57,7 @@ export function useJournalServerQuery(options: { report?: JournalGridRequest['re
   const immediate = useMemo(() => JSON.stringify([report, options.enabled, Object.entries(options.columnFilters).filter(([key, value]) => key !== 'search' && value.trim()).sort(([a], [b]) => a.localeCompare(b)), options.sort, visit.id, generation]), [report, options.enabled, options.columnFilters, options.sort, visit.id, generation])
   const [applied, setApplied] = useState({ immediate, identity: requestedIdentity })
   useEffect(() => {
-    const timer = setTimeout(() => setApplied({ immediate, identity: requestedIdentity }), applied.immediate === immediate ? 180 : 0)
+    const timer = setTimeout(() => setApplied({ immediate, identity: requestedIdentity }), applied.immediate === immediate ? REPORT_QUICK_SEARCH_DELAY_MS : 0)
     return () => clearTimeout(timer)
   }, [requestedIdentity, immediate, applied.immediate])
   const identity = applied.immediate === immediate ? applied.identity : requestedIdentity
@@ -179,6 +179,12 @@ export function useJournalServerQuery(options: { report?: JournalGridRequest['re
       }
       if (scope !== current.current || signal?.aborted || revision.current !== activeRevision || recovering.current === scope) throw new DOMException('Загрузка отменена: выборка изменилась.', 'AbortError')
       if (activeRevision.value !== undefined && activeRevision.value !== result.revision) throw new Error(JOURNAL_CHANGED_MESSAGE)
+      // AG retries any unfilled positions after a successful block. Reject an
+      // inconsistent page before handing it to the grid or caching it.
+      if (results.some((page, index) => {
+        const { start, end } = requests[index]
+        return page.rows.length !== Math.max(0, Math.min(end, page.rowCount) - start)
+      })) throw new Error('Количество строк не совпадает с размером выборки. Повторите загрузку таблицы.')
       activeRevision.value = result.revision
       requests.forEach((part, index) => {
         if (leafCache.current.generation === cacheGeneration && part.groupBy.length && part.route.length === part.groupBy.length) {

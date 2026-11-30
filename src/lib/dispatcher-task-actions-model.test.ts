@@ -8,6 +8,8 @@ import {
 import type { LineConsistencyTask, PercentageLineControlTask, RepeatedJointCheckTask, WeldRow } from '@/lib/dispatcher-types'
 import { LNK_VIK_DATE_ORDER_REASON } from '@/lib/lnk-chronology-checks'
 import { PSTO_REQUEST_DATE_ORDER_REASON } from '@/lib/psto-chronology-checks'
+import { getRepeatedJointTaskTitle, getRepeatedJointTaskDetailsHeading } from '@/lib/dispatcher-text'
+import { buildProgramRepairTasks } from '@/lib/line-program-repair-requirements'
 
 describe('dispatcher task action model', () => {
   it('marks unofficiality unavailable with duplicates but leaves official restoration available', () => {
@@ -25,6 +27,16 @@ describe('dispatcher task action model', () => {
       expect.objectContaining({ id: 'show-task', label: 'Показать стыки' }),
     ])
     expect(getDispatcherTaskScopeLabel(task)).toBe('Линия и клеймо')
+    const wholeLine = { ...task, stamp: '' }
+    expect(getDispatcherTaskScopeLabel(wholeLine)).toBe('Вся линия')
+    expect(getRepeatedJointTaskDetailsHeading(wholeLine)).not.toContain('клеймо')
+  })
+
+  it('identifies the repair joint in СП-08 even though assignments open in the line program', () => {
+    const [repair] = buildProgramRepairTasks([row(), { ...row(), id: 2, joint: 'S1R1' }], new Set())
+    expect(getDispatcherTaskScopeLabel(repair)).toBe('Этот стык')
+    expect(getRepeatedJointTaskTitle(repair).joint).toBe('S1R1')
+    expect(getRepeatedJointTaskDetailsHeading(repair)).toContain('S1R1')
   })
 
   it('routes LNK and PSTO chronology checks to their own reports', () => {

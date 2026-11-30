@@ -33,8 +33,15 @@ describe('document template files', () => {
     } finally { await rm(directory, { recursive: true, force: true }) }
   })
   it('uses the persistent data directory by default and accepts an override', () => {
-    expect(resolveDocumentTemplateStorageDirectory('/app')).toBe('/app/data/document-templates')
-    expect(resolveDocumentTemplateStorageDirectory('/app', '/mnt/templates')).toBe('/mnt/templates')
+    vi.stubEnv('DOCUMENT_TEMPLATE_STORAGE_PATH', undefined)
+    try {
+      expect(resolveDocumentTemplateStorageDirectory('/app')).toBe('/app/data/document-templates')
+      vi.stubEnv('DOCUMENT_TEMPLATE_STORAGE_PATH', '/mnt/templates')
+      expect(resolveDocumentTemplateStorageDirectory('/app')).toBe('/mnt/templates')
+      expect(resolveDocumentTemplateStorageDirectory('/app', '/custom')).toBe('/custom')
+    } finally {
+      vi.unstubAllEnvs()
+    }
   })
 
   it('stores, lists, reads, and deletes template files', async () => {

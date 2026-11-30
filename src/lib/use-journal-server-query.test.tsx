@@ -10,7 +10,8 @@ const mocks = vi.hoisted(() => ({ read: vi.fn(), batch: vi.fn(), summary: vi.fn(
 vi.mock('@/server/journal-grid-api', () => ({ readJournalGrid: mocks.read, readJournalGridBlocks: mocks.batch, getJournalReportSummary: mocks.summary }))
 vi.mock('@/server/weld-read-api', () => ({ getWeldReportSummary: mocks.summary }))
 vi.mock('./weld-page-refresh', () => ({ subscribeWeldPageRefresh: mocks.subscribe }))
-const resultAt = (revision: number): JournalGridResult => ({ rows: [], rowCount: 200000, revision })
+const fullPage = Array.from({ length: 100 }, (_, index) => ({ id: index + 1 }))
+const resultAt = (revision: number): JournalGridResult => ({ rows: fullPage, rowCount: 200000, revision })
 const block = { groupBy: [], route: [], start: 0, end: 100 }
 const childBlock = { ...block, groupBy: ['line' as const], route: ['L'] }
 
@@ -18,7 +19,7 @@ it.each(['weldingJournal', 'lnk', 'heatTreatment'] as const)('opens fresh %s row
   let revision = 1
   mocks.read.mockImplementation(async ({ data }) => {
     if (data.revision !== undefined && data.revision !== revision) throw new Error('Данные журнала изменились. Обновите таблицу и повторите действие.')
-    return { ...resultAt(revision), rows: [{ id: revision }] }
+    return { revision, rows: [{ id: revision }], rowCount: 1 }
   })
   mocks.summary.mockImplementation(async () => ({ total: revision, acceptedWdiTotal: revision }))
   const columnFilters = { line: 'L', search: 'стык' }, sort = { fieldKey: 'joint' as const, direction: 'desc' as const }
@@ -197,6 +198,38 @@ it('never publishes a malformed or mixed-revision batch', async () => {
   expect(view.result.current.rowsReady).toBe(false)
   expect(view.result.current.error?.message).toContain('согласованные блоки')
   view.unmount()
+})
+it.each(['single', 'batch'] as const)('rejects a short %s block before AG Grid or the leaf cache can accept it', async mode => {
+  const { result } = renderHook(() => useJournalServerQuery({ enabled: true, columnFilters: {}, sort: null }), { wrapper })
+  const incomplete = { revision: 1, rowCount: 3, rows: [{ id: 1 }] }
+  const firstIdentity = result.current.source.identity
+  if (mode === 'single') mocks.read.mockResolvedValueOnce(incomplete)
+  else mocks.batch.mockResolvedValueOnce([resultAt(1), { ...incomplete, rowCount: 103 }])
+  await act(async () => {
+    const read = mode === 'single' ? result.current.source.load(childBlock)
+      : result.current.source.loadBlocks!(childBlock.groupBy, [childBlock, { ...childBlock, start: 100, end: 200 }])
+    await expect(read).rejects.toThrow('Количество строк')
+    result.current.source.rowsChanged([{ id: 1 }])
+  })
+  expect(result.current.source.identity).toBe(firstIdentity)
+  expect(result.current.source.error?.message).toContain('Повторите загрузку')
+  expect(result.current.rowsReady).toBe(false)
+  expect(result.current.source.getSnapshot!()).toBeUndefined()
+  expect(mocks.summary).not.toHaveBeenCalled()
+  expect(mocks.read.mock.calls.length + mocks.batch.mock.calls.length).toBe(1)
+
+  await act(async () => { result.current.source.retry?.() })
+  mocks.read.mockReset().mockResolvedValue({ revision: 2, rowCount: 1, rows: [{ id: 1 }] })
+  await act(async () => {
+    const page = await result.current.source.load(childBlock)
+    result.current.source.rowsChanged(page.rows)
+  })
+  expect(result.current.source.error).toBeNull()
+  expect(result.current.rowsReady).toBe(true)
+  expect(mocks.read).toHaveBeenCalledTimes(1)
+  // A request beyond the end may legitimately return an empty page.
+  mocks.read.mockResolvedValueOnce({ revision: 2, rowCount: 1, rows: [] })
+  await act(async () => { await result.current.source.load({ ...childBlock, start: 100, end: 200 }) })
 })
 it('keeps a healthy view and its actions when an auxiliary request discovers another writer', async () => {
   const { result } = renderHook(() => useJournalServerQuery({ enabled: true, columnFilters: {}, sort: null }), { wrapper })

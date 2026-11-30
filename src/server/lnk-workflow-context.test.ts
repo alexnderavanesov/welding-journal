@@ -73,9 +73,18 @@ describe('LNK modal workflow queries', () => {
     expect(query.sql).not.toContain('welding_electrodes_certificate_number')
   })
 
+  it('resolves a saved primary request before the option limit and omits ambiguous ids', () => {
+    const query = new PgDialect().sqlToQuery(buildLnkWorkflowRequestSummaryQuery(sql`true`, { documentId: 461, limit: 1 }))
+    expect(query.params).toContain(461)
+    expect(query.sql.indexOf('where d.id =')).toBeLessThan(query.sql.indexOf('limit'))
+    expect(query.sql).toContain('case when count(*) = 1 then min(d.id) end')
+    expect(() => buildLnkWorkflowRequestSummaryQuery(sql`true`, { documentId: -1 })).toThrow()
+  })
+
   it('builds request options and names from one row per document', () => {
     const summary = buildLnkWorkflowRequestDocumentSummary([
       {
+        documentId: 412,
         name: 'Заявка Б',
         date: '2026-09-02',
         hasPrimary: true,
@@ -98,6 +107,7 @@ describe('LNK modal workflow queries', () => {
     expect(summary.requestNames).toEqual(['Заявка А', 'Заявка Б'])
     expect(summary.requestOptions).toEqual([expect.objectContaining({
       name: 'Заявка Б',
+      documentId: 412,
       rowCount: 2,
       positionCount: 3,
       methodCodes: ['ВИК', 'РК'],

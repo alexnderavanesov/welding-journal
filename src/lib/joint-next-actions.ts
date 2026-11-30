@@ -237,7 +237,7 @@ function buildDirectWorkflowAction(
         key: `primary-lnk-recorded-with-debt:${row.id}`,
         kind: 'complete',
         title: 'Результаты НК внесены',
-        description: 'СП-06 остаётся, пока пропущенные этапы контроля не будут подтверждены фактическими данными.',
+        description: 'СП-06 остаётся, пока в журнале нет подтверждения предыдущих этапов контроля.',
         tone: 'warning',
       }
     }
@@ -367,7 +367,7 @@ function hasCompletedAssignedPrimaryControls(row: WeldRow) {
 function withPrimaryStageDebtWarning(action: JointNextAction): JointNextAction {
   return {
     ...action,
-    description: `${action.description} СП-06: предыдущие этапы пропущены.`,
+    description: `${action.description} СП-06: в журнале нет подтверждения предыдущих этапов контроля.`,
   }
 }
 

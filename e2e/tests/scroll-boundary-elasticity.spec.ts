@@ -121,6 +121,8 @@ test('every statistics tab preserves native boundary behaviour', async ({ page }
   await page.goto('/statistics')
   for (const tab of ['Общая', 'ЛНК', 'ПСТО', 'Опоры', 'Сварщики', 'Полинейная сводка']) {
     await page.getByRole('main').getByRole('button', { name: tab, exact: true }).click()
+    // The PDF action becomes available when this tab's results and grids are ready.
+    await expect(page.getByRole('button', { name: 'Отчет PDF', exact: true })).toBeEnabled()
     await checkEdges(page, info, `statistics-${tab}`)
   }
 })

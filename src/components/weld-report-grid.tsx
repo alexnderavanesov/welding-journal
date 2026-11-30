@@ -1,3 +1,5 @@
+import { closureDimensions } from '@/lib/work-closure-columns'
+import { useWorkspaceNavigation } from '@/lib/workspace-navigation'
 import { isCopyShortcut } from '@/lib/copy-shortcut'
 import { useCustomDocumentNames } from '@/lib/custom-document-settings'
 import { useAccess } from '@/lib/security-context'
@@ -64,6 +66,8 @@ import './welding-journal-grid.css'
 const EMPTY_FIELDS = new Set<WeldFieldKey>()
 const EMPTY_SECTIONS = new Set<string>()
 const EMPTY_IDS = new Set<number>()
+const VIEW_LOCATION_KEYS = ['view'] as const
+const VIEW_AND_CLOSURE_LOCATION_KEYS = ['view', 'panel', 'dimension'] as const
 const NOOP = () => undefined
 const ALLOW = () => true
 const SERVER_ORDER = () => 0
@@ -90,8 +94,20 @@ function ReportGrid(props: WeldReportGridProps) {
   const { report } = props
   const profile = WELD_GRID_PROFILES[report]
   const [closureDialog, setClosureDialog] = useState<{ rows: WeldRow[]; mode: ClosureMode } | null>(null)
-  const [closureSummaryFilter, setClosureSummaryFilter] = useState<{ dimension: ClosureDimension; filter: WorkClosureFilter } | null>(null)
+  const [localClosureFilter, setLocalClosureFilter] = useState<{ dimension: ClosureDimension; filter: WorkClosureFilter } | null>(null)
   const canViewClosures = report === 'weldingJournal' && can('closures.view') && can('welding.view')
+  const { params: workspaceParams, update: navigateWorkspace } = useWorkspaceNavigation(
+    canViewClosures ? VIEW_AND_CLOSURE_LOCATION_KEYS : VIEW_LOCATION_KEYS,
+  )
+  const closureDimensionParam = workspaceParams.get('dimension')
+  const summaryDimension = closureDimensions.find(item => item === closureDimensionParam) ?? 'workType'
+  const closureSummaryFilter = workspaceParams.get('panel') === 'work-closures' && canViewClosures
+    ? { dimension: summaryDimension, filter: localClosureFilter?.filter ?? {} } : null
+  const setClosureSummaryFilter = (value: typeof localClosureFilter) => {
+    setLocalClosureFilter(value)
+    navigateWorkspace({ panel: value ? 'work-closures' : null, dimension: value?.dimension ?? null })
+  }
+
   const { rows, columnFilters, rowsReady = true, selectedRowIds = EMPTY_IDS, sort = null } = props
   const [api, setApi] = useState<GridApi<WeldRow> | null>(null)
   const { reportExportFieldsRef } = props
@@ -280,6 +296,41 @@ function ReportGrid(props: WeldReportGridProps) {
     finally { restoringLayout.current = false }
   }, [api])
   useEffect(() => { applyLayout(settingsRef.current.columns) }, [applyLayout])
+  const viewId = workspaceParams.get('view')
+  const appliedView = useRef<string | null>(null)
+  type ViewSnapshot = Parameters<typeof reportView.applyViewSnapshot>[0]
+  type SavedLayout = Pick<JournalGridStorage, 'appearance' | 'columns'>
+  const priorView = useRef<{ snapshot: ViewSnapshot; preset: typeof reportView.activePreset; customHiddenFieldKeys: WeldFieldKey[]; layout: SavedLayout } | null>(null)
+  function rememberLayout() {
+    if (priorView.current) return
+    priorView.current = {
+      snapshot: { hiddenFieldKeys: [...reportView.hiddenFieldKeys], collapsedSections: [...reportView.collapsedSections], columnFilters: {}, sort },
+      preset: reportView.activePreset, customHiddenFieldKeys: reportView.customHiddenFieldKeys,
+      layout: { columns: api && !api.isDestroyed() ? journalColumnLayout(api.getColumnState()) : settingsRef.current.columns, appearance: settingsRef.current.appearance },
+    }
+  }
+  function restoreLayout(layout: SavedLayout | undefined) {
+    if (!layout) return
+    updateSettings({ ...settingsRef.current, ...layout })
+    applyLayout(layout.columns.length ? layout.columns : initialLayout.current)
+  }
+  useLayoutEffect(() => {
+    if (appliedView.current === viewId) return
+    const saved = reportView.savedViews.find(item => item.id === viewId)
+    if (saved) {
+      rememberLayout()
+      // Applied filters are in the URL and may have changed after the operator
+      // chose this layout. Restore presentation without replacing those filters.
+      reportView.applyViewSnapshot(saved.snapshot, false)
+      restoreLayout(settingsRef.current.views[saved.name.toLocaleLowerCase('ru')])
+    } else if (priorView.current) {
+      const previous = priorView.current
+      priorView.current = null
+      reportView.applyViewSnapshot(previous.snapshot, false, previous.preset, previous.customHiddenFieldKeys)
+      restoreLayout(previous.layout)
+    }
+    appliedView.current = viewId
+  })
   const view = {
     ...reportView,
     saveView: (name: string) => {
@@ -289,15 +340,24 @@ function ReportGrid(props: WeldReportGridProps) {
       return true
     },
     applySavedView: (saved: Parameters<typeof reportView.applySavedView>[0]) => {
-      reportView.applySavedView(saved)
-      const layout = settingsRef.current.views[saved.name.toLocaleLowerCase('ru')]
-      if (layout) { updateSettings({ ...settingsRef.current, ...layout }); applyLayout(layout.columns) }
+      if (viewId === saved.id) {
+        reportView.applySavedView(saved)
+        restoreLayout(settingsRef.current.views[saved.name.toLocaleLowerCase('ru')])
+      } else {
+        props.onColumnFiltersChange(reportView.savedFilters(saved.snapshot))
+        navigateWorkspace({ view: saved.id })
+      }
     },
     deleteSavedView: (id: string) => {
       const name = reportView.savedViews.find(view => view.id === id)?.name.toLocaleLowerCase('ru')
       const views = { ...settingsRef.current.views }
       if (name) delete views[name]
       updateSettings({ ...settingsRef.current, views })
+      if (viewId === id) {
+        // Deleting a bookmark leaves the operator's current layout in place.
+        priorView.current = null
+        navigateWorkspace({ view: null }, { replace: true })
+      }
       reportView.deleteSavedView(id)
     },
   }
@@ -488,6 +548,7 @@ function ReportGrid(props: WeldReportGridProps) {
           onDone={closureDialog.mode === 'card' ? undefined : () => setClosureDialog(null)} /></div>
       </LargeDialogShell> : null}
       <div className="journal-server-task-panels">{props.reportTaskPanels}</div>
+      {viewId && !reportView.savedViews.some(item => item.id === viewId) ? <p role="status" className="px-3 py-1 text-sm text-slate-600">Этот сохранённый вид таблицы недоступен в вашем профиле. Применены условия отбора из ссылки.</p> : null}
       <JournalGridToolbar settingsLabel={profile.settingsLabel} summary={props.renderSummary?.(<JournalGroupingControls scope="journal" groups={groupings} onChange={ids => api?.setRowGroupColumns(ids)} />)} sections={viewSections} alwaysVisible={alwaysVisible} view={view}
         openColumnsRequest={openColumnsRequest} appearance={appearance}
         onAppearanceChange={appearance => updateSettings({ ...settingsRef.current, appearance })}

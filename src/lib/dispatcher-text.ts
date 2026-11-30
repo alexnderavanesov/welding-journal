@@ -1,17 +1,17 @@
 import { formatDisplayDate } from '@/lib/date-format'
 import { formatDaysLeft } from '@/lib/dispatcher-format'
-import { getDispatcherTaskCode } from '@/lib/dispatcher-settings'
-import type { DispatcherTask } from '@/lib/dispatcher-types'
+import { getDispatcherSettingTaskTypeLabel, getDispatcherTaskCode, getDispatcherTaskTypeLabel } from '@/lib/dispatcher-settings'
+import { isLineScopedDispatcherTask, type DispatcherTask } from '@/lib/dispatcher-types'
 import {
   LNK_REQUEST_DATE_ORDER_REASON,
   LNK_VIK_DATE_ORDER_REASON,
   LNK_VIK_REQUIRED_REASON,
-  isLnkChronologyCheckReason,
 } from '@/lib/lnk-chronology-checks'
-import { PSTO_REQUEST_DATE_ORDER_REASON, isPstoChronologyCheckReason } from '@/lib/psto-chronology-checks'
+import { PSTO_REQUEST_DATE_ORDER_REASON } from '@/lib/psto-chronology-checks'
 import {
   CONTROL_HISTORY_REASON,
   JOINT_CORE_DATA_REASON,
+  TECHNOLOGY_CARD_REASON,
 } from '@/lib/dispatcher-check-reasons'
 import {
   UNOFFICIAL_REJECTED_WITH_COIL_REASON,
@@ -42,33 +42,33 @@ export function getRepeatedJointTaskTitle(task: DispatcherTask) {
   if (task.kind === 'coil') return { joint: task.sourceJoint, type: 'Создать катушку' }
   if (task.kind === 'delete') return { joint: task.targetJoint, type: 'Удалить лишний повторный стык' }
   if (task.kind === 'rename') return { joint: task.currentJoint, type: 'Переименовать повторный стык' }
-  if (task.kind === 'duplicate-check') return { joint: task.baseJoint, type: 'Возможный дубль' }
-  if (task.kind === 'line-consistency') return { joint: task.line, type: task.title }
+  if (task.kind === 'duplicate-check') return { joint: task.sourceJoint, type: 'Возможный дубль' }
+  if (task.kind === 'line-consistency') {
+    const joint = isLineScopedDispatcherTask(task) ? task.line : String(task.row.joint || `ID ${task.row.id}`)
+    return { joint, type: task.title }
+  }
   if (task.kind === 'percentage-line-control') return { joint: task.line, type: task.title }
   if (task.systemWarningCode === 'СП-09') return { joint: task.sourceJoint, type: 'Проверить физическую цепочку' }
   if (task.systemWarningCode === 'СП-07') return { joint: task.sourceJoint, type: 'Допустимые результаты ЛНК' }
   if (task.systemWarningCode === 'СП-06') {
-    return { joint: task.sourceJoint, type: 'Предыдущие этапы пропущены' }
+    return { joint: task.sourceJoint, type: 'Подтвердить предыдущие этапы контроля' }
   }
 
   const reason = task.reason ?? ''
-  if (reason === 'проверить даты сварки') return { joint: task.sourceJoint, type: 'Проверить даты сварки' }
-  if (reason === 'проверить актуальность цепочки') return { joint: task.sourceJoint, type: 'Проверить актуальность цепочки' }
-  if (reason === 'проверить клеймо') return { joint: task.sourceJoint, type: 'Проверить клеймо' }
-  if (reason === 'дозаполнить клейма_1') return { joint: task.sourceJoint, type: 'Дозаполнить клейма_1' }
-  if (reason === 'дозаполнить клейма_2') return { joint: task.sourceJoint, type: 'Дозаполнить клейма_2' }
-  if (reason === 'дозаполнить дату сварки') return { joint: task.sourceJoint, type: 'Дозаполнить дату сварки' }
+  if (task.systemWarningCode === 'СП-10' && reason === PSTO_REQUEST_DATE_ORDER_REASON) {
+    return { joint: task.sourceJoint, type: 'Проверить основание повторной ПСТО' }
+  }
+  if (task.systemWarningCode === 'СП-04' && reason === JOINT_CORE_DATA_REASON) {
+    return { joint: task.sourceJoint, type: 'Проверить даты стыка' }
+  }
+  if (reason === TECHNOLOGY_CARD_REASON) return { joint: task.sourceJoint, type: getDispatcherSettingTaskTypeLabel('check-technology-card') }
   if (reason === LNK_REQUEST_DATE_ORDER_REASON) return { joint: task.sourceJoint, type: 'Проверить документы и даты ЛНК' }
   if (reason === LNK_VIK_DATE_ORDER_REASON) return { joint: task.sourceJoint, type: 'Проверить порядок НК' }
-  if (reason === LNK_VIK_REQUIRED_REASON) return { joint: task.sourceJoint, type: 'Дозаполнить ВИК' }
-  if (reason === PSTO_REQUEST_DATE_ORDER_REASON) return { joint: task.sourceJoint, type: 'Проверить даты ПСТО' }
+  if (reason === LNK_VIK_REQUIRED_REASON) return { joint: task.sourceJoint, type: getDispatcherSettingTaskTypeLabel('check-lnk-vik-required') }
+  if (reason === PSTO_REQUEST_DATE_ORDER_REASON) return { joint: task.sourceJoint, type: 'Проверить даты ПСТО/ТВМТ' }
   if (reason === JOINT_CORE_DATA_REASON) return { joint: task.sourceJoint, type: 'Проверить основные данные стыка' }
   if (reason === CONTROL_HISTORY_REASON) return { joint: task.sourceJoint, type: 'Проверить историю контроля' }
-  if (reason === 'проверить целостность цепочки') return { joint: task.sourceJoint, type: 'Проверить целостность цепочки' }
-  if (reason === 'проверить целостность катушки') return { joint: task.sourceJoint, type: 'Проверить целостность цепочки' }
-  if (reason === 'годный стык неофициальный') return { joint: task.sourceJoint, type: 'Годный стык неофициальный' }
-  if (reason === 'несколько годных финалов') return { joint: task.sourceJoint, type: 'Несколько годных финалов' }
-  if (reason === 'есть продолжение после годного') return { joint: task.sourceJoint, type: 'Лишняя ветка после годного' }
+  if (reason === 'есть продолжение после годного') return { joint: task.sourceJoint, type: 'Проверить продолжение после годного стыка' }
   if (reason === 'есть лишняя ветка после годного') return { joint: task.sourceJoint, type: 'Лишняя ветка после годного' }
   if (reason === UNOFFICIAL_REJECTED_WITH_COIL_REASON) return { joint: task.sourceJoint, type: 'Проверить катушку после смены официальности' }
   if (reason === 'повторный стык уже заварен' || reason === 'повторный стык содержит данные') {
@@ -80,7 +80,9 @@ export function getRepeatedJointTaskTitle(task: DispatcherTask) {
   if (reason === 'повторный стык не актуален' || reason === 'лишний по текущим правилам') {
     return { joint: task.sourceJoint, type: 'Повторный стык не по правилу' }
   }
-  return { joint: task.sourceJoint, type: 'Проверить цепочку' }
+  const type = reason ? reason[0].toLocaleUpperCase('ru') + reason.slice(1)
+    : task.systemWarningCode ? getDispatcherTaskTypeLabel(task) : 'Проверить данные стыка'
+  return { joint: task.sourceJoint, type }
 }
 
 export function getRepeatedJointTaskDetails(task: DispatcherTask) {
@@ -121,19 +123,16 @@ export function getRepeatedJointTaskDetails(task: DispatcherTask) {
     return `Стык ${task.currentJoint} больше не соответствует правилам именования этой цепочки. По текущей официальности и результатам контроля ожидается имя ${task.targetJoint}.${continuationText} Система повторно проходит фактические результаты от измененного звена: порядок R/W отражает их историю, а номера каждого вида считаются заново. Данные и документы остаются у тех же записей.`
   }
   if (task.kind === 'duplicate-check') {
-    return `В журнале найдено несколько строк с одинаковыми проектом, шифром, линией и номером стыка ${task.baseJoint}. Спул при этой проверке не учитывается. Проверь, это допустимые записи или лишние дубли.`
+    return `В журнале найдено несколько официальных записей с одинаковыми проектом, шифром, линией и номером стыка ${task.sourceJoint}. Спул при этой проверке не учитывается. Проверьте, есть ли среди записей лишний дубль.`
   }
   if (task.kind === 'line-consistency') return task.details
   if (task.kind === 'percentage-line-control') return task.details
 
   if (task.details) return formatDispatcherTaskText(task.details)
 
-  const reason = task.reason ?? 'цепочка изменилась'
+  const reason = task.reason
   if (reason === 'проверить даты сварки') {
     return `В цепочке ${task.baseJoint} обнаружена дата сварки, которая нарушает последовательность системных шагов ${getSystemIndexSummaryText()}. Проверь даты сварки у повторных стыков.`
-  }
-  if (reason === PSTO_REQUEST_DATE_ORDER_REASON) {
-    return `В стыке ${task.sourceJoint} нарушен порядок дат ПСТО: дата сварки должна быть не позже даты заявки ПСТО, а дата заявки - не позже даты результата ПСТО.`
   }
   if (reason === 'проверить клеймо') {
     return `В стыке ${task.sourceJoint} найдено несоответствие официального клейма. Проверь реестр клейм, НАКС, ДЛС, историю отстранений, дату сварки, способ сварки, группу материалов, D1/D2 или T1/T2.`
@@ -159,7 +158,7 @@ export function getRepeatedJointTaskDetails(task: DispatcherTask) {
   if (reason === 'проверить целостность катушки') {
     return `В цепочке ${task.baseJoint} найдено нарушение по катушке ${getConfiguredJointChainSuffix('Y')}. Проверь, есть ли оба стыка катушки и был ли уже получен негодный результат на стыке, который должен был породить катушку.`
   }
-  return `Диспетчер обнаружил нестандартное состояние цепочки ${task.baseJoint}: ${reason}. Открой цепочку и проверь, нужны ли дополнительные действия.`
+  return `Стык ${task.sourceJoint}. ${getRepeatedJointTaskTitle(task).type}.`
 }
 
 export function getRepeatedJointTaskDetailsHeading(task: DispatcherTask) {
@@ -180,16 +179,10 @@ function getRepeatedJointTaskDetailsHeadingText(task: DispatcherTask) {
     const continuationText = task.changes.length > 1 ? ` · всего переименований: ${task.changes.length}` : ''
     return `${formatRepeatedJointTaskHeadingJoint(task.currentJoint, task.row)} → ${task.targetJoint}${continuationText}`
   }
-  if (task.kind === 'duplicate-check') return `${formatRepeatedJointTaskHeadingJoint(task.baseJoint, task.row)} · найдено дублей: ${task.count}`
-  if (task.kind === 'line-consistency') return `${task.line} · ${task.title}`
-  if (task.kind === 'percentage-line-control') return `${task.line} · клеймо ${task.stamp} · ${task.title}`
-  if (task.kind === 'check' && isLnkChronologyCheckReason(task.reason)) {
-    return `${formatRepeatedJointTaskHeadingJoint(task.sourceJoint, task.row)} · проверка данных ЛНК`
-  }
-  if (task.kind === 'check' && isPstoChronologyCheckReason(task.reason)) {
-    return `${formatRepeatedJointTaskHeadingJoint(task.sourceJoint, task.row)} · проверка данных ПСТО`
-  }
-  return formatDispatcherTaskText(`${formatRepeatedJointTaskHeadingJoint(task.sourceJoint, task.row)} · ${task.reason ?? 'цепочка изменилась'}`)
+  if (task.kind === 'duplicate-check') return `${task.sourceJoint} · совпадающих записей: ${task.count}`
+  if (task.kind === 'line-consistency') return `${getRepeatedJointTaskTitle(task).joint} · ${task.title}`
+  if (task.kind === 'percentage-line-control') return `${task.line}${task.stamp ? ` · клеймо ${task.stamp}` : ''} · ${task.title}`
+  return formatDispatcherTaskText(`${formatRepeatedJointTaskHeadingJoint(task.sourceJoint, task.row)} · ${getRepeatedJointTaskTitle(task).type}`)
 }
 
 function formatRepeatedJointTaskHeadingJoint(joint: string, row: WeldInput) {

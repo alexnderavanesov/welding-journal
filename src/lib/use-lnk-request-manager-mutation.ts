@@ -5,7 +5,7 @@ import {
 } from '@/lib/report-config'
 import { loadRequestConclusionSettings } from '@/lib/request-conclusion-settings'
 import { isSystemDocumentNameForRows } from '@/lib/system-document-types'
-import { scheduleWeldDataRefresh } from '@/lib/weld-query-utils'
+import { LNK_WORKFLOW_REQUEST_SUMMARY_QUERY_KEY, LNK_WORKFLOW_ROWS_QUERY_KEY, scheduleWeldDataRefresh } from '@/lib/weld-query-utils'
 import type { WeldFieldKey } from '@/lib/weld-fields'
 import type { WeldRow } from '@/lib/dispatcher-types'
 import type { UseLnkReportMutationsOptions } from '@/lib/lnk-report-mutation-types'
@@ -119,8 +119,13 @@ export function useLnkRequestManagerMutation({
       )
       onWorkflowCorrectionSaved?.()
     },
-    onError: (error) => {
+    onError: async (error, variables) => {
       setMessage((error as Error).message)
+      if (variables.action === 'delete') await Promise.all(
+        [LNK_WORKFLOW_REQUEST_SUMMARY_QUERY_KEY, LNK_WORKFLOW_ROWS_QUERY_KEY].map(queryKey =>
+          queryClient.invalidateQueries({ queryKey, type: 'active' }),
+        ),
+      )
     },
   })
 }

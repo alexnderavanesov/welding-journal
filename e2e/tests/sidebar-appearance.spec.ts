@@ -30,7 +30,7 @@ test('контурное меню: все разделы, мягкая подс�
       await expect(button.locator('svg')).toHaveAttribute('stroke-width', '1.5')
       await button.focus()
       await button.press('Enter')
-      await expect(page).toHaveURL(new RegExp(path + '$'))
+      await expect(page).toHaveURL(url => url.pathname === path)
       await expect(button).toHaveAttribute('aria-current', 'page')
       await expect(button).toHaveCSS('background-color', 'rgb(240, 249, 255)')
       await expect(sidebar.locator('[aria-current="page"]')).toHaveCount(1)

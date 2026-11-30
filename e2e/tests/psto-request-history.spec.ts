@@ -5,6 +5,13 @@ import { withE2eDatabase } from '../database'
 import { cleanupLineProgramProjects, withLineProgramFixture } from '../line-program-fixtures'
 import { deserializeRpcPayload, deserializeRpcResponse, rpcName } from '../rpc'
 import { WORKFLOW_REGISTRY_PAGE_SIZE } from '../../src/server/weld-contracts'
+import { managePstoRequestDocument } from '../../src/server/weld-mutations'
+import { asE2eOwner } from '../with-owner-access'
+
+import { randomUUID } from 'node:crypto'
+import { completeAccountLink, inviteAccount } from '../../src/server/account-management'
+import { latestE2eToken } from '../authentication'
+import { ensureDispatcherTaskIndexFresh } from '../../src/server/dispatcher-task-index'
 
 const project = 'E2E request-only PSTO history'
 const size = WORKFLOW_REGISTRY_PAGE_SIZE
@@ -12,6 +19,111 @@ const size = WORKFLOW_REGISTRY_PAGE_SIZE
 test.afterEach(async ({ page }) => {
   await page.close()
   await cleanupLineProgramProjects([project])
+})
+
+for (const stage of ['ожидание', 'результат', 'повтор'] as const) test(`удаление общей заявки ПСТО сверяет все позиции: ${stage}`, async ({ page }) => {
+  const requestName = 'HISTORY-DELETE-REQUEST'
+  const requestDate = '2026-09-02'
+  await withLineProgramFixture(async db => {
+    const rows = (await db.query(`insert into weld_joints
+      (project_title,line,joint,weld_date,connection_type,officiality,revision_actuality,psto_required,psto_request,psto_request_date,psto_result)
+      select $1,'PSTO-DELETE','F'||n,'2026-09-01','С17','действующий','актуальная','да',$2,$3,'ожидает'
+      from generate_series(1,2) n returning id`, [project, requestName, requestDate])).rows
+    const id = rows[1].id
+    if (stage === 'результат') await db.query("update weld_joints set psto_date='2026-09-03',psto_result='проведено',heat_treatment_diagram='H-01' where id=$1", [id])
+    if (stage === 'повтор') await db.query(`insert into psto_repeat_cycles(weld_joint_id,sequence,psto_request,psto_request_date)
+      values($1,2,'HISTORY-REPEAT-02','2026-09-04')`, [id])
+  })
+  const state = () => withE2eDatabase(async db => ({
+    rows: (await db.query('select w.id,xmin::text version,to_jsonb(w) facts from weld_joints w where project_title=$1 order by id', [project])).rows,
+    repeats: (await db.query(`select c.* from psto_repeat_cycles c join weld_joints w on w.id=c.weld_joint_id
+      where w.project_title=$1 order by c.id`, [project])).rows,
+  }))
+  const before = await state()
+  const remove = asE2eOwner(managePstoRequestDocument, 'psto.delete')
+  const action = remove({ data: { requestName, requestDate, action: 'delete', expectedVersions: before.rows.map(({ id, version }) => ({ id, version })) } })
+  if (stage === 'ожидание') {
+    await action
+    const after = await state()
+    expect(after.rows.map(({ facts }) => [facts.joint, facts.psto_request, facts.psto_request_date, facts.psto_result]))
+      .toEqual([['F1', null, null, 'ожидает заявку'], ['F2', null, null, 'ожидает заявку']])
+  } else {
+    await expect(action).rejects.toThrow(stage === 'результат' ? 'Результат ПСТО' : 'последующие повторные циклы')
+    expect(await state()).toEqual(before)
+  }
+  if (stage === 'повтор') {
+    await page.goto('/psto')
+    await page.locator('header').getByRole('button', { name: 'Заявка', exact: true }).click()
+    await page.getByRole('button', { name: 'История ПСТО и ТВМТ', exact: true }).click()
+    const history = page.getByRole('dialog').filter({ has: page.getByRole('heading', { name: 'История ПСТО и ТВМТ', exact: true }) })
+    await history.getByPlaceholder('Стык, линия или документ').fill('HISTORY-REPEAT-02')
+    await history.getByRole('button', { name: /PSTO-DELETE.*F2/ }).click()
+    await history.getByRole('tab', { name: 'Основной цикл', exact: true }).click()
+    const request = history.locator('[data-cycle-stage="pstoRequest"]')
+    await expect(request).toContainText(requestName)
+    await request.getByRole('button', { name: 'Редактировать', exact: true }).click()
+    await expect(request.getByRole('button', { name: 'Удалить этап', exact: true })).toBeDisabled()
+    await expect(request.getByText(/Сначала удалите последующие повторные циклы/)).toBeVisible()
+  }
+})
+
+test('СП-04 открывает общую первичную заявку для явного удаления без права редактирования', async ({ browser, baseURL }) => {
+  const requestName = 'HISTORY-DELETE-SP04'
+  const email = `psto-delete-${randomUUID()}@e2e.test`
+  await asE2eOwner(inviteAccount, 'welding.view')({ name: 'Удаление ПСТО', email, title: '', role: 'user',
+    permissions: ['welding.view', 'lnk.view', 'psto.view', 'psto.delete'] })
+  const context = await browser.newContext({ baseURL, storageState: { cookies: [], origins: [] } })
+  try {
+    await completeAccountLink({ token: await latestE2eToken(), kind: 'invite', password: 'audit123!' })
+    expect((await context.request.post('/api/auth/sign-in/email', {
+      data: { email, password: 'audit123!' }, headers: { origin: baseURL! },
+    })).ok()).toBe(true)
+    await withLineProgramFixture(async db => {
+      const line = (await db.query("insert into line_programs(project_title,line,psto_assignment) values($1,'SP04-PSTO','assigned') returning id", [project])).rows[0].id
+      await db.query(`insert into weld_joints
+        (project_title,line,line_program_id,joint,weld_date,connection_type,officiality,revision_actuality,
+         psto_required,psto_request,psto_request_date,psto_result,psto_note)
+        select $1,'SP04-PSTO',$2,'F8930'||n,case when n=1 then '2026-09-03'::date else '2026-09-01'::date end,
+          'С17','действующий','актуальная','да',case when n<3 then $3 else 'HISTORY-OTHER' end,
+          '2026-09-02','ожидает','Заметка '||n from generate_series(1,3) n`, [project, line, requestName])
+    })
+    await ensureDispatcherTaskIndexFresh()
+    const facts = () => withE2eDatabase(async db => (await db.query(`select joint,psto_request,psto_request_date::text,
+      psto_result,psto_note from weld_joints where project_title=$1 order by joint`, [project])).rows)
+    const before = await facts()
+    const page = await context.newPage()
+    let writes = 0
+    page.on('request', req => { if (rpcName(req.url()).startsWith('managePstoRequestDocument_')) writes++ })
+    await page.goto('/psto')
+    const panel = page.getByLabel('Диспетчер задач', { exact: true })
+    await panel.getByRole('button', { name: 'Открыть диспетчер', exact: true }).click()
+    const workspace = page.getByRole('dialog', { name: 'Диспетчер задач', exact: true })
+    const search = workspace.getByRole('textbox', { name: 'Поиск задач диспетчера' })
+    await search.fill('F89301')
+    await search.press('Enter')
+    await workspace.locator('[data-dispatcher-workspace-task-row]').filter({ hasText: 'СП-04' })
+      .getByRole('button', { name: 'Исправить дату заявки ПСТО', exact: true }).click()
+    const manager = page.getByRole('dialog').filter({ has: page.getByRole('heading', { name: 'Все заявки ПСТО', exact: true }) })
+    await manager.getByRole('tab', { name: 'Стыки', exact: true }).click()
+    await expect(manager).toContainText('Стыков: 2')
+    const remove = manager.getByRole('button', { name: 'Удалить выбранную заявку', exact: true })
+    if (!await remove.isVisible()) await manager.getByRole('button', { name: 'Редактировать', exact: true }).click()
+    await remove.click()
+    const confirm = page.getByRole('dialog').filter({ has: page.getByRole('heading', { name: 'Удалить заявку ПСТО', exact: true }) })
+    await expect(confirm).toContainText('Название и дата заявки ПСТО будут очищены у всех стыков этой заявки.')
+    await confirm.getByRole('button', { name: 'Отмена', exact: true }).click()
+    expect(writes).toBe(0)
+    expect(await facts()).toEqual(before)
+    await remove.click()
+    await confirm.getByRole('button', { name: 'Удалить', exact: true }).click()
+    const expected = before.map((row, index) => index < 2
+      ? { ...row, psto_request: null, psto_request_date: null, psto_result: 'ожидает заявку' } : row)
+    await expect.poll(facts).toEqual(expected)
+    expect(writes).toBe(1)
+  } finally {
+    await context.close()
+    await withE2eDatabase(db => db.query('delete from auth_users where email=$1', [email]))
+  }
 })
 
 test('history searches beyond its first batch and keeps unperformed primary/repeat requests', async ({ page }, info) => {

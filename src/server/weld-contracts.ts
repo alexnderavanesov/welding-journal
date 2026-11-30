@@ -96,6 +96,7 @@ export type LnkWorkflowRequestSummary = {
 export const LNK_WORKFLOW_REQUEST_OPTION_LIMIT = 200
 
 export type LnkWorkflowRequestSummaryRequest = {
+  documentId?: number
   search?: string
   limit?: number
   resultScope?: 'primary' | 'beforeHeatTreatment'
@@ -104,12 +105,16 @@ export type LnkWorkflowRequestSummaryRequest = {
 
 export function normalizeLnkWorkflowRequestSummaryRequest(
   value?: LnkWorkflowRequestSummaryRequest,
-): Required<Pick<LnkWorkflowRequestSummaryRequest, 'search' | 'limit'>> & Pick<LnkWorkflowRequestSummaryRequest, 'resultScope' | 'methodCode'> {
+): Required<Pick<LnkWorkflowRequestSummaryRequest, 'search' | 'limit'>> & Pick<LnkWorkflowRequestSummaryRequest, 'resultScope' | 'methodCode' | 'documentId'> {
   if (value?.resultScope !== undefined && !['primary', 'beforeHeatTreatment'].includes(value.resultScope)) throw new Error('Неизвестный этап поиска заявок ЛНК.')
   if (value?.methodCode && !['ВИК', 'РК', 'УЗК', 'ПВК'].includes(value.methodCode)) throw new Error('Неизвестный вид контроля заявки.')
+  if (value?.documentId !== undefined && (!Number.isSafeInteger(value.documentId) || value.documentId <= 0 || value.documentId > 2147483647 || value.resultScope)) {
+    throw new Error('Некорректная ссылка на заявку ЛНК.')
+  }
   const requestedLimit = Number(value?.limit ?? LNK_WORKFLOW_REQUEST_OPTION_LIMIT)
   return {
     search: String(value?.search ?? '').trim().slice(0, 200),
+    ...(value?.documentId ? { documentId: value.documentId } : {}),
     ...(value?.resultScope ? { resultScope: value.resultScope, ...(value.methodCode ? { methodCode: value.methodCode } : {}) } : {}),
     limit: Number.isInteger(requestedLimit) && requestedLimit > 0
       ? Math.min(requestedLimit, LNK_WORKFLOW_REQUEST_OPTION_LIMIT)
@@ -350,7 +355,7 @@ export type WeldPageResult = {
   hasMore: boolean
 }
 
-export type WeldImportScopeRequest = { columnFilters?: Record<string, string> }
+export type WeldImportScopeRequest = { columnFilters?: Record<string, string>; includePstoLinePolicies?: boolean }
 
 export type WeldImportScopeResult = {
   rows: WeldRow[]

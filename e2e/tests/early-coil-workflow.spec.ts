@@ -135,7 +135,7 @@ test('creates, navigates, revokes and safely protects an early coil', async ({ p
   await assertDirectCoilDeletionIsBlocked(page)
   await assertDirectCoilPairDeletionIsBlocked(page)
   await markFirstCoilJointAsEdited()
-  await withE2eDatabase(db => db.query("update weld_joints set weld_date='2026-09-03' where project_title=$1 and joint=$2", [PROJECT, COIL_JOINTS[0]]))
+  await withLineProgramFixture(db => db.query("update weld_joints set weld_date='2026-09-03' where project_title=$1 and joint=$2", [PROJECT, COIL_JOINTS[0]]))
   await openAcceptedDecisions(page)
   await revokeEarlyCoil(page, true)
   await expect(page.getByRole('alert').filter({ hasText: /дату сварки у S951Y1/ })).toBeVisible()
@@ -201,7 +201,8 @@ test('opens the selected rejected joint in LNK officiality and changes it only a
   await taskCard
     .getByRole('button', { name: `Сделать ${UNOFFICIALITY_JOINT} неофициальным`, exact: true })
     .click()
-  await expect(page).toHaveURL(/\/lnk$/)
+  await expect(page).toHaveURL(url => url.pathname === '/lnk' && url.searchParams.get('panel') === 'officiality'
+    && url.searchParams.get('rowId') === String(sourceRowId) && url.searchParams.get('officiality') === 'unofficial')
   let officialityDialog = page.getByRole('dialog').filter({
     has: page.getByRole('heading', { name: 'Официальность стыков', exact: true }),
   })
@@ -210,6 +211,13 @@ test('opens the selected rejected joint in LNK officiality and changes it only a
     'aria-pressed',
     'true',
   )
+  const linked = await page.context().newPage()
+  try {
+    await linked.goto(page.url())
+    const linkedForm = linked.getByRole('dialog').filter({ has: linked.getByRole('heading', { name: 'Официальность стыков', exact: true }) })
+    await expect(linkedForm.getByRole('button', { name: /^Неофициальный/ })).toHaveAttribute('aria-pressed', 'true')
+    await expect(linkedForm.getByRole('button').filter({ hasText: `${UNOFFICIALITY_LINE} · ${UNOFFICIALITY_JOINT}` })).toHaveAttribute('aria-pressed', 'true')
+  } finally { await linked.close() }
   await officialityDialog.getByRole('button', { name: 'Отмена', exact: true }).click()
   await expect.poll(loadUnofficialityChoice).toBe('действующий')
 
@@ -228,7 +236,8 @@ test('opens the selected rejected joint in LNK officiality and changes it only a
     .getByRole('button', { name: `Сделать ${UNOFFICIALITY_JOINT} неофициальным`, exact: true })
     .click()
 
-  await expect(page).toHaveURL(/\/lnk$/)
+  await expect(page).toHaveURL(url => url.pathname === '/lnk' && url.searchParams.get('panel') === 'officiality'
+    && url.searchParams.get('rowId') === String(sourceRowId) && url.searchParams.get('officiality') === 'unofficial')
   officialityDialog = page.getByRole('dialog').filter({
     has: page.getByRole('heading', { name: 'Официальность стыков', exact: true }),
   })
@@ -422,7 +431,7 @@ test('blocks predecessor deletion and keeps recovery after deleting a tail or au
   const automaticIntegrityGroup = await openDispatcherObjectGroup(page, AUTOMATIC_COIL_CHAIN[0], 'СП-09')
   const automaticCoilSourceRow = journalRow(page, rowIds.get(AUTOMATIC_COIL_CHAIN[3]))
   await expect(automaticCoilSourceRow.getByText('Цепочка продолжена катушкой', { exact: true })).toHaveCount(0)
-  await expect(automaticIntegrityGroup.getByText('Проверить целостность цепочки', { exact: true })).toBeVisible()
+  await expect(automaticIntegrityGroup.getByRole('button', { name: 'Проверить физическую цепочку', exact: true })).toBeVisible()
   taskGroup = await openDispatcherObjectGroup(page, AUTOMATIC_COIL_CHAIN[0], 'СП-09')
   await expectDispatcherCoilAction(taskGroup, [AUTOMATIC_COIL_JOINTS[0]])
   await clickDispatcherAction(taskGroup, `катушка ${AUTOMATIC_COIL_JOINTS[0]}`, 'Катушка')
@@ -495,7 +504,15 @@ test('moves an accepted coil chain through its base and preserves each row workf
   await changeEditorLine(editor, MOVE_TARGET_LINE)
   await expect(editor.getByText(/входит в цепочку S981.*через базовый стык S981/i).first()).toBeVisible()
   await expect(editor.getByRole('button', { name: 'Сохранить', exact: true })).toBeDisabled()
+  const discard = page.waitForEvent('dialog').then(async dialog => {
+    expect(dialog.type()).toBe('confirm')
+    expect(dialog.message()).toBe('Закрыть карточку и потерять несохранённые изменения?')
+    await dialog.accept()
+  })
   await editor.getByRole('button', { name: 'Отмена', exact: true }).click()
+  await discard
+  await expect(editor).toBeHidden()
+  await expect(page).toHaveURL(url => url.pathname === '/journal' && !url.searchParams.has('editor'))
 
   await editJournalJoint(page, sourceRowId)
   editor = getWeldEditor(page)
@@ -616,7 +633,7 @@ function derivePassword(password: string, salt: string) {
 }
 
 async function seedEarlyCoilChain() {
-  return withE2eDatabase(async (client) => {
+  return withLineProgramFixture(async (client) => {
     const source = await client.query<{ id: number }>(`
       insert into weld_joints (
         weld_date, project_title, subtitle_code, line, isometry, joint, spool,
@@ -653,7 +670,7 @@ async function seedEarlyCoilChain() {
 }
 
 async function seedUnofficialityChoice() {
-  return withE2eDatabase(async (client) => {
+  return withLineProgramFixture(async (client) => {
     const source = await client.query<{ id: number }>(`
       insert into weld_joints (
         weld_date, project_title, subtitle_code, line, isometry, joint, spool,
@@ -674,15 +691,6 @@ async function seedUnofficialityChoice() {
       )
       returning id
     `, [UNOFFICIALITY_PROJECT, UNOFFICIALITY_LINE, UNOFFICIALITY_JOINT])
-    await client.query(`
-      insert into dispatcher_task_index_state
-        (id, source_revision, computed_revision, full_rebuild, updated_at)
-      values (1, 1, -1, true, now())
-      on conflict (id) do update
-      set source_revision = dispatcher_task_index_state.source_revision + 1,
-          full_rebuild = true,
-          updated_at = now()
-    `)
     return source.rows[0]!.id
   })
 }
@@ -700,7 +708,7 @@ async function loadUnofficialityChoice() {
 }
 
 async function seedOfficialityChainRebuild() {
-  return withE2eDatabase(async (client) => {
+  return withLineProgramFixture(async (client) => {
     const rows = await client.query<{ id: number; joint: string }>(`
       insert into weld_joints (
         weld_date, project_title, subtitle_code, line, isometry, joint, spool,
@@ -760,15 +768,6 @@ async function seedOfficialityChainRebuild() {
       insert into generated_document_weld_joints (document_id, weld_joint_id)
       values ($1, $2)
     `, [document.rows[0]!.id, continuationRowId])
-    await client.query(`
-      insert into dispatcher_task_index_state
-        (id, source_revision, computed_revision, full_rebuild, updated_at)
-      values (1, 1, -1, true, now())
-      on conflict (id) do update
-      set source_revision = dispatcher_task_index_state.source_revision + 1,
-          full_rebuild = true,
-          updated_at = now()
-    `)
     return { rootRowId, middleRowId, continuationRowId }
   })
 }
@@ -807,7 +806,7 @@ async function loadOfficialityChainRebuildState() {
 }
 
 async function simulateConcurrentOfficialityEdit(rowId: number) {
-  await withE2eDatabase(async (client) => {
+  await withLineProgramFixture(async (client) => {
     await client.query(`
       update weld_joints
       set lnk_note = 'E2E параллельная правка', updated_at = now()
@@ -817,7 +816,7 @@ async function simulateConcurrentOfficialityEdit(rowId: number) {
 }
 
 async function seedChainLineMoveCase() {
-  return withE2eDatabase(async (client) => {
+  return withLineProgramFixture(async (client) => {
     await client.query(`
       insert into app_settings (key, value, updated_at)
       values ($1, $2, now())
@@ -891,7 +890,7 @@ async function seedChainLineMoveCase() {
 }
 
 async function addCompletedPreControl(joint: string) {
-  await withE2eDatabase(async (client) => {
+  await withLineProgramFixture(async (client) => {
     await client.query(`
       insert into pre_heat_treatment_controls (
         weld_joint_id, method, request_name, request_date,
@@ -994,7 +993,7 @@ async function loadEarlyCoilState() {
 }
 
 async function markFirstCoilJointAsEdited() {
-  await withE2eDatabase(async (client) => {
+  await withLineProgramFixture(async (client) => {
     await client.query(`
       update weld_joints
       set welding_journal_note = 'Пользователь изменил стык', updated_at = now() + interval '1 second'
@@ -1004,20 +1003,11 @@ async function markFirstCoilJointAsEdited() {
 }
 
 async function removeCoilJointsOutOfBand(joints: string[]) {
-  await withE2eDatabase(async (client) => {
+  await withLineProgramFixture(async (client) => {
     await client.query(`
       delete from weld_joints
       where project_title = $1 and line = $2 and joint = any($3::text[])
     `, [PROJECT, LINE, joints])
-    await client.query(`
-      insert into dispatcher_task_index_state
-        (id, source_revision, computed_revision, full_rebuild, updated_at)
-      values (1, 1, -1, true, now())
-      on conflict (id) do update
-      set source_revision = dispatcher_task_index_state.source_revision + 1,
-          full_rebuild = true,
-          updated_at = now()
-    `)
   })
 }
 
@@ -1089,7 +1079,7 @@ async function loadJointId(joint: string) {
 }
 
 async function seedDeletionRecoveryChains() {
-  return withE2eDatabase(async (client) => {
+  return withLineProgramFixture(async (client) => {
     const result = await client.query<{ id: number; joint: string }>(`
       insert into weld_joints (
         weld_date, project_title, subtitle_code, line, isometry, joint, spool,
@@ -1136,15 +1126,6 @@ async function seedDeletionRecoveryChains() {
       uzk_conclusion=vik_conclusion, uzk_conclusion_date=vik_conclusion_date,
       vik_result='годен'
       where id=any($1::int[]) and (vik_result='вырез' or joint='S961R2')`, [result.rows.map(row => row.id)])
-    await client.query(`
-      insert into dispatcher_task_index_state
-        (id, source_revision, computed_revision, full_rebuild, updated_at)
-      values (1, 1, -1, true, now())
-      on conflict (id) do update
-      set source_revision = dispatcher_task_index_state.source_revision + 1,
-          full_rebuild = true,
-          updated_at = now()
-    `)
     return new Map(result.rows.map((row) => [row.joint, row.id]))
   })
 }

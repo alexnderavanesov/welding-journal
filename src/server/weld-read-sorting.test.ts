@@ -13,6 +13,7 @@ vi.mock('@/db', async () => {
   return { requireDb: () => drizzle({ client: { query: mocks.query } as unknown as Pool }) }
 })
 vi.mock('@/server/dispatcher-task-index', () => ({
+  readDispatcherPublicationStatus: async () => ({ repeatedTasks: '{}' }),
   readDispatcherTaskIndexState: async () => ({ repeatedTasks: '{}' }),
   ensureDispatcherTaskIndexFresh: vi.fn(),
   isDispatcherTaskIndexFresh: () => true,

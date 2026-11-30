@@ -4,6 +4,8 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 import type { ActiveReport } from '@/lib/home-state'
 import { useReportNavigationContext } from '@/lib/use-report-navigation-context'
+import { readHistoryIds, storeHistorySelection } from '@/lib/report-history-ids'
+import { buildRowIdListFilters } from '@/lib/report-hidden-filters'
 import { buildWeldColumnValueFilter } from '@/lib/weld-column-choice-filter'
 import type { WeldFilters } from '@/server/weld-contracts'
 
@@ -312,6 +314,63 @@ describe('useReportNavigationContext', () => {
     expect(window.location.pathname).toBe('/psto')
     expect(JSON.parse(window.sessionStorage.getItem(`welding-report-navigation:v1:${targetKey}`)!).selectedRowIds).toEqual([42])
     history.destroy()
+  })
+
+  it('preserves sparse checkbox order across long ascending and descending runs', () => {
+    const selected = new Set([...Array.from({ length: 1050 }, (_, index) => 10000 - index * 2), 5, 2147483647, 16])
+    const stored = storeHistorySelection(selected)
+    expect(typeof stored).toBe('string')
+    expect(readHistoryIds(stored)).toEqual([...selected])
+    expect(() => readHistoryIds('~rows:0:zzzz')).toThrow()
+    expect(() => readHistoryIds('~rows:1,-2')).toThrow()
+  })
+
+  it('restores two journal history entries with 500,000 selected joints within the browser storage quota', () => {
+    const setters = {
+      setColumnFilters: vi.fn(), setHeatTreatmentFilters: vi.fn(), setLnkFilters: vi.fn(),
+      setSelectedWeldingJournalIds: vi.fn(), setSelectedHeatTreatmentIds: vi.fn(), setSelectedLnkIds: vi.fn(),
+    }
+    const ids = new Set(Array.from({ length: 500_000 }, (_, index) => index + 1))
+    for (const key of ['first', 'second']) {
+      window.history.pushState({ __TSR_key: key }, '', '/journal')
+      const { unmount } = renderHook(() => useReportNavigationContext({
+        ...createHookProps('weldingJournal', { selectedWeldingJournalIds: ids }), ...setters,
+      }))
+      unmount()
+    }
+    for (const key of ['first', 'second']) {
+      window.history.replaceState({ __TSR_key: key }, '', '/journal')
+      setters.setSelectedWeldingJournalIds.mockClear()
+      const { unmount } = renderHook(() => useReportNavigationContext({ ...createHookProps('weldingJournal'), ...setters }))
+      const restored = setters.setSelectedWeldingJournalIds.mock.lastCall?.[0] as Set<number> | undefined
+      expect(restored?.size, key).toBe(ids.size)
+      expect(Array.from(restored!).every((id, index) => id === index + 1)).toBe(true)
+      unmount()
+    }
+  })
+
+  it('preserves the include and exclude filters of large statistical drilldowns independently of checkbox selection', () => {
+    const setters = {
+      setColumnFilters: vi.fn(), setHeatTreatmentFilters: vi.fn(), setLnkFilters: vi.fn(),
+      setSelectedWeldingJournalIds: vi.fn(), setSelectedHeatTreatmentIds: vi.fn(), setSelectedLnkIds: vi.fn(),
+    }
+    const ids = Array.from({ length: 500_000 }, (_, index) => index + 1)
+    const selected = new Set([ids.at(-1)!])
+    const entries = { include: buildRowIdListFilters(ids), exclude: buildRowIdListFilters(ids, 'exclude') }
+    for (const [key, filters] of Object.entries(entries)) {
+      window.history.pushState({ __TSR_key: key }, '', '/journal')
+      const props = createHookProps('weldingJournal', { columnFilters: { projectTitle: 'Проект', ...filters }, selectedWeldingJournalIds: selected })
+      const { unmount } = renderHook(() => useReportNavigationContext({ ...props, ...setters }))
+      unmount()
+    }
+    for (const [key, filters] of Object.entries(entries)) {
+      window.history.replaceState({ __TSR_key: key }, '', '/journal')
+      setters.setColumnFilters.mockClear()
+      const { unmount } = renderHook(() => useReportNavigationContext({ ...createHookProps('weldingJournal'), ...setters }))
+      expect(setters.setColumnFilters.mock.lastCall?.[0]?.__rowIdList === filters.__rowIdList, key).toBe(true)
+      expect(setters.setSelectedWeldingJournalIds).toHaveBeenLastCalledWith(selected)
+      unmount()
+    }
   })
 
   it('keeps navigation available when browser storage is unavailable', () => {

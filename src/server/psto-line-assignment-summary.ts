@@ -25,6 +25,7 @@ const CONTROL_ENABLED_VALUES_SQL = sql.join(
 )
 
 type PstoLineAssignmentSummarySqlRow = {
+  lineId?: number | null
   projectTitle: string
   subtitleCode: string
   line: string
@@ -58,18 +59,18 @@ export async function loadPstoLineAssignmentSummaries(
   db: PstoLineAssignmentSummaryExecutor,
 ): Promise<PstoLineAssignmentSummary[]> {
   const result = await db.execute<PstoLineAssignmentSummarySqlRow>(sql`
-    ${buildPstoLineAssignmentSummaryCte()}
+    ${buildPstoLineAssignmentSummaryCte()}, ${historyForLines('summaries')}
     select
       "projectTitle",
       "subtitleCode",
       "line",
-      "rowCount",
+      "lineId", "rowCount",
       "assignedCount",
       "cancelledCount",
       "historyRowCount", "removalHistoryRowCount",
       "preControlCount",
       "repeatCycleCount", "programState", "exceptionCount"
-    from summaries
+    from summaries join history using ("projectTitle", "subtitleCode", line)
     order by "projectTitle", "subtitleCode", "line"
   `)
 
@@ -90,7 +91,7 @@ export async function loadPstoLineAssignmentSummaryPage(
     ) - 1
   ) * ${data.pageSize}`
   const result = await db.execute<PstoLineAssignmentPageSqlRow>(sql`
-    ${buildPstoLineAssignmentSummaryCte()},
+    ${buildPstoLineAssignmentSummaryCte(data.lineId)},
     filtered as (
       select *
       from summaries
@@ -116,9 +117,11 @@ export async function loadPstoLineAssignmentSummaryPage(
       order by "projectTitle", "subtitleCode", "line"
       limit ${data.pageSize}
       offset ${requestedOffset}
+    ), ${historyForLines('paged')}, page_rows as (
+      select * from paged join history using ("projectTitle", "subtitleCode", line)
     )
     select
-      coalesce((select jsonb_agg(to_jsonb(paged) order by "projectTitle", "subtitleCode", "line") from paged), '[]'::jsonb) as "rows",
+      coalesce((select jsonb_agg(to_jsonb(page_rows) order by "projectTitle", "subtitleCode", "line") from page_rows), '[]'::jsonb) as "rows",
       filtered_count."totalCount" as "totalCount",
       summary_counts."allCount" as "allCount",
       summary_counts."assignedCount" as "assignedCount",
@@ -157,7 +160,7 @@ export async function loadPstoLineAssignmentSummaryPage(
 
 export function normalizePstoLineAssignmentPageRequest(
   request: PstoLineAssignmentPageRequest | undefined,
-): Required<PstoLineAssignmentPageRequest> {
+): Required<Omit<PstoLineAssignmentPageRequest, 'lineId'>> & { lineId?: number } {
   const filter: PstoLineAssignmentFilter =
     request?.filter === 'assigned' ||
     request?.filter === 'cancelled' ||
@@ -171,7 +174,11 @@ export function normalizePstoLineAssignmentPageRequest(
   )
     ? requestedPageSize
     : 25
+  if (request?.lineId !== undefined && (!Number.isSafeInteger(request.lineId) || request.lineId < 1 || request.lineId > 2147483647)) {
+    throw new Error('Некорректный идентификатор линии.')
+  }
   return {
+    ...(request?.lineId !== undefined ? { lineId: request.lineId } : {}),
     search: String(request?.search ?? '').trim().slice(0, 200),
     filter,
     page: Number.isSafeInteger(request?.page) && request!.page! > 0 ? request!.page! : 1,
@@ -195,7 +202,7 @@ function fieldSql(field: string): SQL {
   return sql`coalesce(${sql.identifier(field)}::text,'')`
 }
 
-function tableWhere(data: Required<PstoLineAssignmentPageRequest>, except?: string) {
+function tableWhere(data: Required<Omit<PstoLineAssignmentPageRequest, 'lineId'>> & { lineId?: number }, except?: string) {
   const clauses: SQL[] = [data.search ? sql`strpos(lower(concat_ws(' ', "projectTitle", "subtitleCode", line)),lower(${data.search})) > 0` : sql`true`]
   for (const [field, value] of Object.entries(data.filters)) {
     if (field === except) continue
@@ -214,9 +221,67 @@ export async function loadPstoLineFilterOptions(db: PstoLineAssignmentSummaryExe
   return { options: result.rows.slice(0, 150).map(row => ({ ...row, label: row.value || '(Пусто)' })), next: result.rows.length > 150 ? offset + 150 : undefined }
 }
 
-function buildPstoLineAssignmentSummaryCte() {
+function buildPstoLineAssignmentSummaryCte(lineId?: number) {
+  const address = lineId === undefined ? sql`` : sql`and exists (
+    select 1 from ${linePrograms} where ${linePrograms.id} = ${lineId}
+    and lower(btrim(${linePrograms.projectTitle})) = lower(btrim(coalesce(${weldJoints.projectTitle}, '')))
+    and lower(btrim(${linePrograms.subtitleCode})) = lower(btrim(coalesce(${weldJoints.subtitleCode}, '')))
+    and lower(btrim(${linePrograms.line})) = lower(btrim(${weldJoints.line})))`
   return sql`
-    with pre_counts as (
+    with line_rows as (
+      select
+        lower(btrim(coalesce(${weldJoints.projectTitle}, ''))) as project_key,
+        lower(btrim(coalesce(${weldJoints.subtitleCode}, ''))) as subtitle_key,
+        lower(btrim(coalesce(${weldJoints.line}, ''))) as line_key,
+        btrim(coalesce(${weldJoints.projectTitle}, '')) as project_title,
+        btrim(coalesce(${weldJoints.subtitleCode}, '')) as subtitle_code,
+        btrim(coalesce(${weldJoints.line}, '')) as line,
+        ${weldJoints.pstoRequired} as psto_required
+      from ${weldJoints}
+      where btrim(coalesce(${weldJoints.line}, '')) <> '' ${address}
+    ), raw_summaries as (
+      select
+        min(project_title) as "projectTitle",
+        min(subtitle_code) as "subtitleCode",
+        min(line) as "line",
+        count(*)::integer as "rowCount",
+        (count(*) filter (
+          where lower(btrim(coalesce(psto_required, ''))) in (${CONTROL_ENABLED_VALUES_SQL})
+        ))::integer as "assignedCount",
+        (count(*) filter (
+          where lower(btrim(coalesce(psto_required, ''))) = 'отменен'
+        ))::integer as "cancelledCount"
+      from line_rows
+      group by project_key, subtitle_key, line_key
+    ), exception_counts as (
+      select ${pstoChainExceptions.lineProgramId} as program_id, count(*)::integer as exception_count
+      from ${pstoChainExceptions} where ${pstoChainExceptions.closedAt} is null group by ${pstoChainExceptions.lineProgramId}
+    ), summaries as (
+      select raw_summaries.*, ${linePrograms.id} as "lineId", coalesce(${linePrograms.pstoAssignment}, case
+        when "assignedCount" = "rowCount" then 'assigned'
+        when "cancelledCount" = "rowCount" then 'cancelled'
+        when "assignedCount" = 0 and "cancelledCount" = 0 then 'unassigned'
+        else 'mixed' end) as "programState", coalesce(exception_counts.exception_count, 0) as "exceptionCount"
+      from raw_summaries left join ${linePrograms} on
+        lower(btrim(${linePrograms.projectTitle})) = lower("projectTitle") and
+        lower(btrim(${linePrograms.subtitleCode})) = lower("subtitleCode") and
+        lower(btrim(${linePrograms.line})) = lower(raw_summaries."line")
+      left join exception_counts on exception_counts.program_id = ${linePrograms.id}
+    )`
+}
+
+
+// Only the displayed rows need historical control details. Facet values,
+// program states and global counters all use the smaller summary above.
+function historyForLines(source: 'paged' | 'summaries') {
+  return sql`selected as (
+      select w.id, s."projectTitle", s."subtitleCode", s.line
+      from (select distinct "projectTitle", "subtitleCode", line from ${sql.identifier(source)}) s inner join ${weldJoints} w
+        on lower(btrim(coalesce(w.project_title,''))) = lower(s."projectTitle")
+       and lower(btrim(coalesce(w.subtitle_code,''))) = lower(s."subtitleCode")
+       and lower(btrim(coalesce(w.line,''))) = lower(s.line)
+    ),
+    pre_counts as (
       select
         ${preHeatTreatmentControls.weldJointId} as weld_joint_id,
         count(*)::integer as relation_count,
@@ -225,7 +290,7 @@ function buildPstoLineAssignmentSummaryCte() {
           or nullif(btrim(coalesce(${preHeatTreatmentControls.conclusionName}, '')), '') is not null
           or nullif(btrim(coalesce(${preHeatTreatmentControls.defectDescription}, '')), '') is not null
           or ${preHeatTreatmentControls.rkExposureConfirmedDiameter} is not null) as performed
-      from ${preHeatTreatmentControls}
+      from ${preHeatTreatmentControls} inner join selected on selected.id = ${preHeatTreatmentControls.weldJointId}
       group by ${preHeatTreatmentControls.weldJointId}
     ), repeat_counts as (
       select
@@ -237,17 +302,10 @@ function buildPstoLineAssignmentSummaryCte() {
           or lower(btrim(coalesce(${pstoRepeatCycles.tvmtResult}, ''))) in ('годен', 'не годен', 'негоден', 'ремонт', 'вырез', 'годен (отменен)', 'да')
           or ${pstoRepeatCycles.tvmtConclusionDate} is not null
           or nullif(btrim(coalesce(${pstoRepeatCycles.tvmtConclusion}, '')), '') is not null) as performed
-      from ${pstoRepeatCycles}
+      from ${pstoRepeatCycles} inner join selected on selected.id = ${pstoRepeatCycles.weldJointId}
       group by ${pstoRepeatCycles.weldJointId}
-    ), line_rows as (
-      select
-        lower(btrim(coalesce(${weldJoints.projectTitle}, ''))) as project_key,
-        lower(btrim(coalesce(${weldJoints.subtitleCode}, ''))) as subtitle_key,
-        lower(btrim(coalesce(${weldJoints.line}, ''))) as line_key,
-        btrim(coalesce(${weldJoints.projectTitle}, '')) as project_title,
-        btrim(coalesce(${weldJoints.subtitleCode}, '')) as subtitle_code,
-        btrim(coalesce(${weldJoints.line}, '')) as line,
-        ${weldJoints.pstoRequired} as psto_required,
+    ), history_rows as (
+      select selected."projectTitle", selected."subtitleCode", selected.line,
         nullif(btrim(coalesce(${weldJoints.pstoExceptionBasis}, '')), '') is not null as is_exception,
         (
           nullif(btrim(coalesce(${weldJoints.pstoRequest}, '')), '') is not null
@@ -279,42 +337,16 @@ function buildPstoLineAssignmentSummaryCte() {
         ) as has_protected_history,
         coalesce(pre_counts.relation_count, 0) as pre_control_count,
         coalesce(repeat_counts.relation_count, 0) as repeat_cycle_count
-      from ${weldJoints}
-      left join pre_counts on pre_counts.weld_joint_id = ${weldJoints.id}
-      left join repeat_counts on repeat_counts.weld_joint_id = ${weldJoints.id}
-      where btrim(coalesce(${weldJoints.line}, '')) <> ''
-    ), raw_summaries as (
-      select
-        min(project_title) as "projectTitle",
-        min(subtitle_code) as "subtitleCode",
-        min(line) as "line",
-        count(*)::integer as "rowCount",
-        (count(*) filter (
-          where lower(btrim(coalesce(psto_required, ''))) in (${CONTROL_ENABLED_VALUES_SQL})
-        ))::integer as "assignedCount",
-        (count(*) filter (
-          where lower(btrim(coalesce(psto_required, ''))) = 'отменен'
-        ))::integer as "cancelledCount",
+      from selected inner join ${weldJoints} on ${weldJoints.id} = selected.id
+      left join pre_counts on pre_counts.weld_joint_id = selected.id
+      left join repeat_counts on repeat_counts.weld_joint_id = selected.id
+    ), history as (
+      select "projectTitle", "subtitleCode", line,
         (count(*) filter (where has_history))::integer as "historyRowCount",
         (count(*) filter (where has_protected_history and not is_exception))::integer as "removalHistoryRowCount",
         coalesce(sum(pre_control_count), 0)::integer as "preControlCount",
         coalesce(sum(repeat_cycle_count), 0)::integer as "repeatCycleCount"
-      from line_rows
-      group by project_key, subtitle_key, line_key
-    ), exception_counts as (
-      select ${pstoChainExceptions.lineProgramId} as program_id, count(*)::integer as exception_count
-      from ${pstoChainExceptions} where ${pstoChainExceptions.closedAt} is null group by ${pstoChainExceptions.lineProgramId}
-    ), summaries as (
-      select raw_summaries.*, coalesce(${linePrograms.pstoAssignment}, case
-        when "assignedCount" = "rowCount" then 'assigned'
-        when "cancelledCount" = "rowCount" then 'cancelled'
-        when "assignedCount" = 0 and "cancelledCount" = 0 then 'unassigned'
-        else 'mixed' end) as "programState", coalesce(exception_counts.exception_count, 0) as "exceptionCount"
-      from raw_summaries left join ${linePrograms} on
-        lower(btrim(${linePrograms.projectTitle})) = lower("projectTitle") and
-        lower(btrim(${linePrograms.subtitleCode})) = lower("subtitleCode") and
-        lower(btrim(${linePrograms.line})) = lower(raw_summaries."line")
-      left join exception_counts on exception_counts.program_id = ${linePrograms.id}
+      from history_rows group by "projectTitle", "subtitleCode", line
     )`
 }
 
@@ -360,6 +392,7 @@ function mergePstoLineAssignmentSummaryRows(rows: PstoLineAssignmentSummarySqlRo
       preControlCount: 0,
       repeatCycleCount: 0,
     }
+    if (row.lineId != null) current.lineId = row.lineId
     if (row.programState) current.programState = row.programState
     if (row.exceptionCount !== undefined) current.exceptionCount = normalizeSummaryCount(row.exceptionCount)
     current.rowCount += normalizeSummaryCount(row.rowCount)

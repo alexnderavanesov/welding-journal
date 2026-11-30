@@ -1,3 +1,5 @@
+import { useWorkspaceNavigation } from '@/lib/workspace-navigation'
+import { useAccess } from '@/lib/security-context'
 import { Archive, CalendarClock, CheckCircle2, Pencil, RotateCcw, ShieldAlert, ShieldCheck, Trash2 } from 'lucide-react'
 import { useState } from 'react'
 import { ContextActionMenu, type ContextActionMenuState } from '@/components/context-action-menu'
@@ -33,6 +35,10 @@ export function WelderStampExpandedDetails({
   onRestorePermit,
   onDelete,
 }: WelderStampExpandedDetailsProps) {
+  const { params, update } = useWorkspaceNavigation(['stampView'])
+  const { can } = useAccess()
+  const view = params.get('stampView')
+  const acceptsPermit = (row: { kind: 'naks' | 'dls' }) => (view !== 'naks' && view !== 'dls') || row.kind === view
   const naksPermits = getWelderStampNaksPermits(record)
   const dlsPermits = getWelderStampDlsPermits(record)
   const archivedNaksPermits = getArchivedWelderStampNaksPermits(record)
@@ -52,7 +58,7 @@ export function WelderStampExpandedDetails({
       kind: 'dls' as const,
       permit,
     })),
-  ]
+  ].filter(acceptsPermit)
   const archivedPermitRows = [
     ...archivedNaksPermits.map((permit) => ({
       key: `archived-naks-${permit.id}`,
@@ -66,7 +72,7 @@ export function WelderStampExpandedDetails({
       kind: 'dls' as const,
       permit,
     })),
-  ]
+  ].filter(acceptsPermit)
 
   return (
     <div className="rounded-lg border-2 border-sky-200 bg-sky-50/70 shadow-md shadow-sky-100/70">
@@ -94,6 +100,7 @@ export function WelderStampExpandedDetails({
               variant="ghost"
               size="sm"
               className="h-8 rounded-md bg-slate-100 px-2.5 text-xs text-slate-700 hover:bg-slate-200 hover:text-slate-950"
+              disabled={!can('references.edit')}
               onClick={() => onEdit(record)}
             >
               <Pencil className="mr-1.5 h-3.5 w-3.5" />
@@ -104,6 +111,7 @@ export function WelderStampExpandedDetails({
               variant="ghost"
               size="sm"
               className="h-8 rounded-md bg-sky-50 px-2.5 text-xs text-sky-800 hover:bg-sky-100 hover:text-sky-900"
+              disabled={!can('references.edit') || !record.archived && !can('references.delete')}
               onClick={() => (record.archived ? onRestore(record.id) : onArchive(record.id))}
             >
               {record.archived ? <RotateCcw className="mr-1.5 h-3.5 w-3.5" /> : <Archive className="mr-1.5 h-3.5 w-3.5" />}
@@ -114,6 +122,7 @@ export function WelderStampExpandedDetails({
               variant="ghost"
               size="sm"
               className="h-8 rounded-md bg-rose-50 px-2.5 text-xs text-rose-700 hover:bg-rose-100 hover:text-rose-800"
+              disabled={!can('references.delete')}
               onClick={() => onDelete(record.id)}
             >
               <Trash2 className="mr-1.5 h-3.5 w-3.5" />
@@ -130,6 +139,11 @@ export function WelderStampExpandedDetails({
         <section className="overflow-hidden rounded-md border-2 border-slate-200 bg-white shadow-sm">
           <div className="border-b border-slate-200 bg-slate-50/90 px-4 py-2.5">
             <h4 className="text-sm font-semibold text-slate-900">Допуски НАКС и ДЛС</h4>
+            <div role="group" aria-label="Вид допуска" className="mt-1 flex gap-1">
+              {([['', 'Все допуски'], ['naks', 'НАКС'], ['dls', 'ДЛС']] as const).map(([kind, label]) =>
+                <Button key={label} size="sm" variant="ghost" aria-pressed={(view === 'naks' || view === 'dls' ? view : '') === kind}
+                  onClick={() => update({ stamp: String(record.id), stampView: kind || null })}>{label}</Button>)}
+            </div>
           </div>
           {permitRows.length ? (
             <div className="divide-y divide-slate-200">
@@ -146,7 +160,7 @@ export function WelderStampExpandedDetails({
               ))}
             </div>
           ) : (
-            <div className="px-4 py-4 text-sm text-slate-500">Допуски НАКС и ДЛС пока не заполнены.</div>
+            <div className="px-4 py-4 text-sm text-slate-500">{view === 'naks' ? 'Допуски НАКС пока не заполнены.' : view === 'dls' ? 'Допуски ДЛС пока не заполнены.' : 'Допуски НАКС и ДЛС пока не заполнены.'}</div>
           )}
         </section>
         {archivedPermitRows.length > 0 ? (
@@ -190,6 +204,7 @@ function PermitLine({
   onEdit: () => void
 }) {
   const [contextMenu, setContextMenu] = useState<ContextActionMenuState>(null)
+  const { can } = useAccess()
   const state = getPermitState([permit.validTo])
   const note = permit.note.trim()
   return (
@@ -205,12 +220,14 @@ function PermitLine({
               id: 'edit-permit',
               label: 'Редактировать допуск',
               icon: Pencil,
+              disabled: !can('references.edit'),
               onSelect: onEdit,
             },
             {
               id: archived ? 'restore-permit' : 'archive-permit',
               label: archived ? 'Из архива' : 'В архив',
               icon: archived ? RotateCcw : Archive,
+              disabled: !can('references.edit'),
               onSelect: archived ? onRestore : onArchive,
             },
           ],
@@ -233,6 +250,7 @@ function PermitLine({
                 ? 'border-slate-200 bg-white text-slate-500 hover:bg-slate-100 hover:text-slate-700'
                 : 'border-sky-200 bg-sky-50 text-sky-700 hover:bg-sky-100 hover:text-sky-900'
             }`}
+            disabled={!can('references.edit')}
             title="Редактировать этот допуск"
             onClick={onEdit}
           >
@@ -245,6 +263,7 @@ function PermitLine({
                 ? 'border-slate-200 bg-white text-slate-500 hover:bg-slate-100 hover:text-slate-700'
                 : 'border-slate-200 bg-slate-50 text-slate-500 hover:bg-slate-100 hover:text-slate-700'
             }`}
+            disabled={!can('references.edit')}
             title={archived ? 'Вернуть допуск из архива' : 'Отправить допуск в архив'}
             onClick={archived ? onRestore : onArchive}
           >

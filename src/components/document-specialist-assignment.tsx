@@ -1,3 +1,4 @@
+import { useWorkspaceFormGuard } from '@/lib/use-workspace-form-navigation'
 import { useRef, useState } from 'react'
 import { useQueryClient } from '@tanstack/react-query'
 import { ArrowRight, Check, ChevronDown, FileText, Pencil, UserRound, UsersRound } from 'lucide-react'
@@ -41,6 +42,7 @@ function SpecialistAssignmentEditor({ documents, onClose, onlyRole }: { document
   const [selection, setSelection] = useState<SpecialistSelection>({})
   const [error, setError] = useState('')
   const [busy, setBusy] = useState(false)
+  const allowLeave = useWorkspaceFormGuard(Object.values(selection).some(value => value !== undefined), busy, ['type', 'tab', 'document', 'docView', 'role'])
   const saving = useRef(false)
   const [previewPage, setPreviewPage] = useState(0)
   const client = useQueryClient()
@@ -66,6 +68,7 @@ function SpecialistAssignmentEditor({ documents, onClose, onlyRole }: { document
       if (!await requireEditPassword('назначение специалистов')) return
       await assignDocumentSpecialists({ data: { documents: documents.map(document => ({ id: Number(document.documentId ?? document.id), revision: document.specialistsRevision ?? 0, updatedAt: document.updatedAt, documentVersion: document.documentVersion ?? '' })), selection } })
       void client.invalidateQueries({ queryKey: GENERATED_DOCUMENT_HISTORY_QUERY_KEY, refetchType: 'active' })
+      allowLeave()
       onClose()
     } catch (error) { setError((error as Error).message) }
     finally { saving.current = false; setBusy(false) }

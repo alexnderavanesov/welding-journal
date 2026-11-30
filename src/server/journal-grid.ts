@@ -27,7 +27,7 @@ import { journalNumericValue } from '@/lib/welding-journal-grid-state'
 import { splitReportQuickSearch } from '@/lib/report-quick-search'
 import { prepareJournalPageRows, prepareJournalSummaryRowsInPlace } from '@/lib/use-report-rows'
 import { assertSecurityScope } from './security-functions'
-import { ensureDispatcherTaskIndexFresh, isDispatcherTaskIndexFresh } from './dispatcher-task-index'
+import { ensureDispatcherTaskIndexFresh, isDispatcherTaskIndexFresh, readDispatcherPublicationStatus } from './dispatcher-task-index'
 import { buildCalculatedReportValueSql } from './report-calculated-values-sql'
 import { applyCurrentSystemWdi, filterKeys, getWeldColumn, loadServerOtherSettings, WELD_TABLE_SELECT } from './weld-server-shared'
 import { attachDuplicateControlsToPage, attachReportPageMetadata, buildServerReportRows, buildReportQueryWhere, getReportOrderBy, normalizeWeldPageRequest } from './weld-read'
@@ -74,9 +74,10 @@ export type JournalReadIdentity = {
   request: JournalGridRequest
   revision: JournalRevision
   publicationField?: string
-  dispatcher: Awaited<ReturnType<typeof ensureDispatcherTaskIndexFresh>>
+  dispatcher: Pick<Awaited<ReturnType<typeof ensureDispatcherTaskIndexFresh>>, 'computedRevision' | 'computedAt'>
 }
 export type JournalReadContext = JournalReadIdentity & {
+  dispatcher: Awaited<ReturnType<typeof ensureDispatcherTaskIndexFresh>>
   db?: JournalReadDb
   settings: Awaited<ReturnType<typeof loadServerOtherSettings>>
   systemSettings: Awaited<ReturnType<typeof loadProgramSystemIndexSettings>>
@@ -85,19 +86,25 @@ export type JournalReadContext = JournalReadIdentity & {
 }
 // Cached value lists need the same access/freshness barriers as grid rows, but
 // do not use row-query settings or SQL predicates.
-export async function journalReadIdentity(input: JournalGridRequest, publicationField?: string): Promise<JournalReadIdentity> {
+export function journalReadIdentity(input: JournalGridRequest, publicationField?: string) {
+  return readIdentity(input, publicationField, () => readDispatcherPublicationStatus(true))
+}
+
+async function readIdentity<T extends NonNullable<Parameters<typeof isDispatcherTaskIndexFresh>[0]>>(
+  input: JournalGridRequest, publicationField: string | undefined, dispatcherRead: () => Promise<T>,
+) {
   await assertSecurityScope('entry')
   const request = normalizeJournalGridRequest(input)
   // Reject an already stale selection before any potentially expensive index refresh.
   if (request.revision !== undefined) await assertJournalRevision(request.revision, request.columnFilters, publicationField)
-  const dispatcher = await ensureDispatcherTaskIndexFresh()
+  const dispatcher = await dispatcherRead()
   if (!isDispatcherTaskIndexFresh(dispatcher)) throw changed()
   const revision = await journalRevision(request.columnFilters, publicationField)
   if (request.revision !== undefined && request.revision !== revision) throw changed()
   return { request, revision, publicationField, dispatcher }
 }
 export async function journalReadContext(input: JournalGridRequest, publicationField?: string): Promise<JournalReadContext> {
-  const identity = await journalReadIdentity(input, publicationField)
+  const identity = await readIdentity(input, publicationField, ensureDispatcherTaskIndexFresh)
   const { request } = identity
   const [settings, systemSettings] = await Promise.all([loadServerOtherSettings(), loadProgramSystemIndexSettings(requireDb())])
   const base = buildReportQueryWhere(journalReport(request.report), splitReportQuickSearch(request.columnFilters), settings)

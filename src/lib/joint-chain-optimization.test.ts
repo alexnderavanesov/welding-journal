@@ -507,3 +507,13 @@ describe('local parsed-name reuse preserves topology and captured state', () => 
     expect(parse).toHaveBeenCalledTimes(rows.length)
   })
 })
+
+it('reconciles welded coil sides with a fully saved or partially missing chain', () => {
+  const raw = ['S1', 'S1Y1', 'S1Y2'].map((joint, i) => ({ id: i + 1, joint, line: 'L', weldDate: '2026-11-01' }))
+  const original = captureProgramChainStates(raw)
+  const saved = raw.map(row => ({ ...row, programChainState: { ...original.get(row.id)!, replacedByCoil: false, replacementCoilIds: undefined } }))
+  for (const rows of [saved, [saved[0], saved[1], raw[2]]]) {
+    expect(captureProgramChainStates(rows).get(1)).toMatchObject({ replacedByCoil: true, replacementCoilIds: [2, 3] })
+    expect(saved[0].programChainState.replacedByCoil).toBe(false)
+  }
+})

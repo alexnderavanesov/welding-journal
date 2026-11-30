@@ -65,6 +65,16 @@ describe('buildStatisticsServerResult', () => {
     expect(result.subtitleOptions.map(option => option.label)).toEqual(['Private', 'Shared'])
   })
 
+  it('keeps database-provided filter options outside the selected rows, including an empty subtitle list', () => {
+    const filterOptions = { projectOptions: [{ value: 'a', label: 'A' }, { value: 'b', label: 'B' }], subtitleOptions: [] }
+    const result = buildStatisticsServerResult({ rows: [makeRow(1, { projectTitle: 'A', subtitleCode: 'S' })],
+      welderStamps: [], systemIndexSettings: DEFAULT_SYSTEM_INDEX_SETTINGS, filterOptions,
+      request: { tab: 'lineSummary', projectFilter: ['a'] } })
+    expect(result.projectOptions).toEqual(filterOptions.projectOptions)
+    expect(result.subtitleOptions).toEqual([])
+    expect(result.lineSummary.total).toBe(1)
+  })
+
   it('filters current physical representatives without discarding stable predecessor context', () => {
     const input = [makeRow(1, { joint: 'S1' }), makeRow(2, { joint: 'S1R1', weldDate: '' })]
     const states = captureProgramChainStates(input)

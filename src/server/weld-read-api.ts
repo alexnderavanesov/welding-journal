@@ -49,6 +49,18 @@ export const getLnkWorkflowRequestSummary = createServerFn({ method: 'POST' })
     return server.getLnkWorkflowRequestSummary(data)
   })
 
+export const resolveBeforeHeatRequestAddress = createServerFn({ method: 'GET' })
+  .validator((input: { id: number } | { name: string; date: string }) => {
+    if ('id' in input && Number.isSafeInteger(input.id) && input.id > 0 && input.id <= 2147483647) return { id: input.id } as const
+    if ('name' in input && typeof input.name === 'string' && input.name.trim() && typeof input.date === 'string'
+      && /^\d{4}-\d{2}-\d{2}$/.test(input.date)) return { name: input.name.trim(), date: input.date } as const
+    throw new Error('Некорректная ссылка на заявку НК до ТО.')
+  })
+  .handler(async ({ data }) => {
+    const server = await import('@/server/lnk-workflow-context')
+    return server.resolveBeforeHeatRequestAddress(data)
+  })
+
 export const listLnkWorkflowRows = createServerFn({ method: 'POST' })
   .validator((data: LnkWorkflowRowsRequest) => normalizeLnkWorkflowRowsRequest(data))
   .handler(async ({ data }): Promise<WeldRow[]> => {

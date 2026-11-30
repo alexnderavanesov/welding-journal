@@ -1,6 +1,7 @@
+import { useWorkspaceNavigation } from '@/lib/workspace-navigation'
 import { overflowTitle } from '@/lib/overflow-title'
 import { Select } from '@/components/ui/select'
-import { useMemo, useRef, useState } from 'react'
+import { useEffect, useMemo, useRef, useState } from 'react'
 import { useInfiniteQuery } from '@tanstack/react-query'
 import { BellRing, Search, X } from 'lucide-react'
 
@@ -11,7 +12,7 @@ import { DispatcherTaskDetails } from '@/components/dispatcher-task-ui'
 import { Button } from '@/components/ui/button'
 import { WorkflowDialogShell } from '@/components/workflow-dialog-shell'
 import { buildDispatcherTaskCodeGroups } from '@/lib/dispatcher-code-groups'
-import type { DispatcherTask, RepeatedJointTask, RepeatedJointTaskGroup } from '@/lib/dispatcher-types'
+import { isLineScopedDispatcherTask, type DispatcherTask, type RepeatedJointTask, type RepeatedJointTaskGroup } from '@/lib/dispatcher-types'
 import { buildDispatcherTaskGroups } from '@/lib/dispatcher-view'
 import { formatTaskCount } from '@/lib/dispatcher-format'
 import { getDispatcherTaskCode } from '@/lib/dispatcher-settings'
@@ -54,10 +55,15 @@ export function DispatcherWorkspaceDialog({
   onClose: () => void
 }) {
   const searchRef = useRef<HTMLInputElement>(null)
-  const [searchDraft, setSearchDraft] = useState('')
-  const [search, setSearch] = useState('')
+  const { params, update } = useWorkspaceNavigation(['code', 'taskSearch'])
+  const search = (params.get('taskSearch') ?? '').slice(0, 200)
+  const setSearch = (value: string) => update({ taskSearch: value.trim().slice(0, 200) || null })
+  const [searchDraft, setSearchDraft] = useState(search)
   const [isSearchExpanded, setIsSearchExpanded] = useState(false)
-  const [selectedCode, setSelectedCode] = useState<string | null>(null)
+  useEffect(() => { setSearchDraft(search) }, [search])
+  const codeParam = params.get('code')?.replace(/^DZ-/, 'ДЗ-').replace(/^SP-/, 'СП-').replace(/^ZV-/, 'ЗВ-')
+  const selectedCode = codeParam && /^(?:ДЗ|СП|ЗВ)-[0-9]{1,3}$/.test(codeParam) ? codeParam : null
+  const setSelectedCode = (code: string | null) => update({ code: code?.replace(/^ДЗ-/, 'DZ-').replace(/^СП-/, 'SP-').replace(/^ЗВ-/, 'ZV-') ?? null })
   const [isRetryingSearch, setIsRetryingSearch] = useState(false)
   const [searchRetryError, setSearchRetryError] = useState<string | null>(null)
   const showExpandedSearch = isSearchExpanded || Boolean(searchDraft || search)
@@ -335,7 +341,7 @@ function DispatcherWorkspaceTaskRow({
   handlers: DispatcherTaskCardHandlers
 }) {
   const title = getRepeatedJointTaskTitle(task)
-  const isLineTask = task.kind === 'line-consistency' || task.kind === 'percentage-line-control'
+  const isLineTask = isLineScopedDispatcherTask(task)
   const projectTitle = isLineTask ? String(task.row.projectTitle ?? '').trim() : ''
   const subtitleCode = isLineTask ? String(task.row.subtitleCode ?? '').trim() : ''
   const locationDetail = isLineTask ? '' : String(task.row.line ?? '').trim()

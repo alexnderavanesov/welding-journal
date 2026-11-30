@@ -1,18 +1,18 @@
 import { describe, expect, it, vi } from 'vitest'
 import { PgDialect } from 'drizzle-orm/pg-core'
 import type { SQL } from 'drizzle-orm'
-import { appSettings, duplicateControls, lineSchemeBundles, lineSchemeMembers, lineSchemeRevisions, preHeatTreatmentControls, pstoRepeatCycles, weldJoints, weldJointProgramStates } from '@/db/schema'
+import { appSettings, duplicateControls, lineSchemeBundles, lineSchemeMembers, lineSchemePoints, lineSchemeRevisions, preHeatTreatmentControls, pstoRepeatCycles, weldJoints, weldJointProgramStates } from '@/db/schema'
 import type { WeldRow } from '@/lib/dispatcher-types'
 import type { ProgramChainState } from '@/lib/line-program-chain-state'
 import { normalizeJointChainPart } from '@/lib/joint-chain'
-import { hydrateSchemeGroups, readSchemeDraftStates, readSchemePointTopology } from './line-scheme-read'
+import { hydrateSchemeGroups, readSchemeDraftStates, readSchemeJoints, readSchemePointTopology } from './line-scheme-read'
 
 const dbSlot = vi.hoisted(() => ({ current: null as unknown }))
 vi.mock('@/db', () => ({ requireDb: () => ({ transaction: (run: (db: unknown) => unknown) => run(dbSlot.current) }) }))
 const row = (id: number, patch: Partial<WeldRow> = {}): WeldRow => ({ id, lineProgramId: 7, projectTitle: 'P', subtitleCode: 'C', line: 'L', joint: `S${id}`, weldDate: '2026-11-01', hasVik: 'да', vikResult: 'годен', hasRk: null, rkResult: null, hasUzk: null, uzkResult: null, hasPvk: null, pvkResult: null,
   programChainState: { weldJointId: id, kind: 'primary', physicalRootId: id, sourceRowId: null, coilParentId: null, coilSide: null, replacedByCoil: false }, ...patch })
 
-function fixture(input: WeldRow[], pairs: [number, number][] = []) {
+function fixture(input: WeldRow[], pairs: [number, number][] = [], placements: { physicalId: number; page: number; revisionId: string }[] = []) {
   const byId = new Map(input.map(value => [value.id, value])), byName = new Map<string, WeldRow[]>(), byPhysical = new Map<number, number[]>(), memberships = new Map(pairs)
   const states = new Map(input.flatMap(value => value.programChainState ? [[value.id, value.programChainState] as const] : [])), byRoot = new Map<number, ProgramChainState[]>(), byParent = new Map<number, ProgramChainState[]>()
   for (const value of input) { const name = normalizeJointChainPart(value.joint), bucket = byName.get(name) ?? []; bucket.push(value); byName.set(name, bucket) }
@@ -21,7 +21,7 @@ function fixture(input: WeldRow[], pairs: [number, number][] = []) {
     if (value.coilParentId != null) { const bucket = byParent.get(value.coilParentId) ?? []; bucket.push(value); byParent.set(value.coilParentId, bucket) }
   }
   for (const [id, physical] of pairs) { const bucket = byPhysical.get(physical) ?? []; bucket.push(id); byPhysical.set(physical, bucket) }
-  const metrics = { fullLineReads: 0, ids: new Set<number>(), states: new Set<number>(), queries: [] as string[] }
+  const metrics = { fullLineReads: 0, ids: new Set<number>(), states: new Set<number>(), queries: [] as string[], placementReads: [] as number[][] }
   const select = vi.fn((fields?: Record<string, unknown>) => {
     let table: unknown, condition: SQL
     const result = () => {
@@ -31,7 +31,13 @@ function fixture(input: WeldRow[], pairs: [number, number][] = []) {
       }
       metrics.queries.push(query.sql)
       if (table === appSettings || table === lineSchemeRevisions || table === preHeatTreatmentControls || table === pstoRepeatCycles || table === duplicateControls) return []
+      if (table === lineSchemeBundles && fields?.hasRevision) return [{ lineId: 7, deleted: false, hasRevision: true }]
       if (table === lineSchemeBundles) return [{ bundle: { id: 1, lineProgramId: 7, projectTitle: 'P', subtitleCode: 'C', line: 'L', activeRevisionId: null, version: 1 }, line: { id: 7, projectTitle: 'P', subtitleCode: 'C', line: 'L' } }]
+      if (table === lineSchemePoints) {
+        const ids = idsFor('line_scheme_points', 'physical_id')
+        metrics.placementReads.push(ids)
+        return placements.filter(point => point.revisionId === query.params[0] && (!ids.length || ids.includes(point.physicalId)))
+      }
       if (table === lineSchemeMembers) {
         const ids = new Set([...idsFor('line_scheme_members', 'weld_joint_id'), ...idsFor('line_scheme_members', 'physical_id').flatMap(id => byPhysical.get(id) ?? [])])
         return [...ids].flatMap(id => memberships.has(id) ? [{ weldJointId: id, physicalId: memberships.get(id)! }] : [])
@@ -63,6 +69,35 @@ function fixture(input: WeldRow[], pairs: [number, number][] = []) {
   const db = { select, execute: vi.fn() }; dbSlot.current = db
   return { db, metrics }
 }
+
+describe('scheme joint list pagination', () => {
+  it('reads placement badges for only the displayed page and filters unplaced joints before pagination', async () => {
+    const revisionId = '12345678-0000-0000-0000-000000000000'
+    const input = Array.from({ length: 62 }, (_, index) => row(62 - index, { joint: `СТ${62 - index}` }))
+    const members: [number, number][] = input.filter(item => item.id !== 3).map(item => [item.id, 100 + item.id])
+    const placed = members.filter(([id]) => id % 2 === 0).map(([, physicalId]) => ({ physicalId, page: 4, revisionId }))
+    placed.push({ physicalId: 151, page: 8, revisionId: '12345678-0000-0000-0000-000000000001' })
+    const { metrics } = fixture(input, members, placed)
+    const request = { bundleId: 1, revisionId, search: 'ст' }
+    const next = await readSchemeJoints({ ...request, page: 1 })
+    expect(next.total).toBe(62)
+    expect(next.rows.map(item => [item.label, item.placedPage])).toEqual(Array.from({ length: 12 }, (_, index) =>
+      [`СТ${51 + index}`, index % 2 ? 4 : null]))
+    expect(metrics.placementReads).toEqual([Array.from({ length: 12 }, (_, index) => 151 + index)])
+
+    const unplaced = await readSchemeJoints({ ...request, unplaced: true })
+    expect(unplaced.total).toBe(31)
+    expect(unplaced.rows.map(item => item.rootId)).toEqual(Array.from({ length: 31 }, (_, index) => index * 2 + 1))
+    expect(unplaced.rows.every(item => item.placedPage === null)).toBe(true)
+    expect(metrics.placementReads).toHaveLength(2)
+    expect((await readSchemeJoints({ ...request, page: 2 })).rows).toEqual([])
+    expect(metrics.placementReads).toHaveLength(2)
+    placed.push({ physicalId: 151, page: 7, revisionId })
+    const moved = await readSchemeJoints({ ...request, search: 'ст51' })
+    expect(moved.rows.map(item => item.placedPage)).toEqual([7])
+    expect((await readSchemeJoints({ ...request, search: 'ст51', unplaced: true })).total).toBe(0)
+  })
+})
 
 describe('saved point SQL scope', () => {
   it('hydrates details of an inactive point from its displayed row, not the compact topology', async () => {

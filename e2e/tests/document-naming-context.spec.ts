@@ -341,8 +341,8 @@ for (const lostResponse of ['abort', 'truncated', 'gateway'] as const) test(`bro
   expect(await snapshot()).toEqual(committed)
   await page.unrouteAll({ behavior: 'wait' })
   await page.reload()
-  await page.locator('header').getByRole('button', { name: 'Заявка', exact: true }).click()
-  await page.getByRole('button', { name: 'Все заявки ЛНК', exact: true }).click()
+  await expect(dialog).toBeVisible()
+  await dialog.getByRole('button', { name: 'Все заявки', exact: true }).click()
   const registry = page.getByRole('dialog').filter({ has: page.getByRole('heading', { name: 'Все заявки ЛНК', exact: true }) })
   for (const row of committed!.rows) {
     await registry.getByPlaceholder('Название, дата, стык или линия').fill(row.vik_request)

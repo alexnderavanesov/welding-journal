@@ -1,3 +1,10 @@
+import { useReportScreenLocation, workspaceRecordId } from '@/lib/use-report-screen-location'
+import { useWeldRecordLocation } from '@/lib/use-weld-record-location'
+import { useWorkspaceNavigationGuard, useWorkspaceUpdate } from '@/lib/workspace-navigation'
+import { listLnkWorkflowRows, listPstoWorkflowRows } from '@/server/weld-read-api'
+import { getAppReportPath } from '@/lib/app-report-routes'
+import { getDuplicateControlForEditor } from '@/server/duplicate-controls'
+import { isManualGeneratedDocumentType } from '@/lib/generated-document-types'
 import { PRE_HEAT_ACTIONS, type PreHeatTreatmentAction } from '@/components/pre-heat-treatment-menu'
 import { isPreHeatTreatmentLnkAvailable } from '@/lib/lnk-control-stage'
 import { CHAIN_ACTUALITY_REASON } from '@/lib/dispatcher-check-reasons'
@@ -57,6 +64,7 @@ import { hasPstoDocumentHistory } from '@/lib/psto-cycle'
 import { useLnkResultDerivedState } from '@/lib/use-lnk-result-derived-state'
 import { useManagedLnkResultDerivedState } from '@/lib/use-managed-lnk-result-derived-state'
 import { useLnkOfficialityDerivedState } from '@/lib/use-lnk-officiality-derived-state'
+import { isActionableLnkOfficialityRow } from '@/lib/lnk-officiality-derived-utils'
 import { useJointChainActions } from '@/lib/use-joint-chain-actions'
 import type { JointNextAction } from '@/lib/joint-next-actions'
 import type {
@@ -97,7 +105,7 @@ import { createDispatcherTaskCardHandlers } from '@/lib/dispatcher-task-card-pro
 import { createReportRowActionHandlers } from '@/lib/report-row-action-handlers'
 import { createWeldTableProps } from '@/lib/weld-table-props'
 import type { WeldReportExportFieldsRef } from '@/lib/weld-report-export-fields'
-import { createWelderStampsRegistryProps } from '@/lib/welder-stamps-registry-props'
+import { useWelderStampsRegistryProps } from '@/lib/welder-stamps-registry-props'
 import { createReportHeaderActionsProps } from '@/lib/report-header-actions-props'
 import { createReportSummaryBarProps } from '@/lib/report-summary-props'
 import { createReportTaskPanelsProps } from '@/lib/report-task-panels-props'
@@ -290,7 +298,7 @@ import {
 
 type UseHomePageControllerOptions = {
   activeReport?: ActiveReport
-  onActiveReportChange?: (report: ActiveReport) => void
+  onActiveReportChange?: import('@/lib/use-report-filter-state').ChangeReport
   journalSelectionToken?: string
 }
 
@@ -302,10 +310,8 @@ type JointNextActionOptions = {
 type DeferredJointNextAction = {
   targetReport: 'weldingJournal' | 'lnk' | 'heatTreatment'
   row: WeldRow
-} & ({
-  kind: 'joint-action'
   action: JointNextAction
-} & JointNextActionOptions | { kind: 'psto-program' })
+} & JointNextActionOptions
 
 type WorkflowRootCauseNavigationFrame = {
   action: WorkflowRootCauseAction
@@ -315,6 +321,7 @@ type WorkflowRootCauseNavigationFrame = {
 
 export function useHomePageController(options: UseHomePageControllerOptions = {}) {
   const { can } = useAccess()
+  const updateWorkspace = useWorkspaceUpdate()
   const [preHeatTreatmentBatch, setPreHeatTreatmentBatch] = useState<{ rowIds: number[]; required: boolean } | null>(null)
   const [preHeatTreatmentFillRowIds, setPreHeatTreatmentFillRowIds] = useState<number[] | null>(null)
   const canReadFinalStatusContext = can('welding.view') && can('lnk.view') && can('psto.view')
@@ -327,6 +334,7 @@ export function useHomePageController(options: UseHomePageControllerOptions = {}
     () => getLnkVisibleFieldSections(),
     [],
   )
+  const historyPanel = useRef<'history' | 'requests'>('history')
   const [isDispatcherWorkspaceOpen, setIsDispatcherWorkspaceOpen] = useState(false)
   const [areWelderTasksVisible, setAreWelderTasksVisible] = useState(true)
   const [percentageLineNavigationRequest, setPercentageLineNavigationRequest] =
@@ -744,7 +752,7 @@ export function useHomePageController(options: UseHomePageControllerOptions = {}
     setMessage,
     setGenerationMenuOpen: setIsWeldingJournalGenerateMenuOpen,
     setShowMenuOpen: setIsWeldingJournalShowMenuOpen,
-    welderStamps,
+    welderStamps, bindReportDocuments: ['weldingJournal','lnk','heatTreatment','lineSchemes'].includes(activeReport), canView: can('documents.view'), canPreview: can('documents.view') && can('documents.export'),
   })
   const isReportDataModalOpen = getReportModalOpenState({
       isPstoRequestModalOpen,
@@ -768,9 +776,10 @@ export function useHomePageController(options: UseHomePageControllerOptions = {}
   const isReportModalOpen =
     isImportDialogOpen || Boolean(rkExposureEditing) || isReportDataModalOpen || isPstoLineProgramOpen || isDispatcherWorkspaceOpen
 
+  const isServerPagedTab = activeReport === 'weldingJournal' || activeReport === 'lnk' || activeReport === 'heatTreatment'
   useEffect(() => {
-    setIsDispatcherWorkspaceOpen(false)
-  }, [activeReport])
+    if (!isServerPagedTab) setIsDispatcherWorkspaceOpen(false)
+  }, [isServerPagedTab])
   useEffect(() => {
     if (activeReport !== 'heatTreatment' && tvmtWorkflowMode) setTvmtWorkflowMode(null)
     if (activeReport !== 'heatTreatment' && pstoRepeatWorkflowMode) setPstoRepeatWorkflowMode(null)
@@ -849,7 +858,6 @@ export function useHomePageController(options: UseHomePageControllerOptions = {}
     defaultPstoConclusionNaming,
   })
 
-  const isServerPagedTab = activeReport === 'weldingJournal' || activeReport === 'lnk' || activeReport === 'heatTreatment'
   const rootCauseLnkRowsRequest = useMemo(() => {
     const target = currentWorkflowRootCauseAction?.target
     if (!target || target.kind !== 'lnk-control') return null
@@ -1939,9 +1947,9 @@ export function useHomePageController(options: UseHomePageControllerOptions = {}
   const generateZniDocumentForRows = (documentRows: WeldRow[]) =>
     generateDocumentForRows('zni', documentRows)
   const generateDocumentFromCurrentFilter = async (
-    type: ManualGeneratedDocumentType,
+    type: ManualGeneratedDocumentType, signal?: AbortSignal,
   ) => {
-    if (!reportGridQuery.rowsReady) {
+    if (!reportGridQuery.rowsReady && !signal) {
       setMessage('Дождитесь загрузки строк текущей выборки.')
       return
     }
@@ -1949,6 +1957,7 @@ export function useHomePageController(options: UseHomePageControllerOptions = {}
     setMessage('Загружаем стыки текущего фильтра для формирования документа…')
     try {
       const documentRows = await loadCurrentWeldingJournalRows()
+      if (signal?.aborted) return
       assertCurrentReportOutput()
       setMessage(null)
       generateDocumentForRows(type, documentRows)
@@ -1990,7 +1999,7 @@ export function useHomePageController(options: UseHomePageControllerOptions = {}
     openWeldingJournalWaitingRequestReport,
     openWeldingJournalWaitingWeldReport,
   } = useReportOutputActions({
-    activeReport,
+    activeReport, canExport: can(activeReport === 'lnk' ? 'lnk.export' : activeReport === 'heatTreatment' ? 'psto.export' : 'welding.export'),
     outputContext: `${activeReport}:${reportGridQuery.selectionIdentity}`,
     currentRowsReady: reportGridQuery.rowsReady,
     reportExportFieldsRef,
@@ -2343,7 +2352,7 @@ export function useHomePageController(options: UseHomePageControllerOptions = {}
       if (activeReport !== 'lineSchemes') {
         captureReportContext('weldingJournal')
         setColumnFilters(buildExactJointFilters(fullRecord))
-        setActiveReport('weldingJournal')
+        setActiveReport('weldingJournal', { editor: String(fullRecord.id) })
       }
       setEditing({ record: fullRecord })
     })
@@ -2459,13 +2468,8 @@ export function useHomePageController(options: UseHomePageControllerOptions = {}
     highlightChangedRows(uniqueRowIds.map((id) => ({ id })))
   }
 
-  const openDocumentJointHistory = async (rowId: number) => {
-    const row = await getWeldJointById({ data: { id: rowId } })
-    if (!row) {
-      setMessage('Стык документа больше не найден. Обновите историю документов.')
-      return
-    }
-    setChainRecord(row as WeldRow)
+  const openDocumentJointHistory = (rowId: number) => {
+    updateWorkspace({ joint: String(rowId), jointTab: 'joint' })
   }
 
 
@@ -2481,6 +2485,7 @@ export function useHomePageController(options: UseHomePageControllerOptions = {}
   }
 
   const openPstoHistoryRowsFromDialog = (rowsToOpen: readonly WeldRow[]) => {
+    historyPanel.current = 'history'
     if (!canLeaveLnkResultEditor()) return
     setIsLnkRequestModalOpen(false)
     setIsLnkRequestManagerOpen(false)
@@ -2605,7 +2610,7 @@ export function useHomePageController(options: UseHomePageControllerOptions = {}
   ) => {
     captureReportContext('lnk')
     setChainRecord(null)
-    setActiveReport('lnk')
+    setActiveReport('lnk', { panel: 'officiality', rowId: String(row.id), officiality })
     openLnkOfficialityModalForRow(row, officiality)
     setMessage(
       `Стык ${String(row.joint ?? '-')} выбран в окне официальности ЛНК.`,
@@ -3417,7 +3422,7 @@ export function useHomePageController(options: UseHomePageControllerOptions = {}
     lnkSectionLayout,
   })
 
-  const welderStampsRegistryProps = createWelderStampsRegistryProps({
+  const welderStampsRegistryProps = useWelderStampsRegistryProps({
     activeRecords: activeWelderStamps,
     archivedRecords: archivedWelderStamps,
     allRecords: welderStamps,
@@ -3615,6 +3620,7 @@ export function useHomePageController(options: UseHomePageControllerOptions = {}
       selectedPstoHeaderRows.length === 0 ||
       !selectedPstoHeaderRows.some((row) => Boolean(getCurrentPstoCycle(row)?.pstoRequest)),
     onOpenPstoRequestRegistry: () => {
+      historyPanel.current = 'requests'
       openAllPstoHistory()
     },
     pstoRequestPending: pstoRequestMutation.isPending,
@@ -3745,7 +3751,7 @@ export function useHomePageController(options: UseHomePageControllerOptions = {}
     const rowIds = task.targetRowIds && task.targetRowIds.length > 0 ? task.targetRowIds : [task.row.id]
     captureReportContext('lnk')
     setChainRecord(null)
-    setActiveReport('lnk')
+    setActiveReport('lnk', rowIds.length === 1 ? { panel: 'officiality', rowId: String(rowIds[0]) } : { panel: 'officiality' })
     setLnkFilters(buildPercentageLineStampFilters(task))
     setLnkOfficialityDraft({
       rowIds: new Set(rowIds),
@@ -3763,7 +3769,7 @@ export function useHomePageController(options: UseHomePageControllerOptions = {}
       itemName: `${task.line} · ${task.stamp}`,
       description: getPercentageLineAcceptDescription(task),
       warning:
-        'Это не удаляет стык, заявку или результат. Если по линии изменятся стыки, клейма или назначенный контроль, предупреждение возникнет снова.',
+        'Это не удаляет стык, заявку или результат. Принятое исключение можно посмотреть в настройках. Расчёт нормы контроля продолжится по данным журнала.',
       confirmLabel: 'Принять',
       tone: 'warning',
     })
@@ -4055,7 +4061,7 @@ export function useHomePageController(options: UseHomePageControllerOptions = {}
       return
     }
     captureReportContext('weldingJournal')
-    setActiveReport('weldingJournal')
+    setActiveReport('weldingJournal', { editor: String(record.id), field: findOfficialWeldRowStampField(record as WeldRow, task.stamp) ?? 'stamp1K' })
     setChainRecord(null)
     setColumnFilters(buildPercentageLineStampFilters(task))
     setEditing({
@@ -4160,15 +4166,15 @@ export function useHomePageController(options: UseHomePageControllerOptions = {}
       captureReportContext('percentageLines')
       setChainRecord(null)
       setActiveReport('percentageLines')
-      setMessage(`Открываем назначение контроля по линии ${task.line}, клеймо ${task.stamp}.`)
+      setMessage(`Открываем назначение контроля по линии ${task.line}${task.stamp ? `, клеймо ${task.stamp}` : ''}.`)
       return
     }
     if (actionId === 'open-psto-program' && task.kind === 'line-consistency') {
       captureReportContext('heatTreatment')
       setChainRecord(null)
       if (activeReport !== 'heatTreatment') {
-        deferredJointNextActionRef.current = { kind: 'psto-program', targetReport: 'heatTreatment', row: task.row }
-        setActiveReport('heatTreatment')
+        setHeatTreatmentFilters(buildLineFilters(task.row))
+        setActiveReport('heatTreatment', { panel: 'program' })
       } else {
         openPstoLineProgramForRow(task.row)
       }
@@ -4211,8 +4217,10 @@ export function useHomePageController(options: UseHomePageControllerOptions = {}
         captureReportContext('weldingJournal')
         setChainRecord(null)
         setColumnFilters(buildExactJointFilters(currentRow))
-        setActiveReport('weldingJournal')
-        setEditing({ record: currentRow, focusField: task.kind === 'check' && task.reason === CHAIN_ACTUALITY_REASON ? 'revisionActuality' : getDispatcherTaskSettingId(task) === 'check-technology-card' ? 'technologyCardNumber' : undefined })
+        const focusField = task.kind === 'check' && task.reason === CHAIN_ACTUALITY_REASON ? 'revisionActuality'
+          : getDispatcherTaskSettingId(task) === 'check-technology-card' ? 'technologyCardNumber' : undefined
+        setActiveReport('weldingJournal', { editor: String(currentRow.id), ...(focusField ? { field: focusField } : {}) })
+        setEditing({ record: currentRow, focusField })
       })
       return
     }
@@ -4336,8 +4344,21 @@ export function useHomePageController(options: UseHomePageControllerOptions = {}
     if (targetReport) captureReportContext(targetReport)
     setChainRecord(null)
     if (targetReport && targetReport !== activeReport) {
-      deferredJointNextActionRef.current = { kind: 'joint-action', targetReport, row, action, ...options }
-      setActiveReport(targetReport)
+      if (action.kind === 'dispatcherTask') {
+        deferredJointNextActionRef.current = { targetReport, row, action, ...options }
+        setActiveReport(targetReport)
+      } else if (action.kind === 'editWeld') {
+        setActiveReport(targetReport, { editor: String(row.id) })
+      } else {
+        const isRequest = action.kind.endsWith('Request')
+        const method = action.kind === 'preLnkRequest' ? options.preHeatTreatmentRequestMethodCode
+          : action.kind === 'preLnkResult' || action.kind === 'primaryLnkResult' ? action.methodCode : null
+        const screen: Record<string, string> = { rowId: String(row.id), panel: isRequest ? 'request-editor' : 'result-editor' }
+        if (targetReport === 'lnk') screen.stage = action.kind.startsWith('pre') ? 'beforeHeatTreatment' : 'primary'
+        if (method) screen.method = method
+        if (action.kind === 'tvmtRequest' || action.kind === 'tvmtResult') { screen.panel = 'tvmt'; screen.mode = isRequest ? 'request' : 'result' }
+        setActiveReport(targetReport, screen)
+      }
       return
     }
     openJointNextAction(row, action, options)
@@ -4411,10 +4432,6 @@ export function useHomePageController(options: UseHomePageControllerOptions = {}
     const deferred = deferredJointNextActionRef.current
     if (!deferred || deferred.targetReport !== activeReport) return
     deferredJointNextActionRef.current = null
-    if (deferred.kind === 'psto-program') {
-      openPstoLineProgramForRow(deferred.row)
-      return
-    }
     openJointNextAction(deferred.row, deferred.action, {
       runDispatcherAction: deferred.runDispatcherAction,
       preHeatTreatmentRequestMethodCode: deferred.preHeatTreatmentRequestMethodCode,
@@ -4858,6 +4875,21 @@ export function useHomePageController(options: UseHomePageControllerOptions = {}
         }
       : null,
   })
+  // While the next stage loads the outgoing window is still interactive.
+  // Reapply the visible flags to supersede its queued open, then close only
+  // the requested window so any already stacked source stays mounted.
+  function closeLnkRegistry(close: () => void) {
+    setIsLnkRequestManagerOpen(isLnkRequestManagerOpen)
+    setIsLnkResultManagerOpen(isLnkResultManagerOpen)
+    setIsPreHeatTreatmentResultManagerOpen(isPreHeatTreatmentResultManagerOpen)
+    close()
+  }
+  function closeLnkComposer(close: () => void) {
+    setIsLnkRequestModalOpen(isLnkRequestModalOpen)
+    setIsLnkResultModalOpen(isLnkResultModalOpen)
+    setPreHeatTreatmentLnkWorkflowMode(preHeatTreatmentLnkWorkflowMode)
+    close()
+  }
   const reportLnkDialogsProps = createReportLnkDialogsProps({
     requestModalOpen: isLnkRequestModalOpen,
     request: {
@@ -4886,9 +4918,7 @@ export function useHomePageController(options: UseHomePageControllerOptions = {}
       isPending: lnkRequestMutation.isPending || lnkRequestExtensionMutation.isPending,
       saveCheckSettings,
       controlProcessSettings,
-      onClose: currentWorkflowRootCauseDestination === 'lnk-request-dialog'
-        ? returnFromWorkflowRootCause
-        : closeCreateLnkRequestModal,
+      onClose: () => closeLnkComposer(currentWorkflowRootCauseDestination === 'lnk-request-dialog' ? returnFromWorkflowRootCause : closeCreateLnkRequestModal),
       onOpenRequestRegistry: () => openLnkRequestRegistry(),
       onRequestNamingChange: setLnkRequestNaming,
       onRequestDateChange: (requestDate) => setLnkRequestDraft((current) => ({ ...current, requestDate })),
@@ -4939,9 +4969,7 @@ export function useHomePageController(options: UseHomePageControllerOptions = {}
         const templateId = getSystemDocumentTemplateIdForField(fieldKey)
         return Boolean(templateId && availableSystemDocumentTypes.has(templateId))
       },
-      onClose: currentWorkflowRootCauseDestination === 'lnk-request-manager'
-        ? returnFromWorkflowRootCause
-        : closeLnkRequestManager,
+      onClose: () => closeLnkRegistry(currentWorkflowRootCauseDestination === 'lnk-request-manager' ? returnFromWorkflowRootCause : closeLnkRequestManager),
       onStageChange: hasPreHeatTreatmentContext(null, true)
         ? () => openPreHeatTreatmentResultRegistry({
             // This window is the complete request registry. Its selected
@@ -5011,9 +5039,7 @@ export function useHomePageController(options: UseHomePageControllerOptions = {}
         setLnkResultRegistryFilter(value)
         setLnkResultRegistryLimit(WORKFLOW_REGISTRY_PAGE_SIZE)
       },
-      onClose: currentWorkflowRootCauseDestination === 'lnk-result-manager'
-        ? returnFromWorkflowRootCause
-        : closeLnkResultManager,
+      onClose: () => closeLnkRegistry(currentWorkflowRootCauseDestination === 'lnk-result-manager' ? returnFromWorkflowRootCause : closeLnkResultManager),
       onStageChange: hasPreHeatTreatmentContext(managedLnkResultOrderIds, true)
         ? () => openPreHeatTreatmentResultRegistry({
             // Preserve the requested scope, not the currently loaded page of
@@ -5071,6 +5097,7 @@ export function useHomePageController(options: UseHomePageControllerOptions = {}
       counters: lnkOfficialityCounters,
       saveBlockReason: lnkOfficialitySaveBlockReason,
       isSaveDisabled: isLnkOfficialitySaveDisabled,
+      isSaving: lnkOfficialityMutation.isPending || lnkOfficialityPreviewMutation.isPending,
       onClose: closeLnkOfficialityModal,
       onSave: () => runProtectedEdit('сохранение официальности ЛНК', saveLnkOfficiality),
       onDraftChange: setLnkOfficialityDraft,
@@ -5158,9 +5185,7 @@ export function useHomePageController(options: UseHomePageControllerOptions = {}
       isSaveDisabled: isLnkResultSaveDisabled,
       contextReady: lnkResultContextReady,
       canBulkToggleRows: canBulkToggleLnkResultRows,
-      onClose: currentWorkflowRootCauseDestination === 'lnk-result-dialog'
-        ? returnFromWorkflowRootCause
-        : closeAddLnkResultModal,
+      onClose: () => closeLnkComposer(currentWorkflowRootCauseDestination === 'lnk-result-dialog' ? returnFromWorkflowRootCause : closeAddLnkResultModal),
       onOpenManager: openAllLnkResultRegistry,
       onMethodChange: changeLnkResultMethod,
       onControlDateChange: (controlDate) => setLnkResultDraft((current) => ({ ...current, controlDate })),
@@ -5222,10 +5247,10 @@ export function useHomePageController(options: UseHomePageControllerOptions = {}
           onCandidateSearchChange: setPreHeatTreatmentCandidateSearch,
           onCandidateSelectionChange: setPreHeatTreatmentCandidateIds,
           onCandidateFilterChange: handlePreHeatTreatmentCandidateFilterChange,
-          onClose: () => {
+          onClose: () => closeLnkComposer(() => {
             setPreHeatTreatmentLnkWorkflowMode(null)
             setPreHeatTreatmentLnkInitialMethodCode(undefined)
-          },
+          }),
           onRunProtectedEdit: (actionLabel, action) => runProtectedEdit(actionLabel, action),
           onSaved: (savedRows, fieldKeys, nextMessage) => {
             if (savedRows.length > 0) highlightChangedRows(savedRows, fieldKeys)
@@ -5270,9 +5295,7 @@ export function useHomePageController(options: UseHomePageControllerOptions = {}
           onSaveChanges: () => { void runProtectedLnkResultChanges(preHeatTreatmentResultEdits.pendingResultChanges,
             'НК до ТО', preHeatTreatmentResultEdits.saveChanges) },
           onResetChanges: preHeatTreatmentResultEdits.resetChanges,
-          onClose: currentWorkflowRootCauseDestination === 'pre-lnk-manager'
-            ? returnFromWorkflowRootCause
-            : preHeatTreatmentResultEdits.discardAndClose,
+          onClose: () => closeLnkRegistry(currentWorkflowRootCauseDestination === 'pre-lnk-manager' ? returnFromWorkflowRootCause : preHeatTreatmentResultEdits.discardAndClose),
           onStageChange: openPrimaryLnkRegistryFromPreHeatTreatment,
           onOpenWorkflow: () => openPreHeatTreatmentLnkWorkflow(preHeatTreatmentResultManagerMode),
           onCorrect: (payload) => {
@@ -5299,6 +5322,156 @@ export function useHomePageController(options: UseHomePageControllerOptions = {}
           onMessage: setMessage,
       }
       : null,
+  })
+
+  const reportPathActive = typeof window !== 'undefined' && window.location.pathname === getAppReportPath(activeReport)
+  useWeldRecordLocation({
+    chainRecord, chainRows, chainPictureIntent, setChainRecord, editing, setEditing, read: can('welding.view'), edit: can('welding.edit'),
+    editorPath: reportPathActive && (activeReport === 'weldingJournal' || activeReport === 'lineSchemes'),
+    picturePath: reportPathActive, setMessage,
+  })
+
+  const registryRowId = pstoResultDraft.rowIds.size === 1 && !isPstoResultRegistryAll ? [...pstoResultDraft.rowIds][0] : null
+  const currentPanel = isDispatcherWorkspaceOpen ? 'dispatcher' : isImportDialogOpen ? 'import'
+    : documentGenerationRequest ? 'generate' : isPstoLineProgramOpen ? 'program' : tvmtWorkflowMode ? 'tvmt'
+    : pstoRepeatWorkflowMode === 'request' || isPstoRequestModalOpen ? 'request-editor'
+    : pstoRepeatWorkflowMode === 'result' || isPstoResultModalOpen ? 'result-editor'
+    : isPstoResultManagerOpen ? historyPanel.current : isPstoRequestManagerOpen ? 'requests'
+    : preHeatTreatmentLnkWorkflowMode === 'request' || isLnkRequestModalOpen ? 'request-editor'
+    : preHeatTreatmentLnkWorkflowMode === 'result' || isLnkResultModalOpen ? 'result-editor'
+    : isPreHeatTreatmentResultManagerOpen ? (preHeatTreatmentResultManagerMode === 'request' ? 'requests' : 'results')
+    : isLnkRequestManagerOpen ? 'requests' : isLnkResultManagerOpen ? 'results'
+    : isLnkOfficialityModalOpen ? 'officiality' : isDuplicateControlModalOpen ? 'duplicate-control'
+    : rkExposureEditing ? 'rk-exposure' : preHeatTreatmentFillRowIds ? 'pre-fill' : null
+  const beforeHeat = Boolean(isPreHeatTreatmentResultManagerOpen || preHeatTreatmentLnkWorkflowMode)
+  const panelStage = rkExposureEditing?.stage ?? (activeReport === 'lnk' && ['requests','results','request-editor','result-editor'].includes(currentPanel ?? '') ? (beforeHeat ? 'beforeHeatTreatment' : 'primary') : null)
+  const editorContext = useRef<{ key: string; rowId: number | null; officiality: string | null }>({ key: '', rowId: null, officiality: null })
+  const panelKey = [activeReport, currentPanel, panelStage, tvmtWorkflowMode].join('/')
+  if (editorContext.current.key !== panelKey) {
+    const selected = currentPanel === 'officiality' ? lnkOfficialityDraft.rowIds : activeReport === 'heatTreatment' ? selectedHeatTreatmentIds
+      : !beforeHeat && currentPanel === 'result-editor' ? lnkResultDraft.rowIds : selectedLnkIds
+    const rowId = ['request-editor', 'result-editor', 'tvmt', 'officiality'].includes(currentPanel ?? '') && selected.size === 1 ? [...selected][0] : null
+    editorContext.current = { key: panelKey, rowId, officiality: currentPanel === 'officiality' && rowId ? lnkOfficialityDraft.officiality || null : null }
+  }
+  const lnkRegistryRowIds = beforeHeat ? preHeatTreatmentResultManagerRowIds : managedLnkResultOrderIds
+  const rowContext = rkExposureEditing?.record.id ?? (currentPanel === 'history' ? registryRowId
+    : (currentPanel === 'results' || (beforeHeat && currentPanel === 'requests')) && lnkRegistryRowIds?.length === 1 ? lnkRegistryRowIds[0]
+    : currentPanel === 'pre-fill' && preHeatTreatmentFillRowIds?.length === 1 ? preHeatTreatmentFillRowIds[0] : editorContext.current.rowId)
+  const panelLocation = { panel: currentPanel, stage: panelStage, mode: tvmtWorkflowMode ?? (currentPanel === 'request-editor' ?
+    ((beforeHeat ? preHeatTreatmentLnkRequestSubmitMode : lnkRequestComposerMode) === 'extend' && activeReport === 'lnk' ? 'add' : 'new') : null),
+    ...(currentPanel === 'generate' ? { type: documentGenerationRequest!.type } : {}),
+    officiality: editorContext.current.officiality,
+    rowId: rowContext ? String(rowContext) : null, duplicate: currentPanel === 'duplicate-control' && duplicateControlDraft.id ? String(duplicateControlDraft.id) : null }
+  useReportScreenLocation(activeReport === 'heatTreatment' ? ['panel','rowId','mode'] : activeReport === 'weldingJournal' ? ['panel','type'] : ['panel','stage','rowId','duplicate','officiality'], panelLocation, isServerPagedTab && reportPathActive, async (location, signal) => {
+    const panel = location.get('panel'), stage = location.get('stage'), mode = location.get('mode')
+    const rowId = workspaceRecordId(location.get('rowId'))
+    if (panel === currentPanel && ['request-editor','result-editor','tvmt'].includes(panel ?? '') && rowId && rowContext === rowId && stage === panelStage
+      && (panel !== 'tvmt' || tvmtWorkflowMode === mode)) return
+    if (panel === currentPanel && (panel === 'history' || panel === 'requests') && activeReport === 'heatTreatment'
+      && (registryRowId === rowId || (rowId && pstoResultRegistryRows.some(row => row.id === rowId)))) return
+    setIsDispatcherWorkspaceOpen(false); setIsImportDialogOpen(false); setIsPstoLineProgramOpen(false)
+    setIsLnkRequestModalOpen(false); setIsLnkRequestManagerOpen(false); setIsLnkResultModalOpen(false); setIsLnkResultManagerOpen(false)
+    setIsLnkOfficialityModalOpen(false); setIsDuplicateControlModalOpen(false); setPreHeatTreatmentLnkWorkflowMode(null)
+    setIsPreHeatTreatmentResultManagerOpen(false); setRkExposureEditing(null); setPreHeatTreatmentFillRowIds(null)
+    pstoController.closePrimaryPstoDialogs(); setTvmtWorkflowMode(null); setPstoRepeatWorkflowMode(null)
+    if (documentGenerationRequest) handleDocumentGenerationRequest(documentGenerationRequest.id)
+    if (!panel) return
+    const unavailable = () => { if (!signal.aborted) setMessage('Это окно или запись недоступны по текущей ссылке.') }
+    try {
+      if (panel === 'dispatcher') { if (can('welding.view') || can('lnk.view') || can('psto.view')) setIsDispatcherWorkspaceOpen(true); else unavailable(); return }
+      if (activeReport === 'weldingJournal') {
+        if (panel === 'import' && can('welding.import')) setIsImportDialogOpen(true)
+        else if (panel === 'generate' && can('welding.generate') && can('documents.generate')) {
+          const type = location.get('type')
+          if (isManualGeneratedDocumentType(type)) await generateDocumentFromCurrentFilter(type, signal)
+          else unavailable()
+        }
+        return
+      }
+      if (activeReport === 'heatTreatment' || panel === 'history') {
+        if (!can('psto.edit')) { unavailable(); return }
+        if (panel === 'program') openPstoLineProgram()
+        else if (panel === 'tvmt' || panel === 'request-editor' || panel === 'result-editor') {
+          if (location.has('rowId')) {
+            if (!rowId) { unavailable(); return }
+            const rows = await listPstoWorkflowRows({ signal, data: { scope: 'fieldRows', rowIds: [rowId] } })
+            if (signal.aborted) return
+            if (!rows.some(row => row.id === rowId)) { unavailable(); return }
+            setSelectedHeatTreatmentIds(new Set([rowId]))
+          }
+          if (panel === 'tvmt') openTvmtWorkflow(mode === 'result' ? 'result' : 'request')
+          else openPstoRepeatWorkflow(panel === 'request-editor' ? 'request' : 'result')
+        }
+        else if (panel === 'requests' || panel === 'history') {
+          historyPanel.current = panel
+          if (location.has('rowId') && !rowId) unavailable()
+          else if (!rowId) openAllPstoHistory()
+          else {
+            const rows = await listPstoWorkflowRows({ signal, data: { scope: 'resultRegistry', rowIds: [rowId] } })
+            if (signal.aborted) return
+            if (rows.length) openPstoResultManagerForRows(rows)
+            else unavailable()
+          }
+        }
+        return
+      }
+      if (activeReport !== 'lnk' || !can('lnk.edit')) { unavailable(); return }
+      const linkedLnkRow = async () => {
+        if (!rowId) return null
+        const rows = await listLnkWorkflowRows({ data: { scope: 'fieldRows', rowIds: [rowId] }, signal })
+        return rows.find(row => row.id === rowId)
+      }
+      if (panel === 'duplicate-control') {
+        if (!location.has('duplicate')) { openDuplicateControlModal(); return }
+        const id = workspaceRecordId(location.get('duplicate'))
+        const control = id && await getDuplicateControlForEditor({ data: id, signal })
+        if (signal.aborted) return
+        if (control) await editDuplicateControl(control); else unavailable()
+      } else if (panel === 'rk-exposure' || panel === 'pre-fill') {
+        if (!rowId) { unavailable(); return }
+        const row = await linkedLnkRow()
+        if (signal.aborted) return
+        if (!row) { unavailable(); return }
+        if (panel === 'pre-fill') setPreHeatTreatmentFillRowIds([rowId])
+        else handleEditRecord(row, stage === 'beforeHeatTreatment' ? 'preRkExposureScheme' : 'rkExposureScheme')
+      } else if (panel === 'officiality') {
+        const direction = location.get('officiality') ?? ''
+        if (!location.has('rowId') && !direction) { openLnkOfficialityModal(); return }
+        if (!rowId || (direction !== '' && direction !== 'official' && direction !== 'unofficial')) { unavailable(); return }
+        const row = await linkedLnkRow()
+        if (signal.aborted) return
+        if (row && isActionableLnkOfficialityRow(row)) openLnkOfficialityModalForRow(row, direction)
+        else unavailable()
+      } else if (panel === 'requests' || panel === 'results') {
+        if (stage !== 'beforeHeatTreatment' && panel === 'requests') { openLnkRequestRegistry(); return }
+        const row = location.has('rowId') ? await linkedLnkRow() : null
+        if (signal.aborted) return
+        if (location.has('rowId') && !row) { unavailable(); return }
+        if (stage === 'beforeHeatTreatment') openPreHeatTreatmentResultRegistry({
+          registryMode: panel === 'requests' ? 'request' : 'result', rowIds: row ? [row.id] : null,
+        })
+        else if (row) openLnkResultRegistryForRows([row])
+        else openAllLnkResultRegistry()
+      } else if (panel === 'request-editor' || panel === 'result-editor') {
+        const row = location.has('rowId') ? await linkedLnkRow() : null
+        if (signal.aborted) return
+        if (location.has('rowId') && !row) { unavailable(); return }
+        if (row) setSelectedLnkIds(new Set([row.id]))
+        const method = LNK_METHODS.find(item => item.code === location.get('method'))
+        if (stage === 'beforeHeatTreatment') openPreHeatTreatmentLnkWorkflow(panel === 'request-editor' ? 'request' : 'result', method?.code, mode === 'add' ? 'extend' : 'create')
+        else if (panel === 'request-editor') {
+          if (mode === 'add') { if (row) openExtendLnkRequestModalForRows([row]); else openExtendLnkRequestModal() }
+          else if (row) openCreateLnkRequestModalForRow(row)
+          else openCreateLnkRequestModal()
+        } else if (row && method && getPendingLnkResultMethods(row, controlProcessSettings).some(item => item.code === method.code)) openAddLnkResultModalForMethod(row, method.requestKey)
+        else if (row) openAddLnkResultModalForRow(row)
+        else openAddLnkResultModal()
+      }
+    } catch { unavailable() }
+  }, ['requestId','method','mode','workTab','programTab','exception','lineId','importMode','code','taskSearch','cycle'])
+  useWorkspaceNavigationGuard(pendingResultNavigationRef.current, (current, next) => {
+    if (current.pathname === next.pathname && ['panel','stage','rowId'].every(key => current.searchParams.get(key) === next.searchParams.get(key))) return false
+    return !canLeaveLnkResultEditor()
   })
 
   return {

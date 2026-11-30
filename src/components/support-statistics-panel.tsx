@@ -1,3 +1,4 @@
+import { useWorkspaceUpdate } from '@/lib/workspace-navigation'
 import { useMemo, useState } from 'react'
 import type { ColDef, GridApi } from 'ag-grid-community'
 import { ReadOnlyGrid } from './read-only-grid'
@@ -16,6 +17,7 @@ export function SupportStatisticsPanel({ summary, onOpenRows, onWelderRowsChange
   const [welderApi, setWelderApi] = useState<GridApi<SupportWelderStatisticsRow> | null>(null)
   const [shownWelders, setShownWelders] = useState(summary.welders?.length ?? 0)
   const [filtered, setFiltered] = useState(false)
+  const updateLocation = useWorkspaceUpdate()
   const open = (ids: number[], label: string) => { if (ids.length) onOpenRows?.(ids, `Статистика опор · ${label}`) }
   const columns = useMemo<ColDef<SupportStatisticsMonth>[]>(() => [
     { field: 'month', headerName: 'Месяц', minWidth: 115, flex: 1 },
@@ -51,13 +53,13 @@ export function SupportStatisticsPanel({ summary, onOpenRows, onWelderRowsChange
     <section className="rounded-md border border-slate-200 bg-white" data-testid="support-welder-statistics">
       <h3 className="border-b border-slate-200 px-4 py-3 text-sm font-semibold text-slate-800">Сварщики — опоры</h3>
       <p className="px-4 py-3 text-xs leading-relaxed text-slate-500">{SUPPORT_WELDER_STATISTICS_NOTE}</p>
-      {summary.welders?.length ? <><ReadOnlyGrid label="Статистика сварщиков по опорам" columnFilters enableFilterHandlers defaultColDef={welderDefaultColumn}
+      {summary.welders?.length ? <><ReadOnlyGrid label="Статистика сварщиков по опорам" filterLocation="gridFilters" columnFilters enableFilterHandlers defaultColDef={welderDefaultColumn}
         pageScroll rowData={summary.welders} columnDefs={welderColumns} getRowId={welderRowId} rowHeight={54}
         onDisplayedRowsChange={onWelderRowsChange} onGridReady={event => setWelderApi(event.api)}
         onModelUpdated={event => { setShownWelders(event.api.getDisplayedRowCount()); setFiltered(event.api.isColumnFilterPresent()) }} />
         <div className="flex min-h-11 flex-wrap items-center justify-between gap-2 border-t border-slate-200 px-4 py-2 text-xs text-slate-500">
           <span>Показано сварщиков: {shownWelders} из {summary.welders.length}</span>
-          {filtered ? <Button variant="ghost" size="sm" onClick={() => welderApi?.setFilterModel(null)}>Сбросить фильтры</Button> : null}
+          {filtered ? <Button variant="ghost" size="sm" onClick={() => { welderApi?.setFilterModel(null); updateLocation({ gridFilters: null, metric: null }) }}>Сбросить фильтры</Button> : null}
         </div></>
         : <p className="p-6 text-sm text-slate-500">В выбранном периоде и срезе нет сваренных опор с фактическим клеймом.</p>}
     </section>

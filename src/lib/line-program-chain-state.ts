@@ -46,12 +46,14 @@ export function captureRebuiltProgramChainStates(rows: readonly WeldRow[], setti
 export function captureProgramChainStates(rows: readonly WeldRow[], settings: SystemIndexSettings = loadSystemIndexSettings()) {
   const byIdentity = new Map<string, WeldRow[]>()
   const branches = new Map<string, WeldRow[]>()
-  const parsed = new Map(rows.map(row => {
+  // A single missing state still needs every potential predecessor on the line.
+  const lookupRows = rows.every(row => row.programChainState) ? [] : rows
+  const parsed = new Map(lookupRows.map(row => {
     const joint = String(row.joint ?? '')
     const chain = parseJointName(joint, settings)
     return [row.id, { joint, chain, branch: getRepeatedJointNameFromParsed(chain, settings) }] as const
   }))
-  for (const row of rows) {
+  for (const row of lookupRows) {
     const key = programJointIdentity(row), bucket = byIdentity.get(key) ?? []
     bucket.push(row); byIdentity.set(key, bucket)
     const branchKey = programJointIdentity(row, parsed.get(row.id)!.branch.base), branch = branches.get(branchKey) ?? []

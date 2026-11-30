@@ -3,9 +3,11 @@ import { getStatisticalMaterialGroup } from '@/lib/weld-material-groups'
 import type { WeldRow } from '@/lib/dispatcher-types'
 import { parseJointChainName } from '@/lib/joint-chain'
 import type { StatisticsUnit } from '@/lib/statistics-summary'
-import { buildFinalStatusRowsContext, calculateFinalStatusInRows, normalizeFinalStatus } from '@/lib/weld-status'
+import { calculateFinalStatus, normalizeFinalStatus } from '@/lib/weld-status'
 import { getConfiguredBaseJointType, type SystemIndexSettings } from '@/lib/system-index-settings'
 import type { WelderStampRecord } from '@/lib/welder-stamp-types'
+
+export type StatisticsWelderStamp = Pick<WelderStampRecord, 'naksStamp' | 'internalStamp' | 'welderName'>
 
 export type WelderStatisticsJointFilter = 'all' | 'f' | 's'
 
@@ -101,41 +103,59 @@ export type WelderStatisticsSummary = {
 
 export function buildWelderStatisticsSummary(
   rows: WeldRow[],
-  welderStamps: WelderStampRecord[],
+  welderStamps: StatisticsWelderStamp[],
   from: string,
   to: string,
   unit: StatisticsUnit,
   jointFilter: WelderStatisticsJointFilter = 'all',
   systemIndexSettings?: SystemIndexSettings,
 ): WelderStatisticsSummary {
+  const accumulator = createWelderStatisticsAccumulator(welderStamps, from, to, unit, jointFilter, systemIndexSettings)
+  accumulator.add(rows)
+  return accumulator.finish()
+}
+
+export function createWelderStatisticsAccumulator(
+  welderStamps: StatisticsWelderStamp[],
+  from: string,
+  to: string,
+  unit: StatisticsUnit,
+  jointFilter: WelderStatisticsJointFilter = 'all',
+  systemIndexSettings?: SystemIndexSettings,
+) {
   const stampLabels = buildWelderStampLabelMap(welderStamps)
   const searchStampsByLabel = buildWelderSearchStampMap(welderStamps, stampLabels)
   const welderNames = buildWelderNameMap(welderStamps)
-  const periodRows = rows.filter(
-    (row) => isDateInRange(row.weldDate, from, to) && matchesJointFilter(row, jointFilter, systemIndexSettings),
-  )
-  const finalStatusContext = buildFinalStatusRowsContext(rows)
   const stats = new Map<string, WelderStatisticsDraftRow>()
 
-  for (const row of periodRows) {
-    const rowWeight = getRowWeight(row, unit)
-    if (rowWeight <= 0) continue
+  function add(rows: readonly WeldRow[]) {
+    for (const row of rows) {
+      if (!isDateInRange(row.weldDate, from, to) || !matchesJointFilter(row, jointFilter, systemIndexSettings)) continue
+      const rowWeight = getRowWeight(row, unit)
+      if (rowWeight <= 0) continue
 
-    const status = normalizeFinalStatus(calculateFinalStatusInRows(row, rows, finalStatusContext)) ?? ''
-    const jointType = getJointType(row, systemIndexSettings)
-    const uniqueStamps = new Map<string, string>()
-    for (const raw of [row.stamp1KFact, row.stamp1ZFact]) {
-      const value = String(raw ?? '').trim()
-      if (!value || value.toLocaleLowerCase('ru') === 'пусто') continue
-      const stamp = getWelderStampLabel(value, stampLabels)
-      uniqueStamps.set(normalizeStamp(stamp), stamp)
-    }
-    for (const stamp of uniqueStamps.values()) {
-      const welderName = getWelderName(stamp, stamp, welderNames)
-      addWelderStat(stats, stamp, welderName, rowWeight / uniqueStamps.size, status, jointType, row)
+      const uniqueStamps = new Map<string, string>()
+      for (const raw of [row.stamp1KFact, row.stamp1ZFact]) {
+        const value = String(raw ?? '').trim()
+        if (!value || value.toLocaleLowerCase('ru') === 'пусто') continue
+        const stamp = getWelderStampLabel(value, stampLabels)
+        uniqueStamps.set(normalizeStamp(stamp), stamp)
+      }
+      if (!uniqueStamps.size) continue
+      // Only dated joints contribute. The cross-row repair status applies to unwelded joints.
+      const status = normalizeFinalStatus(calculateFinalStatus(row)) ?? ''
+      const jointType = getJointType(row, systemIndexSettings)
+      for (const stamp of uniqueStamps.values()) {
+        const welderName = getWelderName(stamp, stamp, welderNames)
+        addWelderStat(stats, stamp, welderName, rowWeight / uniqueStamps.size, status, jointType, row)
+      }
     }
   }
 
+  return { add, finish: () => finishWelderStatistics(stats, searchStampsByLabel) }
+}
+
+function finishWelderStatistics(stats: Map<string, WelderStatisticsDraftRow>, searchStampsByLabel: Map<string, string[]>): WelderStatisticsSummary {
   const resultRows = Array.from(stats.values()).map((row) => {
     const {
       dailyMap,
@@ -332,7 +352,7 @@ function getJointType(row: WeldRow, systemIndexSettings?: SystemIndexSettings): 
 }
 
 /** Shared aliases and names for a compact statistics view without F/S or detail data. */
-export function buildWelderIdentityLookup(records: WelderStampRecord[]) {
+export function buildWelderIdentityLookup(records: StatisticsWelderStamp[]) {
   const labels = buildWelderStampLabelMap(records), names = buildWelderNameMap(records)
   return (rawStamp: string) => {
     const stamp = getWelderStampLabel(rawStamp, labels)
@@ -340,7 +360,7 @@ export function buildWelderIdentityLookup(records: WelderStampRecord[]) {
   }
 }
 
-function buildWelderStampLabelMap(records: WelderStampRecord[]) {
+function buildWelderStampLabelMap(records: StatisticsWelderStamp[]) {
   const map = new Map<string, string>()
 
   for (const record of records) {
@@ -360,7 +380,7 @@ function buildWelderStampLabelMap(records: WelderStampRecord[]) {
   return map
 }
 
-function buildWelderNameMap(records: WelderStampRecord[]) {
+function buildWelderNameMap(records: StatisticsWelderStamp[]) {
   const map = new Map<string, string>()
 
   for (const record of records) {
@@ -382,7 +402,7 @@ function buildWelderNameMap(records: WelderStampRecord[]) {
   return map
 }
 
-function buildWelderSearchStampMap(records: WelderStampRecord[], labels: Map<string, string>) {
+function buildWelderSearchStampMap(records: StatisticsWelderStamp[], labels: Map<string, string>) {
   const aliases = new Map<string, Set<string>>()
 
   for (const record of records) {

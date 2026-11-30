@@ -60,6 +60,7 @@ type WeldFormFieldProps = {
   systemWdiEnabled?: boolean
   fieldRefs: MutableRefObject<Partial<Record<WeldFieldKey, HTMLInputElement | HTMLSelectElement | HTMLButtonElement | null>>>
   setDraft: Dispatch<SetStateAction<WeldInput>>
+  setDerivedDraft?: Dispatch<SetStateAction<WeldInput>>
   hideLabel?: boolean
   controlPickerLayout?: 'grid' | 'row'
   allowTechnologyCardAutoAssignment?: boolean
@@ -74,6 +75,7 @@ function WeldFormFieldComponent({
   systemWdiEnabled = false,
   fieldRefs,
   setDraft,
+  setDerivedDraft = setDraft,
   hideLabel = false,
   controlPickerLayout = 'grid',
   allowTechnologyCardAutoAssignment = false,
@@ -111,7 +113,7 @@ function WeldFormFieldComponent({
         confirmLabel="Да, назначить" cancelLabel="Нет, оставить пусто"
         onConfirm={() => finishAssignmentWarning(true)} onClose={() => finishAssignmentWarning(false)} /> : null}
       {label}
-      {field.key === 'revisionActuality' ? <WeldFormActualityField draft={draft} setDraft={setDraft} inputRef={element => { fieldRefs.current[field.key] = element }} /> : field.key === 'technologyCardNumber' ? <WeldFormTechnologyCardField draft={draft} setDraft={setDraft} fieldRefs={fieldRefs} allowAutoAssignment={allowTechnologyCardAutoAssignment} /> : stampOptions ? (
+      {field.key === 'revisionActuality' ? <WeldFormActualityField draft={draft} setDraft={setDraft} inputRef={element => { fieldRefs.current[field.key] = element }} /> : field.key === 'technologyCardNumber' ? <WeldFormTechnologyCardField draft={draft} setDraft={setDraft} setDerivedDraft={setDerivedDraft} fieldRefs={fieldRefs} allowAutoAssignment={allowTechnologyCardAutoAssignment} /> : stampOptions ? (
         <Select
           searchable
           aria-label={field.label}
@@ -664,6 +666,7 @@ function areWeldFormFieldPropsEqual(previous: WeldFormFieldProps, next: WeldForm
     previous.systemWdiEnabled !== next.systemWdiEnabled ||
     previous.fieldRefs !== next.fieldRefs ||
     previous.setDraft !== next.setDraft ||
+    previous.setDerivedDraft !== next.setDerivedDraft ||
     previous.hideLabel !== next.hideLabel ||
     previous.controlPickerLayout !== next.controlPickerLayout ||
     previous.allowTechnologyCardAutoAssignment !== next.allowTechnologyCardAutoAssignment ||

@@ -1,3 +1,4 @@
+import { useWorkspaceNavigation } from '@/lib/workspace-navigation'
 import { useMemo, useState } from 'react'
 import { useQuery } from '@tanstack/react-query'
 import { Clock3, RotateCcw, RefreshCw } from 'lucide-react'
@@ -18,26 +19,47 @@ type ActivityRow = Awaited<ReturnType<typeof listActivityHistory>>['rows'][numbe
 const EMPTY_ROWS: ActivityRow[] = []
 const DEFAULT_COLUMN: ColDef<ActivityRow> = { sortable: false, filter: false, resizable: true, suppressHeaderMenuButton: true, minWidth: 160 }
 const rowId = ({ data }: { data: ActivityRow }) => data.id
+function readDate(value: string | null) {
+  return value && Number.isFinite(Date.parse(value)) ? value : undefined
+}
 export function ActivityPanel({ embedded = false }: { embedded?: boolean }) {
   const { can } = useAccess()
-  const jointId = Number(new URLSearchParams(window.location.search).get('jointId')) || undefined
-  const [filters, setFilters] = useState<HistoryRequest>({ jointId })
+  const { params, update } = useWorkspaceNavigation()
+  const id = Number(params.get('jointId'))
+  const jointId = Number.isSafeInteger(id) && id > 0 ? id : undefined
+  const filters: HistoryRequest = { jointId, from: readDate(params.get('from')), until: readDate(params.get('until')),
+    actorId: params.get('actorId') ?? undefined, action: params.get('action') ?? undefined }
+  const criteria = JSON.stringify(filters)
+  const [previousCriteria, setPreviousCriteria] = useState(criteria)
+  const operation = params.get('operation')
+  const setOpened = (row: ActivityRow | null) => update({ operation: row?.id ?? null })
   const [snapshot, setSnapshot] = useState(() => new Date().toISOString())
-  const [cursors, setCursors] = useState<Array<HistoryRequest['cursor']>>([undefined]), [page, setPage] = useState(0), [opened, setOpened] = useState<ActivityRow | null>(null)
+  const [cursors, setCursors] = useState<Array<HistoryRequest['cursor']>>([undefined]), [page, setPage] = useState(0)
+  if (criteria !== previousCriteria) {
+    setPreviousCriteria(criteria)
+    setCursors([undefined])
+    setPage(0)
+    setSnapshot(new Date().toISOString())
+  }
   const allowed = can(jointId ? 'history.joint' : 'history.view')
   const history = useQuery({ queryKey: ['activity', filters, snapshot, cursors[page]], enabled: allowed, queryFn: () => listActivityHistory({ data: { ...filters, until: filters.until ?? snapshot, cursor: cursors[page] } }) })
+  const opened = operation ? history.data?.rows.find(row => row.id === operation) : undefined
   const columns = useMemo<ColDef<ActivityRow>[]>(() => [
     { field: 'createdAt', filter: ACTIVITY_SERVER_FILTER, filterParams: { buttons: [] }, headerName: 'Дата и время · МСК', width: 205, valueFormatter: ({ value }) => formatTime(value) },
     { field: 'actorName', filter: ACTIVITY_SERVER_FILTER, filterParams: { buttons: [] }, headerName: 'Автор', flex: 1, minWidth: 220, cellClass: 'font-medium' },
     { field: 'action', filter: ACTIVITY_SERVER_FILTER, filterParams: { buttons: [] }, headerName: 'Действие', flex: 1.4, minWidth: 260, valueGetter: ({ data }) => data ? activityActionLabel(data.action, data.area) : '' },
     { colId: 'details', headerName: 'Подробности', width: 145, minWidth: 145, resizable: false,
       cellRenderer: ({ data }: ICellRendererParams<ActivityRow>) => data ? <Button variant="ghost" size="sm" onClick={() => setOpened(data)}>Подробности</Button> : null },
-  ], [])
+  ], [update])
   function changeFilters(_field: ActivityFilterField, value: Partial<HistoryRequest>) {
-    setFilters(previous => ({ ...previous, ...value })); setSnapshot(new Date().toISOString()); setPage(0); setCursors([undefined]); setOpened(null)
+    const changed = Object.fromEntries(Object.entries(value).map(([key, item]) => [key, item ? String(item) : null]))
+    update({ ...changed, operation: null })
   }
   function refresh(reset = false) {
-    if (reset) setFilters({ jointId })
+    if (reset) {
+      update({ from: null, until: null, actorId: null, action: null, operation: null })
+      return
+    }
     setSnapshot(new Date().toISOString()); setPage(0); setCursors([undefined]); setOpened(null)
   }
   if (!allowed) return <p>Доступ к истории не предоставлен администратором.</p>
@@ -56,6 +78,6 @@ export function ActivityPanel({ embedded = false }: { embedded?: boolean }) {
         <div className="flex flex-wrap items-center gap-3"><Button variant="outline" size="sm" disabled={page === 0 || history.isFetching} onClick={() => { setPage(page - 1); setOpened(null) }}>Назад</Button><span className="text-sm text-slate-600">Страница {page + 1}</span><Button variant="outline" size="sm" disabled={!history.data?.nextCursor || history.isFetching} onClick={() => { setCursors(previous => [...previous.slice(0, page + 1), history.data!.nextCursor!]); setSnapshot(history.data!.until); setPage(page + 1); setOpened(null) }}>Далее</Button></div>
       </div>
     </div>
-    {opened ? <AccessDialog title={activityActionLabel(opened.action, opened.area)} description={`${formatTime(opened.createdAt)} МСК · ${opened.actorName}`} maxWidthClassName="max-w-4xl" onClose={() => setOpened(null)} footer={<Button variant="outline" onClick={() => setOpened(null)}>Закрыть</Button>}><ActivityDetails key={opened.id} operationId={opened.id} jointId={jointId} /></AccessDialog> : null}
+    {operation ? <AccessDialog title={opened ? activityActionLabel(opened.action, opened.area) : 'Подробности операции'} description={opened ? `${formatTime(opened.createdAt)} МСК · ${opened.actorName}` : undefined} maxWidthClassName="max-w-4xl" onClose={() => setOpened(null)} footer={<Button variant="outline" onClick={() => setOpened(null)}>Закрыть</Button>}><ActivityDetails key={operation} operationId={operation} jointId={jointId} /></AccessDialog> : null}
   </section>
 }

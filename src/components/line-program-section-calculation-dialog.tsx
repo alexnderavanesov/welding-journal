@@ -1,3 +1,4 @@
+import { useAppliedWorkspaceSearch } from '@/lib/use-search-history'
 import { useEffect, useRef, useState } from 'react'
 import { ChevronRight, Search, X } from 'lucide-react'
 import { LargeDialogShell } from './large-dialog-shell'
@@ -20,15 +21,17 @@ const SUPPORT_SECTION_EXPLANATIONS: Partial<Record<ProgramSectionMetric, string>
 type Props = {
   lines: ProgramSectionLine[]; totals: ProgramSectionSummary; context: string; initialMetric: ProgramSectionMetric; family?: 'supports'
   initialState?: ProgramSectionDialogState
+  onMetricChange?: (metric: ProgramSectionMetric) => void
   onClose: () => void; onOpenLine: (line: ProgramSectionLine, metric: ProgramSectionMetric, state: ProgramSectionDialogState) => void
 }
 
 /** The same compact snapshot as the header. No per-line requests until the user opens a line. */
-export function LineProgramSectionCalculationDialog({ lines, totals, context, initialMetric, initialState, onClose, onOpenLine, family }: Props) {
+export function LineProgramSectionCalculationDialog({ lines, totals, context, initialMetric, initialState, onClose, onOpenLine, family, onMetricChange }: Props) {
   const metrics = family === 'supports' ? { ...PROGRAM_SECTION_METRICS, common: 'УЗК · зачтено / нужно' } : PROGRAM_SECTION_METRICS
-  const [metric, setMetric] = useState(initialState?.metric ?? initialMetric)
+  const [localMetric, setMetric] = useState(initialState?.metric ?? initialMetric)
+  const metric = onMetricChange ? initialMetric : localMetric
   const [page, setPage] = useState(initialState?.page ?? 0)
-  const [search, setSearch] = useState(initialState?.search ?? '')
+  const [search, setSearch] = useAppliedWorkspaceSearch('totalsQ')
   const searchInput = useRef<HTMLInputElement>(null)
   const body = useRef<HTMLDivElement>(null)
   const closeButton = useRef<HTMLButtonElement>(null)
@@ -60,7 +63,7 @@ export function LineProgramSectionCalculationDialog({ lines, totals, context, in
       </header>
       <div ref={body} className="min-h-0 space-y-4 overflow-y-auto overscroll-contain p-5 sm:p-6">
         <div className="grid gap-4 sm:grid-cols-[minmax(0,1fr)_minmax(0,1fr)]">
-          <ProgramCalculationSelect label="Показатель" ariaLabel="Показатель общего расчёта" value={metric} onChange={value => { setMetric(value as ProgramSectionMetric); setPage(0) }}>
+          <ProgramCalculationSelect label="Показатель" ariaLabel="Показатель общего расчёта" value={metric} onChange={value => { (onMetricChange ?? setMetric)(value as ProgramSectionMetric); setPage(0) }}>
             {Object.entries(metrics).map(([key, label]) => <option key={key} value={key}>{label}</option>)}
           </ProgramCalculationSelect>
           <div className="min-w-0 rounded-xl bg-sky-50 px-4 py-3" data-testid="section-calculation-total"><p className="text-sm text-slate-600">{metrics[metric]}</p><p className="mt-1 text-2xl font-semibold tabular-nums text-sky-900">{value}</p>{breakdown(totals) ? <p className="mt-1 text-xs text-slate-600">{breakdown(totals)}</p> : null}</div>

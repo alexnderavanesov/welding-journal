@@ -1,4 +1,5 @@
-import { useMemo, useState } from 'react'
+import { useMemo, useRef, useState } from 'react'
+import { useWorkflowFormGuard } from '@/lib/use-workflow-draft-navigation'
 import { AlertTriangle, ArrowDown, ArrowUp, Check, Plus, Trash2, X } from 'lucide-react'
 import { LargeDialogShell } from '@/components/large-dialog-shell'
 import { OfficialityBadge } from '@/components/joint-meta'
@@ -43,6 +44,8 @@ export function RkExposureEditDialog({ editing, isSaving, onClose, onSave }: RkE
     : editing.record.rkResult
   const suggestNoDefects = isRejectedLnkDefectResult(currentResult)
   const [lines, setLines] = useState<RkExposureLine[]>(() => parseRkExposureDescription(currentDescription))
+  const initialLines = useRef(lines)
+  useWorkflowFormGuard(initialLines.current !== lines && JSON.stringify(initialLines.current) !== JSON.stringify(lines), isSaving)
   const [isConfirmingScheme, setIsConfirmingScheme] = useState(false)
   const diameter = getRkEffectiveDiameter(editing.record)
   const entry = getRkExposureDiameterEntry(settings.rkExposureTable, diameter)

@@ -59,3 +59,33 @@ it('allows same-section navigation and clean exits; native unloading protects un
   expect(clean.defaultPrevented).toBe(false)
   unmount()
 })
+
+it('protects changing line, revision or files within the scheme and preserves the joint overlay', async () => {
+  const blocked = vi.fn()
+  render(<LineSchemeNavigationGuard dirty inputDirty busy={false} uncertain={false} onBlocked={blocked} />)
+  const location = (search: Record<string, unknown>) => ({ pathname: '/line-schemes', search })
+  const current = location({ lineId: 7, revision: 'first' })
+  const next = (patch: Record<string, unknown>) => options().shouldBlockFn({ current, next: location({ ...current.search, ...patch }) })
+  for (const patch of [{ joint: 19 }, { joint: 19, editor: 19 }]) expect(await next(patch)).toBe(false)
+  expect(mocks.confirm).not.toHaveBeenCalled()
+  for (const patch of [{ sheet: 2 }, { schemeTab: 'dimensions' }]) expect(await next(patch)).toBe(true)
+  expect(blocked).toHaveBeenCalledWith('Сначала примените или отмените ввод.')
+  for (const patch of [{ revision: 'second' }, { lineId: 8 }, { schemeView: 'files' }]) {
+    mocks.confirm.mockResolvedValueOnce(false)
+    expect(await next(patch)).toBe(true)
+    mocks.confirm.mockResolvedValueOnce(true)
+    expect(await next(patch)).toBe(false)
+  }
+})
+
+it('opens the panel of a newly created dimension while protecting its sheet, revision and input', async () => {
+  render(<LineSchemeNavigationGuard dirty inputDirty inputTab="dimensions" busy={false} uncertain={false} onBlocked={vi.fn()} />)
+  const at = (schemeTab: string, sheet = 1, revision = 'first') => ({ pathname: '/line-schemes', search: { lineId: 7, schemeTab, sheet, revision } })
+  const current = at('annotations'), dimensions = at('dimensions')
+  expect(await options().shouldBlockFn({ current, next: dimensions })).toBe(false)
+  expect(await options().shouldBlockFn({ current: dimensions, next: current })).toBe(true)
+  expect(await options().shouldBlockFn({ current, next: at('dimensions', 2) })).toBe(true)
+  expect(mocks.confirm).not.toHaveBeenCalled()
+  expect(await options().shouldBlockFn({ current, next: at('dimensions', 1, 'other') })).toBe(true)
+  expect(mocks.confirm).toHaveBeenCalledOnce()
+})

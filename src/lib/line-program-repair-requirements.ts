@@ -71,7 +71,7 @@ export function getProgramRepairAssignmentIssues(row: Partial<WeldRow>, previous
     const value = normalizeControlAvailabilityStorageText(row[field])
     if (satisfiesProgramRepairRequirement(row, requirement)) return []
     if (previous && value === normalizeControlAvailabilityStorageText(previous[field])) return []
-    return [{ fieldKeys: [field], message: `${requirement.reason}. ${requirement.assignment ? `Установите «${labels[requirement.assignment]}»; изменить или снять унаследованное назначение нельзя.` : `Назначьте ${requirement.method}; снять или отменить обязательный метод нельзя.`}` }]
+    return [{ fieldKeys: [field], message: `${requirement.reason}. ${requirement.assignment ? `Установите для ${requirement.method} значение «${labels[requirement.assignment]}».` : `Назначьте ${requirement.method}; снять или отменить обязательный метод нельзя.`}` }]
   })
 }
 

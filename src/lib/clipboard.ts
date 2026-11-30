@@ -4,7 +4,11 @@ export async function writeDeferredTextToClipboard(text: Promise<string>): Promi
     const blob = text.then(value => new Blob([value], { type: 'text/plain' }))
     // Permission can fail before the browser consumes the deferred item.
     void blob.catch(() => {})
-    return navigator.clipboard.write([new ClipboardItem({ 'text/plain': blob })])
+    const write = navigator.clipboard.write([new ClipboardItem({ 'text/plain': blob })])
+    // A browser may replace a rejected item with a generic clipboard error.
+    // Observe the original server result as well, without delaying write().
+    await Promise.all([text, write])
+    return
   }
   return text.then(value => navigator.clipboard.writeText(value))
 }

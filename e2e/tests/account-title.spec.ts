@@ -32,6 +32,24 @@ test('administrator adds, changes and clears a title from the menu without chang
     }
     await open()
     await expect(dialog.getByLabel('Должность', { exact: true })).toHaveValue('')
+    const shared = new URL(page.url())
+    expect(shared.searchParams.get('user')).toBe((await read()).id)
+    expect(shared.searchParams.get('userView')).toBe('title')
+    await dialog.getByLabel('Должность', { exact: true }).fill('Черновик должности')
+    await page.evaluate(() => history.back())
+    const warning = page.getByRole('dialog', { name: 'Закрыть карточку пользователя?' })
+    await warning.getByRole('button', { name: 'Остаться' }).click()
+    await expect(dialog.getByLabel('Должность', { exact: true })).toHaveValue('Черновик должности')
+    const other = await context.newPage()
+    try {
+      await other.goto(shared.href)
+      await expect(other.getByRole('dialog', { name: 'Должность пользователя' }).getByLabel('Должность', { exact: true })).toHaveValue('')
+    } finally { await other.close() }
+    await page.evaluate(() => history.back())
+    await warning.getByRole('button', { name: 'Уйти без сохранения' }).click()
+    await expect(dialog).toHaveCount(0)
+    await page.goForward()
+    await expect(dialog.getByLabel('Должность', { exact: true })).toHaveValue('')
     for (const title of ['Инженер по сварке', 'Ведущий инженер', '']) {
       await dialog.getByLabel('Должность', { exact: true }).fill(title)
       await dialog.getByRole('button', { name: 'Сохранить должность', exact: true }).click()
@@ -43,6 +61,8 @@ test('administrator adds, changes and clears a title from the menu without chang
     }
     await dialog.getByLabel('Должность', { exact: true }).fill('Не сохранять')
     await dialog.getByRole('button', { name: 'Отмена', exact: true }).click()
+    await warning.getByRole('button', { name: 'Уйти без сохранения' }).click()
+    await expect(dialog).toHaveCount(0)
     expect((await read()).title).toBe('')
     await open()
     await dialog.getByLabel('Должность', { exact: true }).fill('Устаревший черновик')
@@ -61,9 +81,9 @@ test('administrator adds, changes and clears a title from the menu without chang
     await dialog.getByRole('button', { name: 'Сохранить должность', exact: true }).click()
     await expect(dialog).toHaveCount(0)
     expect(await read()).toMatchObject({ title: 'Инженер', permissions: ['lnk.view', 'welding.view'] })
-    const history = await withE2eDatabase(async db => (await db.query(`select c.changes from audit_changes c join audit_operations o on o.id=c.operation_id
+    const titleHistory = await withE2eDatabase(async db => (await db.query(`select c.changes from audit_changes c join audit_operations o on o.id=c.operation_id
       where c.entity_id=$1 and o.actor_name='Администратор должностей' and c.changes ? 'title' order by o.created_at`, [current.id])).rows)
-    expect(history.map(row => row.changes.title)).toEqual([
+    expect(titleHistory.map(row => row.changes.title)).toEqual([
       { before: '', after: 'Инженер по сварке' }, { before: 'Инженер по сварке', after: 'Ведущий инженер' },
       { before: 'Ведущий инженер', after: '' }, { before: 'Должность от владельца', after: 'Инженер' },
     ])

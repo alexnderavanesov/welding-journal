@@ -1,14 +1,17 @@
-import { beforeEach, expect, it, vi } from 'vitest'
+import { afterEach, beforeEach, expect, it, vi } from 'vitest'
 
 const { query, connect, end } = vi.hoisted(() => ({ query: vi.fn(), connect: vi.fn(), end: vi.fn() }))
 vi.mock('pg', () => ({ default: { Client: class { query = query; connect = connect; end = end } } }))
 
 beforeEach(() => {
+  vi.stubEnv('E2E_DATABASE_PROFILE', undefined)
   vi.resetModules()
   query.mockReset()
   connect.mockReset().mockResolvedValue(undefined)
   end.mockReset().mockResolvedValue(undefined)
 })
+
+afterEach(() => vi.unstubAllEnvs())
 
 it('preserves a pre-existing test database even when runner cleanup follows setup refusal', async () => {
   query.mockResolvedValue({ rows: [{ oid: 42 }] })

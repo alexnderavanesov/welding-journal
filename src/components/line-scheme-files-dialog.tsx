@@ -13,8 +13,8 @@ import { schemeError, type SchemeSession } from '@/lib/use-line-scheme-session'
 import { SchemeUploadRejected, uploadSchemePdf } from '@/lib/line-scheme-upload'
 import { changeLineSchemeRevision, updateLineSchemeRevisionNumber } from '@/server/line-schemes-api'
 
-export function LineSchemeFilesDialog({ line, session, initialFile, onFileHandled, onOpen, onClose }: {
-  line: SchemeLine; session: SchemeSession; initialFile?: File; onFileHandled: () => void; onOpen: (id: string) => void; onClose: () => void
+export function LineSchemeFilesDialog({ line, session, initialFile, onFileHandled, onOpen, onClose, onChanged }: {
+  line: Pick<SchemeLine, 'line' | 'projectTitle'>; onChanged?: () => void; session: SchemeSession; initialFile?: File; onFileHandled: () => void; onOpen: (id: string) => void; onClose: () => void
 }) {
   const { can } = useAccess(), { bundle, lease, opening, error, setError } = session
   const [busy, setBusy] = useState(''), [notice, setNotice] = useState(''), [progress, setProgress] = useState(0)
@@ -24,6 +24,7 @@ export function LineSchemeFilesDialog({ line, session, initialFile, onFileHandle
   const [retry, setRetry] = useState<(() => Promise<void>) | null>(null)
   const [confirmation, setConfirmation] = useState<{ title: string; name?: string; description: string; warning?: string; label: string; danger: boolean; run: () => void } | null>(null)
   const fileInput = useRef<HTMLInputElement>(null), uploadAbort = useRef<AbortController | null>(null), handled = useRef(false)
+  const confirmedClose = useRef(false)
   const alive = useRef(true), writeInFlight = useRef(false)
   const canWrite = !!bundle && lease.owned && !opening && !busy && !retry
   const canUpload = canWrite && !bundle.deleted && can('schemes.edit')
@@ -31,7 +32,7 @@ export function LineSchemeFilesDialog({ line, session, initialFile, onFileHandle
   const revisions = [...(bundle?.revisions ?? [])].sort((a, b) => Number(b.id === bundle?.activeRevisionId) - Number(a.id === bundle?.activeRevisionId) || b.createdAt.localeCompare(a.createdAt))
   function close() {
     if (busy) return
-    if (retry) setConfirmation({ title: 'Закрыть окно файлов?', description: 'Ответ об операции не получен. Сервер мог уже выполнить её; закрытие окна не отменит результат.', warning: 'Рекомендуем сначала нажать «Повторить операцию».', label: 'Закрыть окно', danger: false, run: onClose })
+    if (retry) setConfirmation({ title: 'Закрыть окно файлов?', description: 'Ответ об операции не получен. Сервер мог уже выполнить её; закрытие окна не отменит результат.', warning: 'Рекомендуем сначала нажать «Повторить операцию».', label: 'Закрыть окно', danger: false, run: () => { confirmedClose.current = true; onClose() } })
     else onClose()
   }
   const focus = useContainedDialogFocus(close, !!busy)
@@ -63,10 +64,11 @@ export function LineSchemeFilesDialog({ line, session, initialFile, onFileHandle
       const controller = new AbortController(); uploadAbort.current = controller
       try {
         const result = await uploadSchemePdf(file, data, setProgress, controller.signal)
+        onChanged?.()
         const next = await session.read(false)
         if (!alive.current) return
         session.apply(next); setError(''); setRetry(null); setPending(null); setNotice('Новый PDF стал основным. Точки на нём размещаются заново.')
-        if (openAfter && next.bundle?.revisions.some(item => item.id === result.revisionId)) onOpen(result.revisionId)
+        if (openAfter && next.bundle?.revisions.some(item => item.id === result.revisionId)) { confirmedClose.current = true; onOpen(result.revisionId) }
       } catch (reason) { if (alive.current) { setError(schemeError(reason)); setRetry(reason instanceof SchemeUploadRejected ? null : () => run) } }
       finally { writeInFlight.current = false; uploadAbort.current = null; if (alive.current) setBusy('') }
     }
@@ -88,6 +90,7 @@ export function LineSchemeFilesDialog({ line, session, initialFile, onFileHandle
       writeInFlight.current = true; setBusy('Сохраняем номер изменения…'); setError('')
       try {
         await updateLineSchemeRevisionNumber({ data, signal: AbortSignal.timeout(15_000) })
+        onChanged?.()
         const next = await session.read(false)
         if (!alive.current) return
         session.apply(next); setError(''); setRetry(null); setEditingNumber(null); setNotice('Номер изменения сохранён.')
@@ -104,6 +107,7 @@ export function LineSchemeFilesDialog({ line, session, initialFile, onFileHandle
       writeInFlight.current = true; setBusy(action === 'delete' ? 'Удаляем PDF…' : 'Меняем основную редакцию…'); setError('')
       try {
         await changeLineSchemeRevision({ data, signal: AbortSignal.timeout(15_000) })
+        onChanged?.()
         const next = await session.read(false)
         if (!alive.current) return
         session.apply(next); setError(''); setRetry(null); setNotice(action === 'delete' ? 'PDF и разметка этой редакции удалены. Стыки журнала сохранены.' : 'Редакция стала основной. Прежний основной PDF сохранён в архиве.')
@@ -116,7 +120,7 @@ export function LineSchemeFilesDialog({ line, session, initialFile, onFileHandle
       label: action === 'delete' ? 'Удалить PDF' : 'Сделать основной', danger: action === 'delete', run: () => void run() })
   }
   return <LargeDialogShell ariaLabel={`Файлы и архив линии ${line.line}`} maxWidthClassName="max-w-3xl" panelRadiusClassName="rounded-xl" panelClassName="overflow-hidden" overlayClassName="z-[80] bg-slate-950/30">
-    <LineSchemeNavigationGuard files dirty={!!pending || !!initialFile && !handled.current || !!editingNumber && editingNumber.value !== (bundle?.revisions.find(item => item.id === editingNumber.revisionId)?.changeNumber ?? '')} busy={!!busy} uncertain={!!retry} onBlocked={setError} />
+    <LineSchemeNavigationGuard confirmedClose={confirmedClose} files dirty={!!pending || !!initialFile && !handled.current || !!editingNumber && editingNumber.value !== (bundle?.revisions.find(item => item.id === editingNumber.revisionId)?.changeNumber ?? '')} busy={!!busy} uncertain={!!retry} onBlocked={setError} />
     <div ref={focus} className="flex min-h-0 flex-col">
       <header className="flex items-start gap-3 border-b border-slate-200 px-5 py-4"><div className="rounded-lg bg-sky-50 p-2 text-sky-700"><Archive size={20} /></div><div className="min-w-0 flex-1"><h2 className="font-semibold text-slate-800">Файлы и архив</h2><p className="truncate text-xs text-slate-500">{bundle?.line ?? line.line} · {bundle?.projectTitle ?? line.projectTitle}</p></div><Button variant="ghost" size="icon" disabled={!!busy} aria-label="Закрыть файлы" onClick={close}><X size={18} /></Button></header>
       <div className="min-h-0 space-y-4 overflow-y-auto p-5">

@@ -56,6 +56,7 @@ import {
   getPstoLineIdentityKey,
   hasPstoLifecycleData,
   normalizePstoLineIdentity,
+  type PstoLineIdentity,
   hasPrimaryLnkHistoryBeforePstoAssignment,
 } from '@/lib/psto-line-assignment'
 import { getPstoChainRoot, type ImportPstoLinePolicy } from './psto-chain-policy'
@@ -103,7 +104,7 @@ type BuildReportImportPreviewOptions = ReportImportPreviewValidationOptions & { 
 
 type BuildReportMassFillPreviewOptions = BuildReportImportPreviewOptions & {
   rows: WeldRow[]
-  pstoLinePolicies?: readonly ImportPstoLinePolicy[]
+  pstoLinePolicies?: readonly ImportPstoLinePolicy[] | ((targets: PstoLineIdentity[]) => Promise<ImportPstoLinePolicy[]>)
 }
 
 export async function buildReportImportPreview({
@@ -152,50 +153,12 @@ export async function buildReportImportPreview({
   }
 }
 
-export async function buildReportMassFillPreview({
-  activeReport,
-  file,
-  rows,
-  pstoLinePolicies = [],
-  checkStampsOnServer,
-  weldFormStampSelectOptions,
-  welderStamps,
-  welderStampSuspensions,
-}: BuildReportMassFillPreviewOptions): Promise<ReportImportPreview> {
-  return buildExistingRowsImportPreview({
-    mode: 'massFill',
-    activeReport,
-    file,
-    rows,
-    pstoLinePolicies,
-    checkStampsOnServer,
-    weldFormStampSelectOptions,
-    welderStamps,
-    welderStampSuspensions,
-  })
+export function buildReportMassFillPreview(options: BuildReportMassFillPreviewOptions) {
+  return buildExistingRowsImportPreview({ ...options, mode: 'massFill' })
 }
 
-export async function buildReportReplaceDataPreview({
-  activeReport,
-  file,
-  rows,
-  pstoLinePolicies = [],
-  checkStampsOnServer,
-  weldFormStampSelectOptions,
-  welderStamps,
-  welderStampSuspensions,
-}: BuildReportMassFillPreviewOptions): Promise<ReportImportPreview> {
-  return buildExistingRowsImportPreview({
-    mode: 'replaceData',
-    activeReport,
-    file,
-    rows,
-    pstoLinePolicies,
-    checkStampsOnServer,
-    weldFormStampSelectOptions,
-    welderStamps,
-    welderStampSuspensions,
-  })
+export function buildReportReplaceDataPreview(options: BuildReportMassFillPreviewOptions) {
+  return buildExistingRowsImportPreview({ ...options, mode: 'replaceData' })
 }
 
 async function buildExistingRowsImportPreview({
@@ -229,7 +192,6 @@ async function buildExistingRowsImportPreview({
     if (lineRows) lineRows.push(row)
     else rowsByLineKey.set(key, [row])
   }
-  const pstoPoliciesByLine = new Map(pstoLinePolicies.map(policy => [policy.key, policy]))
   const records: ReportImportRecord[] = []
   const validRecords: ReportImportRecord[] = []
   const validRecordRowNumbers: number[] = []
@@ -242,12 +204,38 @@ async function buildExistingRowsImportPreview({
   const systemIndexSettings = loadSystemIndexSettings()
   let skippedRows = parsed.skippedRows
 
-  parsed.dataRows.forEach((row, index) => {
-    const rowNumber = index + 2
-    if (isEmptyWorksheetRow(row)) return
-
+  const targets = new Map<string, PstoLineIdentity>()
+  const parsedRows = parsed.dataRows.flatMap((row, index) => {
+    if (isEmptyWorksheetRow(row)) return []
     const id = parseMassFillRowId(row[idColumnIndex])
-    const existingRow = id === null ? null : rowsById.get(id) ?? null
+    const existingRow = id === null ? undefined : rowsById.get(id)
+    const deleting = mode === 'replaceData' && deleteColumnIndex !== -1 && isDeleteRequested(row[deleteColumnIndex])
+    const updates: ReportImportRecord = { id: existingRow?.id }
+    const validationMessages: string[] = []
+    const validationFieldKeys = new Set<WeldFieldKey>()
+    if (existingRow && !deleting) {
+      fieldsByColumn.forEach((field, columnIndex) => {
+        if (!field || isExistingRowsFieldLocked(mode, activeReport, field, existingRow, preparationSettings)) return
+        try {
+          const value = parseImportCell(field, row[columnIndex])
+          if (mode === 'massFill' && emptyToNull(value) === null) return
+          if (mode === 'replaceData' && normalizePreviewValue(value) === normalizePreviewValue(existingRow[field.key as keyof WeldRow])) return
+          ;(updates as Record<string, unknown>)[field.key] = value
+        } catch (error) {
+          validationMessages.push(getImportErrorMessage(error))
+          validationFieldKeys.add(field.key as WeldFieldKey)
+        }
+      })
+      const target = normalizePstoLineIdentity({ ...existingRow, ...updates })
+      const key = getPstoLineIdentityKey(target)
+      if (target.line && key !== getPstoLineIdentityKey(existingRow)) targets.set(key, target)
+    }
+    return [{ rowNumber: index + 2, row, existingRow, deleting, updates, validationMessages, validationFieldKeys }]
+  })
+  const policies = typeof pstoLinePolicies === 'function'
+    ? (targets.size ? await pstoLinePolicies([...targets.values()]) : []) : pstoLinePolicies
+  const pstoPoliciesByLine = new Map(policies.map(policy => [policy.key, policy]))
+  parsedRows.forEach(({ rowNumber, row, existingRow, deleting, updates, validationMessages, validationFieldKeys }) => {
     if (!existingRow) {
       skippedRows += 1
       errors.push({
@@ -262,7 +250,7 @@ async function buildExistingRowsImportPreview({
       ? String(row[versionColumnIndex] ?? '').trim()
       : ''
 
-    if (mode === 'replaceData' && deleteColumnIndex !== -1 && isDeleteRequested(row[deleteColumnIndex])) {
+    if (deleting) {
       if (!isExpectedRowVersionCurrent(expectedRowVersion, existingRow.rowVersion)) {
         errors.push(buildStaleReplaceRowError(rowNumber, existingRow))
         return
@@ -275,22 +263,6 @@ async function buildExistingRowsImportPreview({
       expectedRowVersions.push({ id: existingRow.id, version: expectedRowVersion })
       return
     }
-
-    const updates: ReportImportRecord = { id: existingRow.id }
-    const validationMessages: string[] = []
-    const validationFieldKeys = new Set<WeldFieldKey>()
-    fieldsByColumn.forEach((field, columnIndex) => {
-      if (!field || isExistingRowsFieldLocked(mode, activeReport, field, existingRow, preparationSettings)) return
-      try {
-        const value = parseImportCell(field, row[columnIndex])
-        if (mode === 'massFill' && emptyToNull(value) === null) return
-        if (mode === 'replaceData' && normalizePreviewValue(value) === normalizePreviewValue(existingRow[field.key as keyof WeldRow])) return
-        ;(updates as Record<string, unknown>)[field.key] = value
-      } catch (error) {
-        validationMessages.push(getImportErrorMessage(error))
-        validationFieldKeys.add(field.key as WeldFieldKey)
-      }
-    })
 
     const changedKeys = Object.keys(updates).filter((key) => key !== 'id')
     const candidate = { ...existingRow, ...updates } as ReportImportRecord

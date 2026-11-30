@@ -219,15 +219,24 @@ test('200k ПСТО: paged current-cycle filters and sorting retain raw facts an
     // budget is independent of the 200k source, page length and repeat count.
     expect(statements.length).toBeLessThanOrEqual(18)
     expect(statements.every(statement => statement.rows !== null)).toBe(true)
-    const stateReads = statements.filter(statement => /^\s*with "inserted_state" as/i.test(statement.sql))
-    expect(stateReads).toHaveLength(1)
-    expect(stateReads[0]!.sql).toMatch(/on conflict \("id"\) do nothing/i)
     const boundaries = statements.filter(statement => /^(begin isolation level repeatable read read only|commit)$/i.test(statement.sql))
     expect(boundaries.map(statement => statement.sql.toLowerCase())).toEqual(['begin isolation level repeatable read read only', 'commit'])
-    expect(statements.filter(statement => !stateReads.includes(statement) && !boundaries.includes(statement))
+    expect(statements.filter(statement => !boundaries.includes(statement))
       .every(statement => /^\s*select\b/i.test(statement.sql))).toBe(true)
     const snapshot = statements.slice(statements.indexOf(boundaries[0]!)+1, -1)
-    expect(snapshot.every(statement => /^\s*select\b/i.test(statement.sql))).toBe(true)
+    // The fixture was published before measurement. Check its freshness before
+    // selection, then read visible chain links from the card snapshot.
+    const publicationReads = statements.filter(statement => statement.table === 'dispatcher_task_index_state')
+    expect(publicationReads).toHaveLength(2)
+    expect(statements.indexOf(publicationReads[0]!)).toBeLessThan(statements.indexOf(boundaries[0]!))
+    expect(snapshot).toContain(publicationReads[1])
+    for (const read of publicationReads) {
+      expect(read.rows).toBe(1)
+      expect(read.sql).toMatch(/where "dispatcher_task_index_state"\."id" = \$\d+/i)
+      expect(read.sql).toMatch(/"source_revision"/)
+      expect(read.sql).toMatch(/"computed_revision"/)
+      expect(read.sql).not.toMatch(/"welder_stamp_expiry_tasks"|"duplicate_keys"/)
+    }
 
     // Inspect database-returned rows, not just the final JavaScript slice.
     // Derived/global hydration would fail even if the returned page looked right.

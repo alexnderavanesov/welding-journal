@@ -134,6 +134,13 @@ async function create(page: Page, code: string, groups: string[]) {
   await expect.poll(async () => Boolean(await saved(code))).toBe(true)
 }
 
+async function discardStampDraft(page: Page) {
+  await page.keyboard.press('Escape')
+  const confirmation = page.getByRole('dialog', { name: 'Закрыть без сохранения?', exact: true })
+  await confirmation.getByRole('button', { name: 'Закрыть без сохранения', exact: true }).click()
+  await expect(page.getByRole('dialog')).toHaveCount(0)
+}
+
 test('реальный ввод НАКС/ДЛС: 1/2/3 группы, способы, открытие конкретного допуска, ПКМ, отмена, повторное сохранение', async ({ page }) => {
   test.setTimeout(120_000)
   const errors: string[] = [], calls: string[] = []
@@ -169,7 +176,7 @@ test('реальный ввод НАКС/ДЛС: 1/2/3 группы, спосо�
     await expect(dls.getByLabel('Номер ДЛС', { exact: true })).toHaveValue(`ДЛС-${code}`)
     for (const group of groups) await expect(dls.getByRole('button', { name: group, exact: true })).toHaveAttribute('aria-pressed', 'true')
     await dls.getByLabel('Примечание', { exact: true }).fill('Не сохранять')
-    await page.keyboard.press('Escape')
+    await discardStampDraft(page)
     expect(await saved(code)).toEqual(before)
     await edits.first().locator('xpath=ancestor::div[@class][2]').click({ button: 'right' })
     await page.getByText('Редактировать допуск', { exact: true }).click()
@@ -197,7 +204,7 @@ test('реальный ввод НАКС/ДЛС: 1/2/3 группы, спосо�
   await stampInput.fill('NEW1')
   await expect(stampInput).toHaveValue('NEW1')
   await expect(suggestionDialog.getByRole('listbox')).toHaveCount(0)
-  await page.keyboard.press('Escape')
+  await discardStampDraft(page)
   await expect(suggestionDialog).toBeHidden()
   // A previous navigation may already have reached networkidle while a later
   // save is still refreshing tasks. Focus intentionally coalesces with that
@@ -244,7 +251,7 @@ test('ошибка сети сохраняет черновик; пять одн
     expect(await withE2eDatabase(async db => (await db.query('select count(*)::int n from welder_stamps where naks_stamp=$1', ['EPA5'])).rows[0].n)).toBe(1)
   } finally { await Promise.all(clients.map(client => client.dispose())) }
   await page.unroute('**/_serverFn/**')
-  await page.keyboard.press('Escape')
+  await discardStampDraft(page)
   await page.reload()
-  await expect(page.getByText('Пять пользователей', { exact: true })).toBeVisible()
+  await expect(page.getByRole('heading', { name: 'Пять пользователей', exact: true })).toBeVisible()
 })

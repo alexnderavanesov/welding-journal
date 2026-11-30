@@ -1,7 +1,10 @@
+import {useWorkspaceNavigation, useWorkspaceParam} from '@/lib/workspace-navigation'
+import {useWorkspaceFormGuard} from '@/lib/use-workspace-form-navigation'
 import { PARTICIPANT_CATEGORY_LABELS, PARTICIPANT_FIELDS, PARTICIPANT_KINDS, isParticipantField, getParticipantTemplateIssues, normalizeParticipantKinds } from '@/lib/document-template-participants'
 import { Checkbox } from '@/components/ui/checkbox'
 import { useSettingsDirty } from './settings-draft'
 import { useConfirmAction } from '@/lib/confirm-action-context'
+import { isCopyShortcut, isPasteShortcut } from '@/lib/copy-shortcut'
 import { userStorage, scopedStorageKey } from '@/lib/user-storage'
 import { Select } from '@/components/ui/select'
 import { useCallback, useEffect, useMemo, useState, type MouseEvent as ReactMouseEvent } from 'react'
@@ -505,16 +508,31 @@ export function DocumentTemplateBuilder({ template, onClose, onSave }: DocumentT
   const confirm = useConfirmAction()
   const isSystemTemplate = isSystemDocumentTemplateId(template.id)
   const [preview, setPreview] = useState<DocumentTemplateWorkbookPreview | null>(null)
-  const [draft, setDraft] = useState<DocumentTemplateConstructorConfig>(() => getInitialDraft(template))
+  const { params, update } = useWorkspaceNavigation()
+  const selectedSheet = params.get('sheet')
+  const knownSheets = preview?.sheetNames ?? template.sheetNames
+  const sheet = selectedSheet && knownSheets?.includes(selectedSheet) ? selectedSheet : getInitialDraft(template).sheetName
+  const draftForSheet = (name: string) => {
+    const original = getInitialDraft(template)
+    return name && name !== original.sheetName ? { ...original, sheetName: name, repeatRow: undefined, repeatRowEnd: undefined, repeatMode: 'rows' as const, repeatGroupBy: undefined, bindings: [] } : original
+  }
+  const [draft, setDraft] = useState<DocumentTemplateConstructorConfig>(() => draftForSheet(sheet))
+  const [viewedSheet, setViewedSheet] = useState(sheet)
   const [selectedCell, setSelectedCell] = useState(template.constructorConfig?.bindings[0]?.cell ?? '')
-  const [activeTab, setActiveTab] = useState<'content' | 'name'>('content')
+  if (viewedSheet !== sheet) {
+    setViewedSheet(sheet)
+    setDraft(draftForSheet(sheet))
+    setSelectedCell('')
+  }
+  const [activeTab, setActiveTab] = useWorkspaceParam('builderTab', isSystemTemplate ? ['content'] as const : ['content', 'name'] as const, 'content')
   const [isLoading, setIsLoading] = useState(true)
   const [isSaving, setIsSaving] = useState(false)
   const isDirty = JSON.stringify(draft) !== JSON.stringify(getInitialDraft(template))
+  const approveClose = useWorkspaceFormGuard(isDirty, isSaving, ['tab','group','template','profile','panel','sheet'])
   useSettingsDirty('templates.constructor', isDirty, isSaving)
   const requestClose = async () => {
     if (isSaving) return
-    if (!isDirty || await confirm({ title: 'Закрыть конструктор?', description: 'Несохранённые изменения будут потеряны.', confirmLabel: 'Закрыть без сохранения', cancelLabel: 'Остаться', tone: 'warning' })) onClose()
+    if (!isDirty || await confirm({ title: 'Закрыть конструктор?', description: 'Несохранённые изменения будут потеряны.', confirmLabel: 'Закрыть без сохранения', cancelLabel: 'Остаться', tone: 'warning' })) { approveClose(); onClose() }
   }
   const [error, setError] = useState<string | null>(null)
   const [cellContextMenu, setCellContextMenu] = useState<ContextActionMenuState>(null)
@@ -767,7 +785,7 @@ export function DocumentTemplateBuilder({ template, onClose, onSave }: DocumentT
   useEffect(() => {
     if (activeTab !== 'content') return
     const handleClipboardShortcut = (event: KeyboardEvent) => {
-      if ((!event.ctrlKey && !event.metaKey) || event.altKey) return
+      if (!event.ctrlKey && !event.metaKey) return
       const target = event.target
       if (
         target instanceof HTMLElement
@@ -779,17 +797,16 @@ export function DocumentTemplateBuilder({ template, onClose, onSave }: DocumentT
         )
       ) return
 
-      const key = event.key.toLowerCase()
-      if (key === 'c' && storedBinding) {
+      if (isCopyShortcut(event) && storedBinding) {
         event.preventDefault()
-        copyCellBinding(storedBinding)
+        if (!event.repeat) copyCellBinding(storedBinding)
         return
       }
-      if (key !== 'v' || !selectedCell) return
+      if (!isPasteShortcut(event) || !selectedCell) return
       const clipboard = readCurrentCellClipboard()
       if (!clipboard) return
       event.preventDefault()
-      pasteCellBinding(selectedCell, clipboard)
+      if (!event.repeat) pasteCellBinding(selectedCell, clipboard)
     }
     window.addEventListener('keydown', handleClipboardShortcut)
     return () => window.removeEventListener('keydown', handleClipboardShortcut)
@@ -945,7 +962,7 @@ export function DocumentTemplateBuilder({ template, onClose, onSave }: DocumentT
     setIsSaving(true)
     setError(null)
     try {
-      if (await onSave(draft)) onClose()
+      if (await onSave(draft)) { approveClose(); onClose() }
     } catch (reason) {
       setError(reason instanceof Error ? reason.message : 'Не удалось сохранить настройки конструктора.')
     } finally {
@@ -1010,18 +1027,7 @@ export function DocumentTemplateBuilder({ template, onClose, onSave }: DocumentT
             <Select
               aria-label="Лист шаблона"
               value={draft.sheetName}
-              onChange={(event) => {
-                setSelectedCell('')
-                setDraft((current) => ({
-                  ...current,
-                  sheetName: event.target.value,
-                  repeatRow: undefined,
-                  repeatRowEnd: undefined,
-                  repeatMode: 'rows',
-                  repeatGroupBy: undefined,
-                  bindings: [],
-                }))
-              }}
+              onChange={event => update({ sheet: event.target.value })}
               className="h-9 w-auto min-w-24 max-w-full shrink-0 rounded-md border-slate-300 py-1 text-sm sm:max-w-sm"
             >
               {(preview?.sheetNames ?? template.sheetNames ?? []).map((sheetName) => (

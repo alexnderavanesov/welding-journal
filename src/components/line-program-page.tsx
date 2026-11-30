@@ -1,3 +1,7 @@
+import { useSearchHistory } from '@/lib/use-search-history'
+import { useWorkspaceGridFilters } from '@/lib/use-workspace-grid-filters'
+import { programLocationPatch } from '@/lib/line-program-location'
+import { useWorkspaceNavigation } from '@/lib/workspace-navigation'
 import { LineProgramDeleteDialog } from './line-program-delete-dialog'
 import { useAccess } from '@/lib/security-context'
 import type { FilterChangedEvent, GridApi } from 'ag-grid-community'
@@ -28,13 +32,16 @@ import { findLineProgram, getLineProgramPage, getLineProgramSection } from '@/se
 import { useStableEventCallback } from '@/lib/use-stable-event-callback'
 import { LineProgramReports, type LineProgramReportsHandle } from './line-program-reports'
 import { LineProgramSectionCalculationDialog, type ProgramSectionDialogState } from './line-program-section-calculation-dialog'
-import { summarizeProgramSection, programSectionMetricSelection, type ProgramSectionMetric } from '@/lib/line-program-section-summary'
+import { PROGRAM_SECTION_METRICS, summarizeProgramSection, programSectionMetricSelection, type ProgramSectionMetric } from '@/lib/line-program-section-summary'
 
 type Props = { onOpenReportRows?: ProgramReportNavigation; navigationRequest?: PercentageLineNavigationRequest | null; onNavigationHandled?: (id: number, outcome: PercentageLineNavigationOutcome) => void }
 type Program = LineProgramRecord & { overview?: LineProgramOverview }
 const EMPTY_PROGRAMS: Program[] = []
 type Filter = 'all' | 'common' | 'pvk' | 'missing' | 'reduction' | 'excess' | 'additional' | 'configuration'
 const filterNames: Record<Filter, string> = { all: 'Все линии', common: PROGRAM_DEMAND_LABELS.common, pvk: 'ПВК', missing: 'Есть НК к назначению', reduction: 'Есть возможное сокращение', excess: 'Есть лишний контроль', additional: 'Есть дополнительные стыки', configuration: 'Нужна настройка программы линии' }
+const tabNames: LineProgramTab[] = ['lines', 'full', 'percentage', 'supports']
+const emptyLine: LineProgramSaveRequest = { projectTitle: '', subtitleCode: '', line: '', category: null, groupName: null, weldControlPercent: null, pvkControlPercent: null }
+const clearLineFocus = { lineId: null, lineView: null, ...programLocationPatch(), view: null, metric: null, panel: null, report: null, reportSelection: null, reportLine: null, reportStamp: null, totalsQ: null }
 const programTab = (line: LineProgramRecord): LineProgramTab => line.family === 'supports' ? 'supports' : line.configurationIssue || line.weldControlPercent == null ? 'lines' : line.weldControlPercent === 100 ? 'full' : 'percentage'
 function matches(line: Program, filter: Filter) {
   const o = line.overview
@@ -54,30 +61,43 @@ export function LineProgramPage(props: Props) {
 
 function LineProgramContent({ navigationRequest, onNavigationHandled, onOpenReportRows }: Props) {
   const { can } = useAccess()
+  const canEdit = can('lines.edit')
   const [deleting, setDeleting] = useState<LineProgramRecord | null>(null)
   const [overviewApi, setOverviewApi] = useState<GridApi | null>(null)
   const rootRef = useRef<HTMLDivElement>(null)
   useProgramStickyHeaders(rootRef)
   const reportNavigationHandled = useStableEventCallback(onNavigationHandled)
-  const [tab, setTab] = useState<LineProgramTab>('lines')
-  const [search, setSearch] = useState('')
+  const { params, update } = useWorkspaceNavigation()
+  const tab = tabNames.find(value => value === params.get('tab')) ?? 'lines'
+  const search = (params.get('q') ?? '').slice(0, 200)
+  const searchHistory = useSearchHistory(search)
+  const focusId = Number(params.get('lineId'))
+  const urlFocus = Number.isSafeInteger(focusId) && focusId > 0 ? focusId : null
+  const setSearch = (value: string) => {
+    update({ q: value.slice(0, 200) || null, ...clearLineFocus }, { replace: searchHistory.replace(value) })
+  }
   const debouncedSearch = useDebouncedValue(search, 250)
-  const [filter, setFilter] = useState<Filter>('all')
+  const filterKey = params.get('filter')
+  const filter: Filter = filterKey && Object.hasOwn(filterNames, filterKey) ? filterKey as Filter : 'all'
   const [page, setPage] = useState(0)
   const [gridView, setGridView] = useState<{ source: Program[]; rows: Program[] } | null>(null)
   const [expanded, setExpanded] = useState(new Map<number, Program>())
-  const [editing, setEditing] = useState<(LineProgramSaveRequest & Partial<Pick<LineProgramRecord, 'family' | 'inheritedWeldControlPercent' | 'inheritedPvkControlPercent'>>) | null>(null)
+  const [localEditor, setEditing] = useState<(LineProgramSaveRequest & Partial<Pick<LineProgramRecord, 'family' | 'inheritedWeldControlPercent' | 'inheritedPvkControlPercent'>>) | null>(null)
+  const editing = canEdit && params.get('panel') === 'new-line' && tab === 'lines' ? emptyLine : canEdit && localEditor?.id ? localEditor : null
   const editingFilters = useRef<ReturnType<GridApi['getFilterModel']>>({})
   const edit = (value: LineProgramSaveRequest) => {
     editingFilters.current = structuredClone(overviewApi?.getFilterModel() ?? {})
-    setEditing(value)
+    if (value.id) setEditing(value)
+    else update({ panel: 'new-line' })
   }
   const [target, setTarget] = useState<{ id: number; selection: ProgramSelection } | null>(null)
   const [revealTarget, setRevealTarget] = useState<{ line: LineProgramRecord; filters: ReturnType<GridApi['getFilterModel']> } | null>(null)
   const [revealNotice, setRevealNotice] = useState('')
   const cancelledReveal = useRef<typeof revealTarget>(null)
   const [command, setCommand] = useState<{ lineId: number; value: ProgramScopeCommand } | null>(null)
-  const [sectionMetric, setSectionMetric] = useState<ProgramSectionMetric | null>(null)
+  const metricKey = params.get('metric')
+  const sectionMetric: ProgramSectionMetric | null = params.get('view') !== 'totals' ? null : metricKey && Object.hasOwn(PROGRAM_SECTION_METRICS, metricKey) ? metricKey as ProgramSectionMetric : 'common'
+  const setSectionMetric = (metric: ProgramSectionMetric | null) => update({ view: metric ? 'totals' : null, metric, lineView: null, ...(!metric ? { totalsQ: null } : {}) })
   const [sectionReturn, setSectionReturn] = useState<{ lineId: number; state: ProgramSectionDialogState } | null>(null)
   const openSectionCalculation = (metric: ProgramSectionMetric) => { setSectionReturn(null); setSectionMetric(metric) }
   const reports = useRef<LineProgramReportsHandle>(null)
@@ -105,6 +125,7 @@ function LineProgramContent({ navigationRequest, onNavigationHandled, onOpenRepo
   // Never let a late response or debounce placeholder become a different search.
   // The full snapshot alone feeds derived filters, section totals and exports.
   const summaryReady = searchReady && hasCachedSection && !query.error
+  useWorkspaceGridFilters(overviewApi, 'gridFilters', summaryReady)
   const pageBehind = !!pageQuery.data && (pageQuery.data.revision ?? 0) < latestPageRevision
   const pageReady = searchReady && !!pageQuery.data && !pageBehind && !pageQuery.error
   const lines = summaryReady ? query.data!.rows : EMPTY_PROGRAMS
@@ -202,20 +223,42 @@ function LineProgramContent({ navigationRequest, onNavigationHandled, onOpenRepo
       }
     }
   }, [revealTarget, overviewApi, searchReady, summaryReady, pageReady, pageQuery.isFetching, visible])
-  const choose = (line: Program, selection?: ProgramSelection, reveal = false, filters?: ReturnType<GridApi['getFilterModel']>) => {
+  const previousFocus = useRef<number | null>(null)
+  const restoringFocus = useRef(false)
+  const choose = (line: Program, selection?: ProgramSelection, reveal = false, filters?: ReturnType<GridApi['getFilterModel']>, patch?: Record<string, string | null>) => {
+    if (!restoringFocus.current) {
+      previousFocus.current = line.id
+      update({ lineId: String(line.id), lineView: null, ...programLocationPatch(selection), ...patch })
+    }
     setCommand(null)
     setRevealTarget(reveal ? { line, filters: structuredClone(filters ?? overviewApi?.getFilterModel() ?? {}) } : null)
     setExpanded(previous => new Map(previous).set(line.id, line)); setTarget(selection ? { id: line.id, selection } : null)
   }
+  useEffect(() => {
+    const previous = previousFocus.current
+    if (previous === urlFocus) return
+    if (urlFocus) {
+      const row = (summaryReady ? lines : candidates).find(item => item.id === urlFocus)
+      if (!row) return
+      restoringFocus.current = true
+      choose(row, undefined, true)
+      restoringFocus.current = false
+    } else if (previous !== null) {
+      setExpanded(current => { const next = new Map(current); next.delete(previous); return next })
+      setTarget(null); setRevealTarget(null)
+    }
+    previousFocus.current = urlFocus
+  }, [urlFocus, lines, candidates, summaryReady, params])
   const collapseAll = () => { setExpanded(new Map()); setCommand(null); setRevealTarget(null) }
   const toggle = (line: Program) => {
     if (!expanded.has(line.id)) { choose(line); return }
+    if (urlFocus === line.id) { previousFocus.current = null; update({ ...clearLineFocus }) }
     setExpanded(previous => { const next = new Map(previous); next.delete(line.id); return next })
     setRevealTarget(current => current?.line.id === line.id ? null : current)
     setCommand(current => current?.lineId === line.id ? null : current)
   }
   const requestCommand = (line: Program, action: ProgramScopeCommand['action'], selection: ProgramSelection = { slice: 'all' }, explain = false) => {
-    choose(line, undefined, true)
+    choose(line, undefined, true, undefined, { lineView: action, view: null, metric: null, ...programLocationPatch(selection), explain: explain ? '1' : null })
     setCommand({ lineId: line.id, value: { action, selection, explain } })
   }
   useEffect(() => {
@@ -226,19 +269,19 @@ function LineProgramContent({ navigationRequest, onNavigationHandled, onOpenRepo
       if (!active) return
       if (line) {
         setCommand(null)
-        setTab(programTab(line))
-        setSearch(line.line); setPage(0); setFilter('all')
+        setPage(0)
         // A joint target always opens the saved overview. Assignments are an
         // explicit action inside that overview, never a navigation side effect.
         choose(line, navigationRequest.jointId
           ? { slice: 'all', focusedJoint: navigationRequest.jointId, reveal: navigationRequest.id }
-          : { stamp: navigationRequest.stamp || undefined, kind: navigationRequest.action === 'open-line' ? undefined : navigationRequest.demandKind ?? 'common', slice: 'all' }, true)
+          : { stamp: navigationRequest.stamp || undefined, kind: navigationRequest.action === 'open-line' ? undefined : navigationRequest.demandKind ?? 'common', slice: 'all' }, true, undefined, { tab: programTab(line), q: line.line, filter: null, view: null, metric: null })
       }
       reportNavigationHandled(navigationRequest.id, line ? 'opened' : 'stale')
     }).catch(() => { if (active) reportNavigationHandled(navigationRequest.id, 'stale') })
     return () => { active = false }
   }, [navigationRequest, reportNavigationHandled])
-  const totals = summarizeProgramSection(lines)
+  const totals = useMemo(() => summarizeProgramSection(lines), [lines])
+  const missingFocusedLine = useMemo(() => !!urlFocus && summaryReady && !lines.some(line => line.id === urlFocus), [lines, urlFocus, summaryReady])
   const sectionContext = `${tab === 'lines' ? 'Все линии' : tab === 'full' ? '100%-ные линии' : tab === 'supports' ? 'Опоры' : 'Процентные линии'}${debouncedSearch.trim() ? ` · поиск: ${debouncedSearch.trim()}` : ''}`
   const filterName = tab === 'supports' && filter === 'common' ? SUPPORT_PROGRAM_DEMAND_LABELS.common : filterNames[filter]
   const reportContext = `${sectionContext} · ${filterName}`
@@ -250,22 +293,22 @@ function LineProgramContent({ navigationRequest, onNavigationHandled, onOpenRepo
     const members = new Set(filtered.map(line => line.id))
     return gridView?.source === visible ? gridView.rows.filter(line => members.has(line.id)).map(line => line.id) : []
   }, [gridView, visible, filtered])
-  const selectFilter = (next: Filter) => { setFilter(next); setPage(0); collapseAll() }
+  const selectFilter = (next: Filter) => { update({ ...clearLineFocus, filter: next === 'all' ? null : next }); setPage(0); collapseAll() }
   const openSectionMenu = (event: ProgramScopeMenuEvent) => scopeMenu.openSection(event, {
     description: sectionContext, onSelect: selectFilter, onCalculation: summaryReady ? openSectionCalculation : undefined,
     report: reportDisabled ? undefined : { ids: reportIds, context: reportContext },
   })
   return <div ref={rootRef} className="min-w-0 space-y-3 pb-4 lg:pb-6" data-testid="line-program" onContextMenu={openSectionMenu} onKeyDown={openSectionMenu}>
     <LineProgramReports family={tab === 'supports' ? 'supports' : undefined} ref={reports} ids={reportIds} context={reportContext} disabled={reportDisabled}>{summaryReady ? <Button variant="ghost" size="sm" className="h-10 gap-2" aria-label="Расчёт итогов раздела" aria-haspopup="dialog" disabled={query.isFetching} onClick={() => openSectionCalculation('common')}><Calculator className="h-4 w-4" />Расчёт итогов</Button> : null}</LineProgramReports>
-    <div data-testid="line-program-toolbar" className="relative flex flex-wrap items-center justify-between gap-2 border-b border-slate-200 bg-white py-1.5"><div className="flex max-w-full gap-1 overflow-x-auto rounded-md border border-slate-200 bg-white p-1">{([['lines', 'Все линии'], ['full', '100%-ные линии'], ['percentage', 'Процентные линии'], ['supports', 'Опоры']] as const).map(([key, label]) => <button type="button" key={key} aria-pressed={tab === key} className={`whitespace-nowrap rounded px-3 py-1.5 text-sm font-medium focus-visible:outline focus-visible:outline-2 focus-visible:outline-sky-500 ${tab === key ? 'bg-sky-50 text-sky-800' : 'text-slate-500 hover:bg-slate-50 hover:text-slate-900'}`} onClick={() => { setTab(key); setPage(0); collapseAll(); setFilter('all') }}>{label}</button>)}</div>
+    <div data-testid="line-program-toolbar" className="relative flex flex-wrap items-center justify-between gap-2 border-b border-slate-200 bg-white py-1.5"><div className="flex max-w-full gap-1 overflow-x-auto rounded-md border border-slate-200 bg-white p-1">{([['lines', 'Все линии'], ['full', '100%-ные линии'], ['percentage', 'Процентные линии'], ['supports', 'Опоры']] as const).map(([key, label]) => <button type="button" key={key} aria-pressed={tab === key} className={`whitespace-nowrap rounded px-3 py-1.5 text-sm font-medium focus-visible:outline focus-visible:outline-2 focus-visible:outline-sky-500 ${tab === key ? 'bg-sky-50 text-sky-800' : 'text-slate-500 hover:bg-slate-50 hover:text-slate-900'}`} onClick={tab === key ? undefined : () => { update({ ...clearLineFocus, tab: key, filter: null }); setPage(0); collapseAll() }}>{label}</button>)}</div>
       <div className={`flex min-w-0 flex-1 items-center justify-end gap-2 ${filter === 'all' ? 'basis-[28rem]' : 'basis-[44rem]'}`}>
-        {tab === 'lines' ? <Button className="shrink-0 gap-2" onClick={() => edit({ projectTitle: '', subtitleCode: '', line: '', category: null, groupName: null, weldControlPercent: null, pvkControlPercent: null })}><Plus className="h-4 w-4" />Новая линия</Button> : null}
+        {tab === 'lines' && canEdit ? <Button className="shrink-0 gap-2" onClick={() => edit({ projectTitle: '', subtitleCode: '', line: '', category: null, groupName: null, weldControlPercent: null, pvkControlPercent: null })}><Plus className="h-4 w-4" />Новая линия</Button> : null}
         <div className="flex min-w-0 flex-1 items-center gap-2">
           {filter !== 'all' ? <div data-testid="line-program-filter" role="group" aria-label={filteredDescription} title={filteredDescription} className="flex h-10 min-w-0 max-w-[55%] items-center gap-1.5 rounded-md border border-sky-200 bg-sky-50 pl-2.5 pr-1 text-xs text-sky-800">
             <ListFilter aria-hidden="true" className="h-3.5 w-3.5 shrink-0" /><span className="truncate font-medium">{filterName}</span><span className="shrink-0 rounded bg-white/80 px-1.5 py-0.5 font-semibold tabular-nums" aria-label={filteredCountLabel}>{filteredCount}</span>
             <button type="button" aria-label="Сбросить фильтр" title="Сбросить фильтр" className="flex h-7 w-7 shrink-0 items-center justify-center rounded-md text-sky-600 hover:bg-sky-100 hover:text-sky-900 focus-visible:outline focus-visible:outline-2 focus-visible:outline-sky-500" onClick={() => selectFilter('all')}><X aria-hidden="true" className="h-3.5 w-3.5" /></button>
           </div> : null}
-          <div className="relative min-w-0 flex-1"><Search className="pointer-events-none absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-slate-400" /><Input className="h-10 bg-white pl-9 pr-9" aria-label="Поиск программы линий" placeholder="Линия, проект, шифр или клеймо" value={search} onChange={event => { setSearch(event.target.value); setPage(0); collapseAll() }} />{search ? <button type="button" aria-label="Очистить поиск линий" className="absolute right-1 top-1/2 flex h-8 w-8 -translate-y-1/2 items-center justify-center rounded text-slate-600 hover:bg-slate-100 focus-visible:outline focus-visible:outline-2 focus-visible:outline-sky-500" onClick={() => { setSearch(''); setPage(0); setRevealTarget(null) }}><X className="h-4 w-4" /></button> : null}</div><ProgramViewSettings api={overviewApi} />
+          <div className="relative min-w-0 flex-1"><Search className="pointer-events-none absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-slate-400" /><Input className="h-10 bg-white pl-9 pr-9" aria-label="Поиск программы линий" placeholder="Линия, проект, шифр или клеймо" value={search} onBlur={searchHistory.finish} onChange={event => { setSearch(event.target.value); setPage(0); collapseAll() }} />{search ? <button type="button" aria-label="Очистить поиск линий" className="absolute right-1 top-1/2 flex h-8 w-8 -translate-y-1/2 items-center justify-center rounded text-slate-600 hover:bg-slate-100 focus-visible:outline focus-visible:outline-2 focus-visible:outline-sky-500" onClick={() => { setSearch(''); setPage(0); setRevealTarget(null) }}><X className="h-4 w-4" /></button> : null}</div><ProgramViewSettings api={overviewApi} />
         </div>
       </div>
     </div>
@@ -277,21 +320,23 @@ function LineProgramContent({ navigationRequest, onNavigationHandled, onOpenRepo
         {totals.issues ? <button type="button" data-section-metric="configuration" className="flex min-h-20 min-w-0 flex-col justify-between rounded-lg border border-amber-200 bg-amber-50/40 px-3 py-2 text-left text-sm font-medium leading-[18px] text-amber-800 hover:bg-amber-50 focus-visible:outline focus-visible:outline-2 focus-visible:outline-amber-500" onClick={() => selectFilter('configuration')}>Нужна настройка: {totals.issues}<span className="text-sm font-normal leading-[18px] text-amber-700">СП-01</span></button> : null}
       </div>
     </div> : null}
+    {missingFocusedLine ? <p role="status">Линия не найдена в выбранной вкладке и отборе.</p> : null}
     {revealNotice ? <p role="status" className="text-xs text-slate-600">{revealNotice}</p> : null}
+    {missingFocusedLine ? <p role="status" className="px-3 py-2 text-sm text-slate-600">Выбранная линия недоступна в этом разделе или отборе.</p> : null}
     {sectionReturn && !sectionMetric ? <Button variant="outline" onClick={() => setSectionMetric(sectionReturn.state.metric)}>Вернуться к итогам раздела</Button> : null}
-    {sectionMetric && summaryReady ? <LineProgramSectionCalculationDialog family={tab === 'supports' ? 'supports' : undefined} lines={lines} totals={totals} context={sectionContext} initialMetric={sectionMetric} initialState={sectionReturn?.state} onClose={() => { setSectionMetric(null); setSectionReturn(null) }} onOpenLine={(line, metric, state) => { setSectionMetric(null); setSectionReturn({ lineId: line.id, state }); requestCommand(line, 'calculation', programSectionMetricSelection(metric), true) }} /> : null}
+    {sectionMetric && summaryReady ? <LineProgramSectionCalculationDialog family={tab === 'supports' ? 'supports' : undefined} lines={lines} totals={totals} context={sectionContext} initialMetric={sectionMetric} initialState={sectionReturn?.state} onMetricChange={setSectionMetric} onClose={() => { setSectionMetric(null); setSectionReturn(null) }} onOpenLine={(line, metric, state) => { setSectionReturn({ lineId: line.id, state }); requestCommand(line, 'calculation', programSectionMetricSelection(metric), true) }} /> : null}
     {searchReady && !summaryReady && (query.error || pageQuery.error) ? <div className="flex items-center gap-3 rounded-lg border border-rose-100 bg-rose-50/40 px-3 py-2"><ProgramError error={(query.error || pageQuery.error)!} /><Button variant="ghost" size="sm" onClick={() => { if (pageQuery.error) void pageQuery.refetch(); else void query.refetch() }}>Повторить загрузку</Button></div> : null}
     {(!summaryReady || query.isFetching) && !query.error && !pageQuery.error ? <p role="status" className="rounded-lg border border-sky-100 bg-sky-50/40 px-3 py-2 text-sm text-slate-500">{pageReady && filter === 'all' ? 'Линии доступны. Рассчитываем итоги всего отбора…' : pageReady ? 'Рассчитываем все подходящие линии для выбранного фильтра…' : 'Загружаем найденные линии…'}</p> : null}
-    {editing ? <LineProgramEditor key={editing.id ?? 'new'} value={editing} onClose={() => setEditing(null)} onSaved={saved => { const line = tab === 'supports' ? asSupportLineProgram(saved) : saved; setEditing(null); setTab(current => current === 'lines' ? current : programTab(line)); setSearch(line.line); setPage(0); setFilter('all'); choose(line, undefined, true, editingFilters.current) }} /> : null}
+    {editing ? <LineProgramEditor key={editing.id ?? 'new'} value={editing} onClose={() => { setEditing(null); if (!editing.id) update({ panel: null }) }} onSaved={saved => { const line = tab === 'supports' ? asSupportLineProgram(saved) : saved; setEditing(null); setPage(0); choose(line, undefined, true, editingFilters.current, { tab: tab === 'lines' ? 'lines' : programTab(line), panel: null, q: line.line, filter: null }) }} /> : null}
     {outside.length > 0 ? <p className="text-xs text-sky-700">Открытые линии вне текущего отбора добавлены в список.</p> : null}
-    <ProgramOverviewGrid complete={summaryReady} pagination={summaryReady ? { page, onChange: setPage, onNavigate: collapseAll } : undefined} onFilterRows={rows => setGridView({ source: visible, rows })} family={tab === 'supports' ? 'supports' : undefined} onReady={setOverviewApi} rows={visible} expanded={expanded} onToggle={toggle} onAssignments={line => requestCommand(line, 'assignments')} onEdit={tab === 'lines' || tab === 'supports' ? line => edit(line) : undefined} onSelect={choose}
+    <ProgramOverviewGrid complete={summaryReady} pagination={summaryReady ? { page, onChange: setPage, onNavigate: collapseAll } : undefined} onFilterRows={rows => setGridView({ source: visible, rows })} family={tab === 'supports' ? 'supports' : undefined} onReady={setOverviewApi} rows={visible} expanded={expanded} onToggle={toggle} onAssignments={line => requestCommand(line, 'assignments')} onEdit={canEdit && (tab === 'lines' || tab === 'supports') ? line => edit(line) : undefined} onSelect={choose}
       onMenu={(event, line) => scopeMenu.open(event, {
       line, scope: { slice: 'all' }, expanded: expanded.has(line.id), onToggle: () => toggle(line),
       onAssignments: () => requestCommand(line, 'assignments'), onCalculation: (selection, explain) => requestCommand(line, 'calculation', selection, explain),
       onDelete: can('lines.delete') ? () => setDeleting(line) : undefined,
-      onSelect: selection => choose(line, selection), onEdit: tab === 'lines' || tab === 'supports' ? () => edit(line) : undefined,
+      onSelect: selection => choose(line, selection), onEdit: canEdit && (tab === 'lines' || tab === 'supports') ? () => edit(line) : undefined,
     })}
-      renderDetail={line => <LineCalculation key={`${line.family ?? 'welds'}:${line.id}`} onOpenReportRows={onOpenReportRows} line={line} overview={line.overview} onEdit={tab === 'lines' || tab === 'supports' ? () => edit(line) : undefined} enabled={expanded.has(line.id)} targetSelection={target?.id === line.id ? target.selection : undefined}
+      renderDetail={line => <LineCalculation key={`${line.family ?? 'welds'}:${line.id}`} onOpenReportRows={onOpenReportRows} line={line} overview={line.overview} onEdit={canEdit && (tab === 'lines' || tab === 'supports') ? () => edit(line) : undefined} enabled={expanded.has(line.id)} targetSelection={target?.id === line.id ? target.selection : undefined}
         onCalculationClose={sectionReturn?.lineId === line.id ? () => setSectionMetric(sectionReturn.state.metric) : undefined}
         command={command?.lineId === line.id ? command.value : undefined} onCommandHandled={handled => setCommand(current => current?.value === handled ? null : current)} onOpenScopeMenu={scopeMenu.open} />} />
     {deleting ? <LineProgramDeleteDialog line={deleting} onClose={() => setDeleting(null)} onDeleted={id => { setDeleting(null); setExpanded(previous => { const next = new Map(previous); next.delete(id); return next }); setTarget(current => current?.id === id ? null : current); setCommand(current => current?.lineId === id ? null : current); setPage(0) }} /> : null}

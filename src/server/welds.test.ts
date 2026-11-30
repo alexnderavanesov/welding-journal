@@ -539,6 +539,7 @@ describe('weld server pagination helpers', () => {
     })
 
     expect(normalizeWeldImportScopeRequest({ columnFilters: filters })).toEqual({
+      includePstoLinePolicies: true,
       columnFilters: {
         [DISPATCHER_TASK_FILTER_KEY]: filters[DISPATCHER_TASK_FILTER_KEY],
         projectTitle: 'Риформинг',
@@ -548,8 +549,9 @@ describe('weld server pagination helpers', () => {
 
   it('migrates the legacy status column in the server import scope', () => {
     expect(normalizeWeldImportScopeRequest({
-      columnFilters: { status: 'неофициальный' },
+      columnFilters: { status: 'неофициальный' }, includePstoLinePolicies: false,
     })).toEqual({
+      includePstoLinePolicies: false,
       columnFilters: { officiality: 'неофициальный' },
     })
   })

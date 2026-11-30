@@ -2,13 +2,13 @@ import { beforeEach, expect, it, vi } from 'vitest'
 import type { AccessIdentity, Permission } from '@/lib/access-permissions'
 import { DEFAULT_OTHER_SETTINGS } from '@/lib/other-settings'
 
-const state = vi.hoisted(() => ({ previous: {} as unknown, writes: [] as any[], selects: 0, entryPermissions: [] as string[], writePermissions: [] as string[] }))
+const state = vi.hoisted(() => ({ full: vi.fn(), reminder: vi.fn(), previous: {} as unknown, writes: [] as any[], selects: 0, entryPermissions: [] as string[], writePermissions: [] as string[] }))
 vi.mock('@tanstack/react-start', () => ({ createServerOnlyFn: (fn: unknown) => fn,
   createServerFn: () => { const api = { validator: () => api, handler: (fn: unknown) => fn }; return api },
 }))
 vi.mock('./security', () => ({ assertSecurityScope: async () => {} }))
 vi.mock('./weld-validation-settings-lock', () => ({ lockWeldValidationSettings: async () => {}, projectSettingAffectsWeldValidationSnapshot: () => true }))
-vi.mock('./dispatcher-task-index-dirty', () => ({ invalidateDerivedCalculationCache: async () => {}, markDispatcherTaskIndexDirty: async () => {} }))
+vi.mock('./dispatcher-task-index-dirty', () => ({ invalidateDerivedCalculationCache: async () => {}, markDispatcherTaskIndexDirty: state.full, markWelderRegistryDispatcherDirty: state.reminder }))
 vi.mock('@/db', () => ({ requireDb: () => ({ transaction: async (run: (tx: any) => unknown) => {
   const { accessContext } = await import('./access-store')
   state.entryPermissions = [...accessContext.getStore()!.permissions]
@@ -34,11 +34,11 @@ import { runWithAccess } from './access-context'
 import { saveAppSetting } from './app-settings'
 
 const rkTable = { fileName: 'RK', uploadedAt: '', entries: [{ diameter: 57, options: [{ label: '1', values: ['1'], isDefault: true, note: '' }] }] }
-beforeEach(() => { state.previous = DEFAULT_OTHER_SETTINGS; state.writes = []; state.selects = 0; state.entryPermissions = []; state.writePermissions = [] })
-async function save(areas: string[], value: unknown) {
+beforeEach(() => { state.full.mockClear(); state.reminder.mockClear(); state.previous = DEFAULT_OTHER_SETTINGS; state.writes = []; state.selects = 0; state.entryPermissions = []; state.writePermissions = [] })
+async function save(areas: string[], value: unknown, key = 'other') {
   const identity: AccessIdentity = { id: 'editor', name: '', email: '', title: '', role: 'user', revision: 1,
     permissions: areas.flatMap(area => [`${area}.view`, `${area}.edit`]) as Permission[] }
-  const data = { key: 'other', value, expectedUpdatedAt: '2026-01-01T00:00:00.000Z' }
+  const data = { key, value, expectedUpdatedAt: '2026-01-01T00:00:00.000Z' }
   const permissions = getOperationPermissions('@settingEdit', data)
   for (const permission of permissions) assertPermission(identity, permission)
   await extendOperationPermissions(identity, 'saveAppSetting', '@settingEdit', data, permissions)
@@ -82,4 +82,14 @@ it('rejects an account with no relevant edit permission before any settings read
   await expect(save([], DEFAULT_OTHER_SETTINGS)).rejects.toThrow('Недостаточно прав')
   expect(state.selects).toBe(0)
   expect(state.writes).toHaveLength(0)
+})
+
+it('saves reminder thresholds with dispatcher edit rights and refreshes only registry reminders', async () => {
+  const value = { 'welder-stamp-expiry': 30, 'welder-dls-expiry': 14 }
+  await expect(save(['wdi'], value, 'dispatcher-reminders')).rejects.toThrow('Недостаточно прав')
+  expect(state.reminder).not.toHaveBeenCalled()
+  await save(['dispatcher'], value, 'dispatcher-reminders')
+  expect(state.writes).toHaveLength(1)
+  expect(state.reminder).toHaveBeenCalledWith(expect.anything(), [])
+  expect(state.full).not.toHaveBeenCalled()
 })

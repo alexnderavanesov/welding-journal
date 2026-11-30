@@ -45,6 +45,7 @@ type WeldFormSectionsProps = {
   fieldRefs: RefObject<Partial<Record<WeldFieldKey, HTMLInputElement | HTMLSelectElement | HTMLButtonElement | null>>>
   onToggleSection: (section: string) => void
   setDraft: Dispatch<SetStateAction<WeldInput>>
+  setDerivedDraft?: Dispatch<SetStateAction<WeldInput>>
   showClosures?: boolean
   activeTab: WeldFormTab
   onActiveTabChange: (tab: WeldFormTab) => void
@@ -66,6 +67,7 @@ export function WeldFormSections({
   fieldRefs,
   onToggleSection,
   setDraft,
+  setDerivedDraft = setDraft,
   showClosures,
   activeTab,
   onActiveTabChange,
@@ -175,7 +177,7 @@ export function WeldFormSections({
                 <div className="grid grid-cols-1 gap-3 bg-white px-4 py-4 xl:grid-cols-[180px_minmax(0,1fr)]">
                   <div className="border-l-4 border-slate-300 pl-3 pt-1 text-sm font-semibold text-slate-800">{field.label}</div>
                   <WeldFormField
-                    allowTechnologyCardAutoAssignment={allowTechnologyCardAutoAssignment}
+                    allowTechnologyCardAutoAssignment={allowTechnologyCardAutoAssignment} setDerivedDraft={setDerivedDraft}
                     field={field}
                     draft={draft}
                     suggestionDraft={calculationDraft}
@@ -188,7 +190,7 @@ export function WeldFormSections({
                     controlPickerLayout="row"
                   />
                 </div>
-                {field.key === 'hasPvk' && !support ? <WeldLayeredControlField draft={draft} setDraft={setDraft} /> : null}
+                {field.key === 'hasPvk' && !support ? <WeldLayeredControlField draft={draft} setDraft={setDraft} setSavedDraft={setDerivedDraft} /> : null}
               </Fragment>
             ))}
           </div>
@@ -210,7 +212,7 @@ export function WeldFormSections({
                 <div className="grid grid-cols-1 gap-x-3 gap-y-4 md:grid-cols-2 xl:grid-cols-3">
                   {fields.map((field) => (
                     <WeldFormField
-                      allowTechnologyCardAutoAssignment={allowTechnologyCardAutoAssignment}
+                      allowTechnologyCardAutoAssignment={allowTechnologyCardAutoAssignment} setDerivedDraft={setDerivedDraft}
                       key={field.key}
                       field={field}
                       draft={draft}
@@ -244,7 +246,7 @@ export function WeldFormSections({
                 <div className="grid grid-cols-1 gap-x-3 gap-y-4 md:grid-cols-2 xl:grid-cols-3">
                   {fields.map((field) => (
                     <WeldFormField
-                      allowTechnologyCardAutoAssignment={allowTechnologyCardAutoAssignment}
+                      allowTechnologyCardAutoAssignment={allowTechnologyCardAutoAssignment} setDerivedDraft={setDerivedDraft}
                       key={field.key}
                       field={field}
                       draft={draft}
@@ -275,7 +277,7 @@ export function WeldFormSections({
                 statusLabel={fieldStatusLabel}
                 actions={
                   section === 'Проект' ? (
-                    <WeldLineProgramFields draft={draft} setDraft={setDraft} />
+                    <WeldLineProgramFields draft={draft} setDraft={setDerivedDraft} />
                   ) : section === 'Клейма' ? (
                     <StampAutofillButton draft={calculationDraft} setDraft={setDraft} />
                   ) : undefined
@@ -289,7 +291,7 @@ export function WeldFormSections({
                   <div className={`grid grid-cols-1 gap-x-3 gap-y-4 md:grid-cols-2${section === 'Клейма' ? '' : ' xl:grid-cols-3'}`}>
                     {fields.map((field) => (
                       <WeldFormField
-                        allowTechnologyCardAutoAssignment={allowTechnologyCardAutoAssignment}
+                        allowTechnologyCardAutoAssignment={allowTechnologyCardAutoAssignment} setDerivedDraft={setDerivedDraft}
                         key={field.key}
                         field={field}
                         draft={draft}

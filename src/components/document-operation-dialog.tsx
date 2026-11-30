@@ -1,3 +1,4 @@
+import { useWorkspaceFormGuard } from '@/lib/use-workspace-form-navigation'
 import { Checkbox } from '@/components/ui/checkbox'
 import { Select } from '@/components/ui/select'
 import { useEffect, useId, useRef, useState } from 'react'
@@ -30,6 +31,8 @@ export function DocumentOperationDialog({ documents, action, onClose, onApplied 
   const [saved, setSaved] = useState<DocumentOperationResult[]>([]), [batchSaved, setBatchSaved] = useState(false)
   const [page, setPage] = useState(0), [search, setSearch] = useState(''), [composition, setComposition] = useState<string | null>(null)
   const [unknownResult, setUnknownResult] = useState(false)
+  const [edited, setEdited] = useState(false)
+  useWorkspaceFormGuard(edited && !batchSaved, saving, ['type', 'tab', 'profile', 'document', 'docView'])
   const [errorsOnly, setErrorsOnly] = useState(false)
   const pending = useRef<Parameters<typeof applyDocumentOperation>[0]['data'] | null>(null)
   const openRequest = useRef<Promise<Awaited<ReturnType<typeof getDocumentGroupingDefaults>>> | null>(null)
@@ -77,6 +80,7 @@ export function DocumentOperationDialog({ documents, action, onClose, onApplied 
     finally { if (mounted.current) setBusy(false) }
   }
   function editName(group: DocumentOperationPreview['groups'][number], value: string, namingMode: 'custom' | 'system' = 'custom') {
+    setEdited(true)
     setNames(current => ({ ...current, [group.key]: { mode: namingMode, name: value, membership: group.membership } })); setDirty(true)
   }
   async function accepted(result: DocumentOperationResult) {
@@ -118,12 +122,12 @@ export function DocumentOperationDialog({ documents, action, onClose, onApplied 
     <div className="flex shrink-0 flex-wrap items-center gap-3 border-b border-slate-200 bg-slate-50/70 px-5 py-3">
       {action === 'split' ? <>
         <div className="flex items-center gap-2">
-          <DocumentSplitModeSelect label="Разделение выбранных документов" value={mode} disabled={locked || saved.length > 0} onChange={value => { setMode(value); setDirty(true); setComposition(null) }} />
+          <DocumentSplitModeSelect label="Разделение выбранных документов" value={mode} disabled={locked || saved.length > 0} onChange={value => { setEdited(true); setMode(value); setDirty(true); setComposition(null) }} />
           <FieldHelp label="Как выбрать разделение">«По линии» создаёт документ на каждую линию с учётом проекта и шифра. Без объединения каждый исходный документ делится отдельно. «Без разделения» сохраняет его состав целиком.</FieldHelp>
         </div>
         {documents.length > 1 ? <div className="flex items-center gap-2 rounded-lg border border-slate-200 bg-white px-3 py-2">
           <Merge aria-hidden="true" className="h-4 w-4 shrink-0 text-sky-600" />
-          <label className="flex items-center gap-2 text-sm text-slate-700"><Checkbox checked={merge} disabled={locked || saved.length > 0} onChange={e => { setMerge(e.target.checked); setBatches([]); setBatchIndex(0); setDirty(true); setComposition(null) }} />Объединить перед разделением</label>
+          <label className="flex items-center gap-2 text-sm text-slate-700"><Checkbox checked={merge} disabled={locked || saved.length > 0} onChange={e => { setEdited(true); setMerge(e.target.checked); setBatches([]); setBatchIndex(0); setDirty(true); setComposition(null) }} />Объединить перед разделением</label>
           <FieldHelp label="Что значит объединить документы"><p className="font-semibold">Сначала собрать вместе, затем разделить</p><p className="mt-1">Две заявки, в каждой две одинаковые линии: без объединения получится 4 документа, с объединением — 2. С вариантом «Без разделения» — 1 документ.</p><p className="mt-1">Виды, даты и этапы должны быть совместимы. НК до ТО и основной НК, а также разные циклы одного стыка объединять нельзя. Разные циклы разных стыков допустимы.</p></FieldHelp>
         </div> : null}
       </> : action === 'merge' ? <div className="flex items-center gap-2 text-sm text-slate-600"><Merge aria-hidden="true" className="h-4 w-4 shrink-0 text-sky-600" /><span>Все выбранные документы → один. Проверьте итоговое название и состав.</span><FieldHelp label="Правила объединения документов"><p className="font-semibold">Объединяется весь выбор целиком</p><p className="mt-1">Например, два заключения ВИК одной даты и этапа станут одним, со всеми исходными позициями. Можно задать новое имя или взять имя одного из исходных документов.</p><p className="mt-1">ВИК и РК, разные даты, НК до ТО и основной НК, разные циклы одного стыка объединять нельзя. При несовместимости ни один документ не меняется.</p><p className="mt-1">Исходные документы заменятся одним; позиции, факты контроля, история и ссылки сохранятся. Привычный режим разделения для новых документов не меняется.</p></FieldHelp></div>
@@ -143,7 +147,7 @@ export function DocumentOperationDialog({ documents, action, onClose, onApplied 
             <div role="group" aria-label="Режим названий всех документов" className="flex gap-1">
               {(['system', 'custom'] as const).map(value => <button type="button" key={value} disabled={locked || structureDirty} aria-pressed={nameModes.size === 1 && nameModes.has(value)}
                 className={`h-10 border-b-2 px-3 text-sm font-semibold transition-colors disabled:opacity-50 ${nameModes.size === 1 && nameModes.has(value) ? 'border-sky-600 text-sky-800' : 'border-transparent text-slate-500 hover:text-slate-800'}`}
-                onClick={() => { setNames(current => ({ ...current, ...Object.fromEntries(groups.map(g => [g.key, { mode: value, name: groupName(g), membership: g.membership }])) })); setDirty(true) }}>{value === 'system' ? 'Системные' : 'Пользовательские'}</button>)}
+                onClick={() => { setEdited(true); setNames(current => ({ ...current, ...Object.fromEntries(groups.map(g => [g.key, { mode: value, name: groupName(g), membership: g.membership }])) })); setDirty(true) }}>{value === 'system' ? 'Системные' : 'Пользовательские'}</button>)}
             </div>
             <FieldHelp label="Как задаются названия">Переключатель относится ко всему списку, включая другие страницы. Системные названия рассчитываются по шаблону. Пользовательские можно вводить вручную в каждой строке. Отдельная правка не меняет остальные имена; тогда в списке смешанный режим.</FieldHelp>
             {nameModes.size > 1 ? <span className="text-xs text-slate-500">Смешанные</span> : null}

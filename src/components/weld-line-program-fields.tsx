@@ -42,7 +42,7 @@ export function WeldLineProgramFields({ draft, setDraft }: { draft: WeldInput; s
       'Новая линия появится в программе после сохранения. Настройте её общие свойства в «Программе линий» (СП-01).'}</span>
 }
 
-export function WeldLayeredControlField({ draft, setDraft }: { draft: WeldInput; setDraft: Dispatch<SetStateAction<WeldInput>> }) {
+export function WeldLayeredControlField({ draft, setDraft, setSavedDraft = setDraft }: { draft: WeldInput; setDraft: Dispatch<SetStateAction<WeldInput>>; setSavedDraft?: Dispatch<SetStateAction<WeldInput>> }) {
   const { requireEditPassword } = useSecurityGuard()
   const confirmAction = useConfirmAction()
   const [error, setError] = useState('')
@@ -92,7 +92,7 @@ export function WeldLayeredControlField({ draft, setDraft }: { draft: WeldInput;
         })) return
         if (!await requireEditPassword('удаление послойного комплекта')) return
         const saved = await changeLayeredControl({ data: { targets: getExpectedWeldRowVersions([draft as WeldRow]), assigned: false, confirmedRemoval: true } })
-        setDraft((row) => ({ ...row, layeredControlAssigned: false, layeredControlRequest: undefined, rowVersion: saved[0].rowVersion }))
+        setSavedDraft((row) => ({ ...row, layeredControlAssigned: false, layeredControlRequest: undefined, rowVersion: saved[0].rowVersion }))
         scheduleWeldDataRefresh(queryClient, { upsertRows: saved })
       } catch (cause) { setError((cause as Error).message) } finally { inFlight.current = false; setBusy(false) }
     }}>Убрать послойный контроль</Button> : null}

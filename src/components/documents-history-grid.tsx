@@ -1,3 +1,5 @@
+import { useWorkspaceText } from '@/lib/use-workspace-form-navigation'
+import { useWorkspaceQueryValue, useWorkspaceUpdate } from '@/lib/workspace-navigation'
 import { isCopyShortcut } from '@/lib/copy-shortcut'
 import { gridHeaderKeyboard } from '@/lib/grid-header-keyboard'
 import './grid-keyboard.css'
@@ -139,12 +141,27 @@ function DocumentGrid<T extends DocumentRow>(props: DocumentsHistoryGridProps<T>
   const positionScope = JSON.stringify([Object.entries(props.columnFilters).sort(([a], [b]) => a.localeCompare(b)),
     settings.columns.filter(column => column.rowGroup || column.sort).sort((a, b) => a.colId.localeCompare(b.colId)).map(column => [column.colId, Boolean(column.rowGroup), column.rowGroupIndex ?? null, column.sort ?? null, column.sortIndex ?? null]), props.highlightedDocumentId ?? null])
   const positionScopeRef = useRef(positionScope); positionScopeRef.current = positionScope
-  const initialSearch = initialSession.scope === positionScope && props.highlightedDocumentId == null ? initialSession.search : ''
+  const addressSearch = useWorkspaceQueryValue('q', '/documents')
+  const [, setSearchAddress] = useWorkspaceText('q', '/documents')
+  const addressType=useWorkspaceQueryValue('type','/documents')
+  const updateAddress=useWorkspaceUpdate()
+  const addressEnabled=props.reportSource!==undefined && addressSearch!==undefined
+  const initialSearch = addressEnabled && (addressSearch!==null || addressType!==null) ? addressSearch ?? '' : initialSession.scope === positionScope && props.highlightedDocumentId == null ? initialSession.search : ''
   const restoring = useRef(false), restoringSelection = useRef(false)
   const [settingsOpen, setSettingsOpen] = useState(false), [openColumnsRequest, setOpenColumnsRequest] = useState(0)
   const [groupMenu, setGroupMenu] = useState<ContextActionMenuState>(null)
   const [keyboardMenu, setKeyboardMenu] = useState(false)
   const [searchText, setSearchText] = useState(initialSearch), [search, setSearch] = useState(initialSearch)
+  useEffect(() => {
+    if (addressEnabled && addressType === null && addressSearch === null && initialSearch) {
+      updateAddress({ q: initialSearch }, { replace: true })
+    }
+  }, [])
+  const appliedAddress=useRef(addressSearch)
+  if(addressEnabled && appliedAddress.current!==addressSearch){
+    appliedAddress.current=addressSearch
+    setSearchText(addressSearch??'');setSearch(addressSearch??'')
+  }
   const [total, setTotal] = useState(0), [error, setError] = useState(''), [loading, setLoading] = useState(true)
   const [refreshAttempt, setRefreshAttempt] = useState(0)
   const [loadedGroups, setLoadedGroups] = useState<Array<{ id: string; data: DocumentHistoryGroupRow; route: string[] }>>([])
@@ -176,7 +193,12 @@ function DocumentGrid<T extends DocumentRow>(props: DocumentsHistoryGridProps<T>
     identityRef.current = identity; requestScopeRef.current = positionScope; requestGeneration.current++
   }
   useEffect(() => { mounted.current = true; return () => { mounted.current = false; requestGeneration.current++ } }, [])
-  useEffect(() => { const timer = setTimeout(() => setSearch(searchText.trim()), 250); return () => clearTimeout(timer) }, [searchText])
+  useEffect(()=>{
+    const value=searchText.trim()
+    if(value===search) return
+    const timer=setTimeout(()=>{setSearch(value);if(addressEnabled)setSearchAddress(value)},250)
+    return ()=>clearTimeout(timer)
+  },[searchText,search,addressEnabled,setSearchAddress])
   useEffect(() => { props.onSearchChange?.(search) }, [search])
   useEffect(() => { current.current.onSelectionPendingChange?.(selectionPending || fullQuery.selecting) }, [selectionPending, fullQuery.selecting])
   useEffect(() => {
@@ -449,7 +471,7 @@ function DocumentGrid<T extends DocumentRow>(props: DocumentsHistoryGridProps<T>
     api.applyColumnState({ state: viewColumns.map(column => ({ colId: column.key, hide: false, rowGroup: false, rowGroupIndex: null, sort: null, sortIndex: null, pinned: column.key === 'title' ? 'left' as const : column.key === '__actions' ? 'right' as const : null })) })
     restoring.current = false; captureColumns()
   }
-  const clearFilters = () => { setSearchText(''); setSearch(''); for (const key of Object.keys(props.columnFilters)) props.onColumnFilterChange(key as DocumentHistoryColumnKey, '') }
+  const clearFilters = () => { setSearchText(''); setSearch(''); if(addressEnabled)setSearchAddress(''); for (const key of Object.keys(props.columnFilters)) props.onColumnFilterChange(key as DocumentHistoryColumnKey, '') }
   useEffect(() => {
     const escape = (event: KeyboardEvent) => {
       if (event.key !== 'Escape' || event.defaultPrevented || isModalDialogOpen() || isContextActionMenuOpen() || settingsOpen) return
@@ -458,11 +480,12 @@ function DocumentGrid<T extends DocumentRow>(props: DocumentsHistoryGridProps<T>
       // Preserve the established order: first the top surface, then selection, then filters/search.
       if (!current.current.selectedDocuments.length && (searchText || search)) {
         event.preventDefault(); event.stopImmediatePropagation(); setSearchText(''); setSearch('')
+        if (addressEnabled) setSearchAddress('')
       }
     }
     window.addEventListener('keydown', escape, true)
     return () => window.removeEventListener('keydown', escape, true)
-  }, [settingsOpen, searchText, search, popupParent])
+  }, [settingsOpen, searchText, search, popupParent, addressEnabled, setSearchAddress])
   const applyView = (id: string) => {
     const view = settings.views.find(view => view.id === id)
     if (!view || !api) return
@@ -472,7 +495,7 @@ function DocumentGrid<T extends DocumentRow>(props: DocumentsHistoryGridProps<T>
       // The parent also uses this callback to leave an explicit document link.
       if (props.highlightedDocumentId != null || value !== (props.columnFilters[key] ?? '')) props.onColumnFilterChange(key as DocumentHistoryColumnKey, value)
     }
-    setSearchText(view.search); setSearch(view.search)
+    setSearchText(view.search); setSearch(view.search); if(addressEnabled)updateAddress({q:view.search||null})
     // Native state has service fields that stored views omit. Reapplying an
     // equivalent sort/group state can rebuild SSRM and reset the viewport.
     const columns = normalizeDocumentGridColumns(api.getColumnState(), viewColumns)

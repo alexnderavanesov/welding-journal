@@ -1,3 +1,4 @@
+import { randomUUID } from 'node:crypto'
 import { expect, test, type Locator } from '@playwright/test'
 import { PDFDocument } from 'pdf-lib'
 import { withE2eDatabase } from '../database'
@@ -41,6 +42,13 @@ test('несохранённая схема: правка стыка повер�
   const pdf = await PDFDocument.create(); pdf.addPage([842, 595]); const buffer = Buffer.from(await pdf.save())
   const errors: string[] = []; page.on('pageerror', error => errors.push(error.message))
   await page.goto('/line-schemes'); await filterSchemeProject(page, project)
+  const filteredUrl = page.url()
+  expect(JSON.parse(new URL(filteredUrl).searchParams.get('schemeFilters') ?? '{}').projectTitle).toContain(project)
+  await page.goBack()
+  await expect(page.getByRole('button', { name: /^Сбросить фильтры/ })).toBeHidden()
+  await page.goForward()
+  await expect(page).toHaveURL(filteredUrl)
+  await expect(page.getByRole('row').filter({ hasText: project })).toHaveCount(1)
   const chooser = page.waitForEvent('filechooser')
   await page.getByRole('row').filter({ hasText: project }).getByRole('button', { name: 'Загрузить PDF', exact: true }).click()
   await (await chooser).setFiles({ name: 'Draft.pdf', mimeType: 'application/pdf', buffer })
@@ -56,9 +64,25 @@ test('несохранённая схема: правка стыка повер�
   const prompt = page.getByRole('dialog', { name: 'Уйти из схемы линии?', exact: true })
   await scheme.getByRole('button', { name: 'Увеличить PDF', exact: true }).click()
   const initialPosition = (await first.boundingBox())!
-  await openPicture(); await picture.getByRole('button', { name: 'Редактировать', exact: true }).click()
+  await openPicture()
+  await expect(page).toHaveURL(url => url.pathname === '/line-schemes' && url.searchParams.get('lineId') === String(lineId) && !!url.searchParams.get('joint'))
+  const source = page.url()
+  const copy = await page.context().newPage()
+  try {
+    await copy.goto(source)
+    await expect(copy.getByRole('heading', { name: 'Картина стыка S1', exact: true })).toBeVisible()
+    await expect(copy.getByRole('dialog', { name: `Схема линии ${line}`, exact: true }).locator('[data-scheme-point-layer="1"]')).toBeVisible()
+    // Markup is still the first tab's local unsaved draft.
+    await expect(copy.locator('[data-scheme-point]')).toHaveCount(0)
+  } finally { await copy.close() }
+  await page.goBack()
+  await expect(picture).toBeHidden()
+  await expect(points).toHaveCount(2)
+  await page.goForward()
+  await expect(picture).toBeVisible()
+  await picture.getByRole('button', { name: 'Редактировать', exact: true }).click()
   const editor = page.getByRole('dialog').filter({ has: page.getByRole('heading', { name: 'Редактирование стыка', exact: true }) })
-  await expect(editor).toBeVisible(); await expect(page).toHaveURL(/\/line-schemes$/); await expect(prompt).not.toBeVisible()
+  await expect(editor).toBeVisible(); await expect(page).toHaveURL(url => url.pathname === '/line-schemes' && url.searchParams.has('lineId')); await expect(prompt).not.toBeVisible()
   // A cold scheme entry must load the same reference data as the journal card.
   // It must not rely on a previous visit to the journal to populate stamps.
   for (const name of ['Клеймо_1', 'Клеймо_1 - факт']) {
@@ -78,13 +102,13 @@ test('несохранённая схема: правка стыка повер�
   expect(await withE2eDatabase(async db => (await db.query("select isometry,stamp_1_k,stamp_1_k_fact from weld_joints where line_program_id=$1 and joint='S1'", [lineId])).rows[0])).toEqual({ isometry: 'ISO-SCHEME-EDIT', stamp_1_k: stamp, stamp_1_k_fact: stamp })
   await openPicture(); await picture.getByRole('button', { name: 'Журнал', exact: true }).click()
   await expect(prompt).toBeVisible(); await prompt.getByRole('button', { name: 'Остаться', exact: true }).click()
-  await expect(page).toHaveURL(/\/line-schemes$/); await expect(points).toHaveCount(2)
+  await expect(page).toHaveURL(url => url.pathname === '/line-schemes' && url.searchParams.has('lineId')); await expect(points).toHaveCount(2)
   await scheme.getByRole('button', { name: 'Открыть картину стыка S3R1: проблема состояния', exact: true }).click()
   const repairPicture = page.getByRole('dialog').filter({ has: page.getByRole('heading', { name: 'Картина стыка S3R1', exact: true }) })
   await repairPicture.getByRole('tab', { name: /^Требует действия/ }).click()
   await repairPicture.getByRole('button', { name: 'Показать описание СП-08', exact: true }).locator('..').getByRole('button', { name: 'Открыть программу линии', exact: true }).click()
   await expect(prompt).toBeVisible(); await page.keyboard.press('Escape')
-  await expect(page).toHaveURL(/\/line-schemes$/); await expect(points).toHaveCount(2)
+  await expect(page).toHaveURL(url => url.pathname === '/line-schemes' && url.searchParams.has('lineId')); await expect(points).toHaveCount(2)
   await scheme.getByRole('tab', { name: /^Размеры/ }).click(); await scheme.getByRole('button', { name: 'Добавить расстояние', exact: true }).click()
   await first.click(); await points.filter({ has: page.locator('[data-scheme-point-label]').filter({ hasText: /^S2$/ }) }).click()
   const input = scheme.locator('[data-scheme-dimension]').getByRole('textbox', { name: 'Расстояние, мм', exact: true })
@@ -99,14 +123,14 @@ test('несохранённая схема: правка стыка повер�
   await expect(scheme.getByRole('button', { name: 'Обновить состояния', exact: true })).toBeEnabled()
   await expect(scheme.getByRole('button', { name: /^Сохранить/ })).toBeDisabled()
   await openPicture(); await picture.getByRole('button', { name: 'Журнал', exact: true }).click()
-  await expect(page).toHaveURL(/\/journal$/); await expect(prompt).not.toBeVisible()
+  await expect(page).toHaveURL(url => url.pathname === '/journal'); await expect(prompt).not.toBeVisible()
   await page.getByRole('button', { name: 'Схемы линий', exact: true }).click(); await filterSchemeProject(page, project)
   await page.getByRole('row').filter({ hasText: project }).getByRole('button', { name: 'Draft', exact: true }).click()
   await expect(points).toHaveCount(2); await expect(scheme.locator('[data-scheme-dimension]')).toContainText(/4[\s\u00a0\u202f]?321,5/)
   const move = async (marker: Locator) => { const box = (await marker.boundingBox())!; await page.mouse.move(box.x + 8, box.y + 8); await page.mouse.down(); await page.mouse.move(box.x + 48, box.y + 28, { steps: 3 }); await page.mouse.up() }
   await move(first); await expect(scheme.getByRole('button', { name: /^Сохранить/ })).toBeEnabled()
   await openPicture(); await picture.getByRole('button', { name: 'Журнал', exact: true }).click()
-  await prompt.getByRole('button', { name: 'Уйти без сохранения', exact: true }).click(); await expect(page).toHaveURL(/\/journal$/)
+  await prompt.getByRole('button', { name: 'Уйти без сохранения', exact: true }).click(); await expect(page).toHaveURL(url => url.pathname === '/journal')
   expect(errors).toEqual([])
 })
 
@@ -114,10 +138,18 @@ test('браузер Назад защищает выбранный PDF, заг�
   test.setTimeout(120_000)
   const project = `E2E scheme file navigation ${info.project.name} ${info.repeatEachIndex}`, line = 'FILE-DRAFT'
   trackProject(info, project)
-  await withE2eDatabase(async db => {
-    await db.query("insert into line_programs(project_title,subtitle_code,line,psto_assignment) values ($1,'DRAFT',$2,'unassigned')", [project, line])
-  })
-  const pdf = await PDFDocument.create(); pdf.addPage([842, 595]); const buffer = Buffer.from(await pdf.save())
+  const lineId = await withE2eDatabase(async db => (await db.query("insert into line_programs(project_title,subtitle_code,line,psto_assignment) values ($1,'DRAFT',$2,'unassigned') returning id", [project, line])).rows[0].id as number)
+  const fresh = await page.context().newPage()
+  try {
+    await fresh.goto('/line-schemes?' + new URLSearchParams({ lineId: String(lineId), schemeView: 'files' }))
+    const emptyFiles = fresh.getByRole('dialog', { name: `Файлы и архив линии ${line}`, exact: true })
+    await expect(emptyFiles.getByRole('button', { name: 'Проверить доступ', exact: true })).toBeEnabled()
+    expect(await withE2eDatabase(async db => (await db.query('select id from line_scheme_bundles where line_program_id=$1', [lineId])).rowCount)).toBe(0)
+  } finally { await fresh.close() }
+  const pdf = await PDFDocument.create()
+  pdf.addPage([842, 595])
+  pdf.addPage([595, 842])
+  const buffer = Buffer.from(await pdf.save())
   await page.goto('/journal'); await page.getByRole('button', { name: 'Схемы линий', exact: true }).click(); await filterSchemeProject(page, project)
   const chooser = page.waitForEvent('filechooser')
   await page.getByRole('row').filter({ hasText: project }).getByRole('button', { name: 'Загрузить PDF', exact: true }).click()
@@ -137,7 +169,7 @@ test('браузер Назад защищает выбранный PDF, заг�
     await files.getByRole('button', { name: 'Загрузить PDF', exact: true }).click(); await uploading
     await page.evaluate(() => history.back())
     await expect(files.getByRole('alert')).toContainText('Дождитесь завершения операции')
-    await expect(prompt).not.toBeVisible(); await expect(page).toHaveURL(/\/line-schemes$/)
+    await expect(prompt).not.toBeVisible(); await expect(page).toHaveURL(url => url.pathname === '/line-schemes' && url.searchParams.has('lineId'))
   } finally { release() }
   const scheme = page.getByRole('dialog', { name: `Схема линии ${line}`, exact: true })
   await expect(scheme.locator('[data-scheme-point-layer="1"]')).toBeVisible()
@@ -153,10 +185,35 @@ test('браузер Назад защищает выбранный PDF, заг�
   await page.unroute('**/api/line-scheme-file')
   await page.evaluate(() => history.back())
   await expect(files.getByRole('alert')).toContainText('Результат операции не подтверждён')
-  await expect(prompt).not.toBeVisible(); await expect(page).toHaveURL(/\/line-schemes$/)
+  await expect(prompt).not.toBeVisible(); await expect(page).toHaveURL(url => url.pathname === '/line-schemes' && url.searchParams.has('lineId'))
   await files.getByRole('button', { name: 'Повторить операцию', exact: true }).click()
   await expect(files.locator('[data-scheme-revision]')).toHaveCount(2)
   await expect(files.getByRole('alert')).not.toBeVisible()
+  const archive = files.locator('[data-scheme-revision]').filter({ has: page.getByText('Архив', { exact: true }) })
+  const archivedRevision = await archive.getAttribute('data-scheme-revision')
+  if (!archivedRevision) throw new Error('Ожидалась архивная редакция загруженного PDF')
+  const direct = await page.context().newPage()
+  try {
+    const fileReads: (string | null)[] = []
+    direct.on('request', request => {
+      const url = new URL(request.url())
+      if (url.pathname === '/api/line-scheme-file' && request.method() === 'GET') fileReads.push(url.searchParams.get('revision'))
+    })
+    const address = (revision: string) => '/line-schemes?' + new URLSearchParams({ lineId: String(lineId), revision, sheet: '2', schemeTab: 'dimensions' })
+    await direct.goto(address(archivedRevision))
+    const drawing = direct.getByRole('dialog', { name: `Схема линии ${line}`, exact: true })
+    await expect(drawing.locator('[data-scheme-point-layer="2"]')).toBeVisible()
+    await expect(drawing.getByRole('tab', { name: /^Размеры/ })).toHaveAttribute('aria-selected', 'true')
+    await expect(drawing.getByRole('button', { name: /^Сохранить/ })).toBeDisabled()
+    expect(new Set(fileReads)).toEqual(new Set([archivedRevision]))
+    fileReads.length = 0
+    await direct.goto(address(randomUUID()))
+    await expect(drawing.getByText('Выбранная редакция недоступна. Выберите другую редакцию.', { exact: true })).toBeVisible()
+    await expect(drawing.locator('[data-scheme-point-layer]')).toHaveCount(0)
+    expect(fileReads).toEqual([])
+  } finally { await direct.close() }
   await files.getByRole('button', { name: 'Закрыть файлы', exact: true }).click()
-  await page.evaluate(() => history.back()); await expect(page).toHaveURL(/\/journal$/)
+  await page.goBack()
+  await expect(files).toBeVisible()
+  await expect(files.getByRole('button', { name: 'Выбрать новый PDF', exact: true })).toBeDisabled()
 })

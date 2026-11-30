@@ -6,7 +6,7 @@ it('keeps the old appearance by default and bounds style groups independently of
   const geometry = schemeDimensionGeometry({ x: .1, y: .2 }, { x: .3, y: .4 }, { offsetX: 0, offsetY: .02 })
   expect(schemeDimensionStyle({})).toMatchObject({ color: '#64748b', strokeWidth: 1.5 })
   const styles = SCHEME_DIMENSION_PALETTE.flatMap(({ color }) => SCHEME_DIMENSION_WIDTHS.map(strokeWidth => schemeDimensionStyle({ color, strokeWidth })))
-  const groups = groupSchemeDimensionPaths(Array.from({ length: 1000 }, (_, n) => ({ style: styles[n % styles.length], geometry })))
+  const groups = groupSchemeDimensionPaths(Array.from({ length: 1000 }, (_, n) => ({ id: String(n), style: styles[n % styles.length], geometry })))
   expect(groups.size).toBe(28)
   expect([...groups.values()].reduce((sum, g) => sum + g.main.length, 0)).toBe(1000)
   for (const g of groups.values()) expect(g.main.every(p => p === geometry.main)).toBe(true)

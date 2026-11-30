@@ -1,9 +1,10 @@
-import { normalizeFinalStatus } from './weld-status'
+import { normalizeFinalStatus, type FinalStatusRowsContext } from './weld-status'
 import { STATISTICS_RESULT_VERSION } from './statistics-result-version'
 import { isTConnectionType } from './connection-type'
 import { buildSupportStatistics, type SupportStatisticsSummary } from './support-statistics'
 import type { WeldRow } from '@/lib/dispatcher-types'
 import { isUnofficialJoint } from '@/lib/joint-display'
+import { isYesText } from '@/lib/report-value-utils'
 import { parseJointChainName } from '@/lib/joint-chain'
 import { buildLineSummary, getActualLineRows, summarizePhysicalLineRows, type LineSummary } from '@/lib/line-summary'
 import {
@@ -11,6 +12,7 @@ import {
   buildStatisticsStateRowIds,
   createStatisticsFinalStatusReader,
   type StatisticsStateRowIds,
+  type StatisticsFinalStatusReader,
   type StatisticsSummary,
   type StatisticsUnit,
   type StatisticsControlDynamicsScaleSetting,
@@ -21,10 +23,10 @@ import {
 } from '@/lib/system-index-settings'
 import {
   buildWelderStatisticsSummary,
+  type StatisticsWelderStamp,
   type WelderStatisticsJointFilter,
   type WelderStatisticsSummary,
 } from '@/lib/welder-statistics-summary'
-import type { WelderStampRecord } from '@/lib/welder-stamp-types'
 import {
   buildWeldingDynamics,
   type WeldingDynamicsScaleSetting,
@@ -232,11 +234,16 @@ export function buildStatisticsServerResult({
   welderStamps,
   systemIndexSettings,
   request,
+  filterOptions,
+  populateControlDisplayStatuses = false,
 }: {
   rows: WeldRow[]
-  welderStamps: WelderStampRecord[]
+  welderStamps: StatisticsWelderStamp[]
   systemIndexSettings: SystemIndexSettings
   request: StatisticsServerRequest
+  filterOptions?: Pick<StatisticsServerResult, 'projectOptions' | 'subtitleOptions'>
+  /** The server owns these rows. Control display helpers need a current finalStatus. */
+  populateControlDisplayStatuses?: boolean
 }): StatisticsServerResult {
   const tab = request.tab
   // Control reports retain permitted T work. Production counters stay separate.
@@ -248,50 +255,27 @@ export function buildStatisticsServerResult({
   const unit = request.unit === 'wdi' ? 'wdi' : 'joints'
   const jointFilter = normalizeJointFilter(request.jointFilter)
 
-  const projectOptions = getUniqueSortedValues(rows.map((row) => row.projectTitle))
-  const projectRows = projects.size ? rows.filter(row => projects.has(normalizeFilterValue(row.projectTitle))) : rows
-  const subtitleOptions = getUniqueSortedValues(projectRows.map(row => row.subtitleCode))
-  const scopedRows = subtitles.size ? projectRows.filter(row => subtitles.has(normalizeFilterValue(row.subtitleCode))) : projectRows
-  const physicalRows = tab === 'general' ? getActualLineRows(scopedRows, systemIndexSettings) : scopedRows
-  const generalRows = physicalRows.filter((row) => matchesJointFilter(row, jointFilter, systemIndexSettings))
+  const projectOptions = filterOptions?.projectOptions ?? getStatisticsFilterOptions(rows.map((row) => row.projectTitle))
+  const projectRows = projects.size ? rows.filter(row => projects.has(normalizeStatisticsFilterValue(row.projectTitle))) : rows
+  const subtitleOptions = filterOptions?.subtitleOptions ?? getStatisticsFilterOptions(projectRows.map(row => row.subtitleCode))
+  const scopedRows = subtitles.size ? projectRows.filter(row => subtitles.has(normalizeStatisticsFilterValue(row.subtitleCode))) : projectRows
   const isGeneralLikeTab = tab === 'general' || tab === 'lnk' || tab === 'psto'
-  // General production resolves physical representatives with the complete
-  // scoped history. LNK/PSTO retain their existing joint-filtered status scope.
+  const generalRows = isGeneralLikeTab ? selectStatisticsControlRows(scopedRows, request, systemIndexSettings) : scopedRows
   const statusRows = tab === 'general' ? scopedRows : generalRows
-  const readFinalStatus = isGeneralLikeTab ? createStatisticsFinalStatusReader(statusRows) : undefined
-  const calculatedSummary = isGeneralLikeTab
-    ? buildStatisticsSummary(
-        generalRows,
-        from,
-        to,
-        unit,
-        systemIndexSettings,
-        request.controlDynamicsScale ?? 'auto',
-        statusRows,
-        readFinalStatus,
-      )
-    : EMPTY_STATISTICS_SUMMARY
-  // Resolve the chain before filtering the month/type; rejected history must
-  // neither create extra volume nor erase a successful current continuation.
-  const isCounted = (row: WeldRow) => normalizeFinalStatus(readFinalStatus!(row)) !== 'не годен'
-  const productionRows = tab === 'general' ? calculatedSummary.periodRows.filter(isCounted) : []
-  if (tab === 'general') {
-    calculatedSummary.welded = sumRows(productionRows, unit)
-    calculatedSummary.weldedShare = calculatedSummary.totalRows > 0 ? calculatedSummary.welded / calculatedSummary.totalRows * 100 : 0
-    calculatedSummary.completedRepairs = sumRows(productionRows.filter(row => parseJointChainName(String(row.joint ?? ''), systemIndexSettings).segments.length > 0), unit)
-  }
-  const unofficialRows = isGeneralLikeTab ? calculatedSummary.periodRows.filter(isUnofficialJoint) : []
+  const control = isGeneralLikeTab
+    ? summarizeStatisticsControlRows(generalRows, statusRows, request, systemIndexSettings, populateControlDisplayStatuses)
+    : undefined
 
   return {
     ...(tab === 'supports' ? { supportSummary: buildSupportStatistics(scopedRows, from, to, systemIndexSettings, welderStamps) } : {}),
     formatVersion: STATISTICS_RESULT_VERSION,
     projectOptions,
     subtitleOptions,
-    summary: isGeneralLikeTab ? { ...calculatedSummary, periodRows: [] } : EMPTY_STATISTICS_SUMMARY,
+    summary: control ? { ...control.summary, periodRows: [] } : EMPTY_STATISTICS_SUMMARY,
     weldingDynamics:
       tab === 'general'
         ? buildWeldingDynamics(
-            productionRows,
+            control!.productionRows,
             from,
             to,
             unit,
@@ -317,17 +301,55 @@ export function buildStatisticsServerResult({
         : EMPTY_LINE_SUMMARY,
     generalProgressSummary:
       tab === 'general'
-        ? summarizePhysicalLineRows(generalRows, unit, systemIndexSettings, undefined, row => Boolean(String(row.weldDate ?? '').trim()) && isCounted(row))
+        ? summarizePhysicalLineRows(generalRows, unit, systemIndexSettings, undefined, row => isCompletedProductionRow(row, control!.readFinalStatus))
         : EMPTY_LINE_SUMMARY,
-    generalStateRowIds:
-      isGeneralLikeTab
-        ? buildStatisticsStateRowIds(generalRows, from, to, unit, statusRows, readFinalStatus)
-        : EMPTY_STATISTICS_STATE_ROW_IDS,
+    generalStateRowIds: control?.stateIds ?? EMPTY_STATISTICS_STATE_ROW_IDS,
+    unofficialCount: control?.unofficialCount ?? 0,
+    unofficialRowIds: control?.unofficialRowIds ?? [],
+    unofficialValue: control?.unofficialValue ?? 0,
+  }
+}
+
+// General production resolves physical representatives with the complete history.
+// LNK and PSTO retain all selected records, including support operations.
+export function selectStatisticsControlRows(scopedRows: WeldRow[], request: StatisticsServerRequest, settings: SystemIndexSettings) {
+  const rows = request.tab === 'general' ? getActualLineRows(scopedRows, settings) : scopedRows
+  const filter = normalizeJointFilter(request.jointFilter)
+  return filter === 'all' ? rows : rows.filter(row => matchesJointFilter(row, filter, settings))
+}
+
+export function isCompletedProductionRow(row: WeldRow, readFinalStatus: StatisticsFinalStatusReader) {
+  return Boolean(String(row.weldDate ?? '').trim()) && normalizeFinalStatus(readFinalStatus(row)) !== 'не годен'
+}
+
+export function summarizeStatisticsControlRows(
+  rows: WeldRow[], statusRows: WeldRow[], request: StatisticsServerRequest, settings: SystemIndexSettings,
+  populateControlDisplayStatuses: boolean, context?: FinalStatusRowsContext,
+) {
+  const from = String(request.from ?? '').trim()
+  const to = String(request.to ?? '').trim()
+  const unit = request.unit === 'wdi' ? 'wdi' : 'joints'
+  const controlDynamicsScale = request.controlDynamicsScale ?? 'auto'
+  const readFinalStatus = createStatisticsFinalStatusReader(statusRows, context)
+  if (populateControlDisplayStatuses) {
+    for (const row of rows) {
+      if (isYesText(row.pstoRequired)) row.finalStatus = readFinalStatus(row)
+    }
+  }
+  const summary = buildStatisticsSummary(rows, from, to, unit, settings, controlDynamicsScale, statusRows, readFinalStatus)
+  const productionRows = request.tab === 'general'
+    ? summary.periodRows.filter(row => normalizeFinalStatus(readFinalStatus(row)) !== 'не годен') : []
+  if (request.tab === 'general') {
+    summary.welded = sumRows(productionRows, unit)
+    summary.weldedShare = summary.totalRows > 0 ? summary.welded / summary.totalRows * 100 : 0
+    summary.completedRepairs = sumRows(productionRows.filter(row => parseJointChainName(String(row.joint ?? ''), settings).segments.length > 0), unit)
+  }
+  const unofficialRows = summary.periodRows.filter(isUnofficialJoint)
+  return {
+    summary, productionRows, readFinalStatus,
+    stateIds: buildStatisticsStateRowIds(rows, from, to, unit, statusRows, readFinalStatus),
     unofficialCount: unofficialRows.length,
-    unofficialRowIds: unofficialRows
-      .map((row) => Number(row.id))
-      .filter((id) => Number.isInteger(id) && id > 0)
-      .sort((left, right) => left - right),
+    unofficialRowIds: unofficialRows.map(row => Number(row.id)).filter(id => Number.isInteger(id) && id > 0).sort((a, b) => a - b),
     unofficialValue: sumRows(unofficialRows, unit),
   }
 }
@@ -354,9 +376,9 @@ function sumRows(rows: readonly WeldRow[], unit: StatisticsUnit) {
   }, 0)
 }
 
-function getUniqueSortedValues(values: unknown[]): StatisticsFilterOption[] {
+export function getStatisticsFilterOptions(values: unknown[]): StatisticsFilterOption[] {
   const uniqueValues = values.reduce<Map<string, string>>((map, value) => {
-    const normalized = normalizeFilterValue(value)
+    const normalized = normalizeStatisticsFilterValue(value)
     if (normalized && !map.has(normalized)) map.set(normalized, String(value ?? '').trim())
     return map
   }, new Map())
@@ -369,9 +391,9 @@ function getUniqueSortedValues(values: unknown[]): StatisticsFilterOption[] {
 // Older clients and direct callers can still supply one project as a string.
 export function normalizeStatisticsSelection(input: string | string[] | undefined): string[] {
   const values = Array.isArray(input) ? input : [input]
-  return [...new Set(values.map(normalizeFilterValue).filter(Boolean))].sort()
+  return [...new Set(values.map(normalizeStatisticsFilterValue).filter(Boolean))].sort()
 }
 
-function normalizeFilterValue(value: unknown) {
+export function normalizeStatisticsFilterValue(value: unknown) {
   return String(value ?? '').trim().toLowerCase()
 }

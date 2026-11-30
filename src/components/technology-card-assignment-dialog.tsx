@@ -1,3 +1,4 @@
+import { useWorkspaceFormGuard } from '@/lib/use-workspace-form-navigation'
 import { Checkbox } from '@/components/ui/checkbox'
 import { Select } from '@/components/ui/select'
 import { useEffect, useMemo, useRef, useState } from 'react'
@@ -31,6 +32,7 @@ export function TechnologyCardAssignmentDialog({ onClose }: { onClose: () => voi
   const [counts, setCounts] = useState(emptyTechnologyCardAssignmentCounts)
   const [actions, setActions] = useState<TechnologyCardAssignmentAction[]>(['assign', 'rename', 'materials'])
   const [excluded, setExcluded] = useState<Map<number, TechnologyCardAssignmentAction>>(new Map())
+  useWorkspaceFormGuard(phase === 'preview' && (excluded.size > 0 || actions.length !== 3), busy, ['tab', 'panel'])
   const [chunkIndex, setChunkIndex] = useState(0)
   const [page, setPage] = useState(0)
   const [filter, setFilter] = useState<TechnologyCardAssignmentFilter>('all')

@@ -19,6 +19,34 @@ async function invalidateFixtureDispatcher() {
   await withE2eDatabase(db => db.query("update dispatcher_task_index_state set source_revision=source_revision+1,full_rebuild=true,dirty_scopes='[]',updated_at=now() where id=1"))
 }
 
+test('a slow technology-card module cannot reopen a tab after Back', async ({ page }) => {
+  test.skip(process.env.E2E_USE_PRODUCTION_BUILD !== '1', 'Intercept the production code-split asset')
+  let release!: () => void
+  const gate = new Promise<void>(resolve => { release = resolve })
+  let cardReads = 0
+  page.on('request', request => { if (rpcName(request.url()).startsWith('getTechnologyCardPage')) cardReads++ })
+  const chunk = /\/technology-cards-registry-[^/]+\.js$/
+  await page.route(chunk, async route => { await gate; await route.continue() })
+  try {
+    await page.goto('/welder-stamps')
+    const cards = page.getByRole('tab', { name: 'Технологические карты' })
+    const pending = page.waitForRequest(chunk)
+    await cards.click()
+    await pending
+    await expect(page.getByRole('status').filter({ hasText: 'Загрузка ТК…' })).toBeVisible()
+    await page.goBack()
+    await expect(page.getByRole('tab', { name: 'Клейма', exact: true })).toHaveAttribute('aria-selected', 'true')
+    const finished = page.waitForResponse(chunk)
+    release()
+    await finished
+    await page.waitForLoadState('networkidle')
+    expect(cardReads).toBe(0)
+    await page.goForward()
+    await expect(page.getByRole('region', { name: 'Реестр технологических карт' }).getByRole('table')).toBeVisible()
+    expect(cardReads).toBe(1)
+  } finally { release() }
+})
+
 test('вкладки клейм: таблица, сохранение реестра, клавиатура и отсутствие повторных запросов', async ({ page }) => {
   const errors: string[] = [], calls: string[] = []
   page.on('pageerror', error => errors.push(error.message))

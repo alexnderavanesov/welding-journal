@@ -5,7 +5,7 @@ import type { AccessIdentity } from '@/lib/access-permissions'
 const mocks = vi.hoisted(() => ({ identity: null as AccessIdentity | null, fetch: vi.fn(), updateOwnProfile: vi.fn(), invalidate: vi.fn(), clear: vi.fn(), refresh: undefined as undefined | (() => Promise<void>) }))
 vi.unmock('@/lib/security-context')
 vi.mock('@tanstack/react-query', () => ({ useQueryClient: () => ({ invalidateQueries: mocks.invalidate, clear: mocks.clear }) }))
-vi.mock('@tanstack/react-router', () => ({ useNavigate: () => vi.fn(), useRouterState: ({ select }: { select: (state: { location: { pathname: string } }) => string }) => select({ location: { pathname: '/account' } }) }))
+vi.mock('@tanstack/react-router', async importOriginal => ({ ...await importOriginal<typeof import('@tanstack/react-router')>(), useNavigate: () => vi.fn(), useRouterState: ({ select }: { select: (state: { location: { pathname: string } }) => string }) => select({ location: { pathname: '/account' } }) }))
 vi.mock('@/lib/account-activity', () => ({ watchAccountActivity: (refresh: () => Promise<void>) => { mocks.refresh = refresh; void refresh(); return () => {} } }))
 vi.mock('./app-sidebar', () => ({ AppSidebar: () => null }))
 vi.mock('./account-users-panel', () => ({ UsersPanel: () => null, accountRoleLabel: () => 'Администратор' }))

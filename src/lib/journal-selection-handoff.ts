@@ -1,3 +1,4 @@
+import { workspaceAnchor, workspaceHref, workspaceParams } from './workspace-address'
 import { userStorage } from '@/lib/user-storage'
 const JOURNAL_SELECTION_STORAGE_PREFIX = 'welding-journal:journal-selection:'
 const JOURNAL_SELECTION_QUERY_KEY = 'selection'
@@ -91,7 +92,7 @@ export function openJournalSelectionInNewTab(rowIds: readonly number[], sourceLa
 
 export function getJournalSelectionTokenFromUrl(href: string) {
   try {
-    return new URL(href, 'http://localhost').searchParams.get(JOURNAL_SELECTION_QUERY_KEY)?.trim() || ''
+    return workspaceParams(new URL(href, 'http://localhost')).get(JOURNAL_SELECTION_QUERY_KEY)?.trim() || ''
   } catch {
     return ''
   }
@@ -100,9 +101,10 @@ export function getJournalSelectionTokenFromUrl(href: string) {
 export function removeJournalSelectionTokenFromCurrentUrl() {
   if (typeof window === 'undefined') return
   const url = new URL(window.location.href)
-  if (!url.searchParams.has(JOURNAL_SELECTION_QUERY_KEY)) return
-  url.searchParams.delete(JOURNAL_SELECTION_QUERY_KEY)
-  window.history.replaceState(window.history.state, '', `${url.pathname}${url.search}${url.hash}`)
+  const params = new URLSearchParams(workspaceParams(url))
+  if (!params.has(JOURNAL_SELECTION_QUERY_KEY)) return
+  params.delete(JOURNAL_SELECTION_QUERY_KEY)
+  window.history.replaceState(window.history.state, '', workspaceHref(url.pathname, params, workspaceAnchor(url.hash)))
 }
 
 function getJournalSelectionStorageKey(token: string) {

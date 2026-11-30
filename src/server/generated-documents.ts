@@ -1,7 +1,7 @@
 import { auditSql, auditInsertedSql } from './audit-functions'
 import { DOCUMENT_JOINTS_REVISION, documentJointCompositionColumn, documentJointCompositionSearch, needsDocumentJointCompositionFilter, withDocumentJointCompositionFilter } from './document-joint-composition'
 import { createServerFn } from '@tanstack/react-start'
-import { and, asc, count, eq, inArray, max, min, sql } from 'drizzle-orm'
+import { and, asc, count, eq, gt, inArray, max, min, sql } from 'drizzle-orm'
 
 import { requireDb } from '@/db'
 import { appSettings, generatedDocuments, generatedDocumentWeldJoints, weldJoints } from '@/db/schema'
@@ -775,6 +775,30 @@ export async function persistGeneratedDocumentBatchRecordsInTransaction(
   }
   return resolvedDocumentIds
 }
+
+// Both generated and system document indexes keep their saved membership here.
+export const getSavedDocumentCompositionPage = createServerFn({ method: 'GET' })
+  .validator((data: { id: number; afterId: number }) => {
+    if (!Number.isSafeInteger(data?.id) || data.id < 1 || !Number.isSafeInteger(data.afterId) || data.afterId < 0) {
+      throw new Error('Некорректная ссылка на состав документа.')
+    }
+    return { id: data.id, afterId: data.afterId }
+  })
+  .handler(async ({ data }) => {
+    await assertSecurityScope('entry')
+    const limit = 100
+    const members = await requireDb().select({
+      id: weldJoints.id,
+      projectTitle: weldJoints.projectTitle,
+      subtitleCode: weldJoints.subtitleCode,
+      line: weldJoints.line,
+      joint: weldJoints.joint,
+    }).from(generatedDocumentWeldJoints)
+      .innerJoin(weldJoints, eq(weldJoints.id, generatedDocumentWeldJoints.weldJointId))
+      .where(and(eq(generatedDocumentWeldJoints.documentId, data.id), gt(generatedDocumentWeldJoints.weldJointId, data.afterId)))
+      .orderBy(asc(generatedDocumentWeldJoints.weldJointId)).limit(limit + 1)
+    return { members: members.slice(0, limit), next: members.length > limit ? members[limit - 1].id : null }
+  })
 
 export const getRemoteGeneratedDocumentRows = createServerFn({ method: 'GET' })
   .validator((data: { id: number }) => ({ id: requirePositiveId(data?.id, 'документа') }))

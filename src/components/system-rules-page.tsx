@@ -1,5 +1,7 @@
 import { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState } from 'react'
-import { useRouter } from '@tanstack/react-router'
+import { useWorkspaceNavigation, useWorkspaceUpdate } from '@/lib/workspace-navigation'
+import { useWorkspaceText } from '@/lib/use-workspace-form-navigation'
+import { useWorkspaceGridFilters } from '@/lib/use-workspace-grid-filters'
 import { AgGridProvider, AgGridReact } from 'ag-grid-react'
 import {
   ClientSideRowModelModule, ClientSideRowModelApiModule, ColumnApiModule, CustomFilterModule, QuickFilterModule,
@@ -55,28 +57,12 @@ function RuleValue({ data, value, colDef }: ICellRendererParams<ConnectionRule>)
 }
 
 export function SystemRulesPage() {
-  const router = useRouter({ warn: false })
-  const [section, setSection] = useState(() => getSystemRulesSection(window.location.search))
+  const { params, update } = useWorkspaceNavigation(['section'])
+  const section = getSystemRulesSection(params.toString())
   const [visited, setVisited] = useState<SystemRulesSection[]>([section])
-  const show = useCallback((next: SystemRulesSection) => {
-    setSection(next)
-    setVisited(previous => previous.includes(next) ? previous : [...previous, next])
-  }, [])
-  useEffect(() => {
-    const restore = () => show(getSystemRulesSection(window.location.search))
-    window.addEventListener('popstate', restore)
-    return () => window.removeEventListener('popstate', restore)
-  }, [show])
+  if (!visited.includes(section)) setVisited(previous => [...previous, section])
   function select(next: SystemRulesSection) {
-    show(next)
-    const url = new URL(window.location.href)
-    url.pathname = '/account'; url.searchParams.set('tab', 'rules'); url.searchParams.set('section', next)
-    if (url.href !== window.location.href) {
-      // A tab change keeps the page and our newly focused tab in place.
-      // Raw pushState lets route restoration overwrite the strip's scrollLeft.
-      if (router) void router.navigate({ href: url.pathname + url.search + url.hash, resetScroll: false })
-      else window.history.pushState(window.history.state, '', url)
-    }
+    update({ tab: 'rules', section: next })
   }
   const tabs = [{ id: 'connections', label: 'Соединения' }, { id: 'checks', label: 'Параметры проверки' }, { id: 'assignments', label: 'Назначения и расчёты' }] as const
   return <section className="min-w-0 space-y-4" aria-label="Правила системы">
@@ -142,7 +128,9 @@ function ConnectionRulesTable({ active }: { active: boolean }) {
     readyApi.hideColumnFilter(); readyApi.hidePopupMenu(); readyApi.hideColumnChooser()
   }, [active, readyApi])
   useProgramPageScroll(root, readyApi, active, '[data-rules-toolbar]', { stickyFrame: true })
-  const [search, setSearch] = useState('')
+  const [search, setSearch] = useWorkspaceText('ruleQ')
+  const update = useWorkspaceUpdate()
+  useWorkspaceGridFilters(readyApi, 'ruleFilters', active, 'values')
   const [count, setCount] = useState(CONNECTION_RULES.length)
   const [filtered, setFiltered] = useState(false)
   const columns = useMemo<ColDef<ConnectionRule>[]>(() => [
@@ -165,7 +153,7 @@ function ConnectionRulesTable({ active }: { active: boolean }) {
     setFiltered(Object.keys(api.current?.getFilterModel() ?? {}).length > 0)
   }, [])
   function reset() {
-    setSearch('')
+    update({ ruleQ: null, ruleFilters: null })
     api.current?.setFilterModel(null)
   }
   return <div className="min-w-0 space-y-4" data-page-scroll-root>

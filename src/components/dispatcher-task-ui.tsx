@@ -3,6 +3,7 @@ import { useState, type ReactNode } from 'react'
 import { ChevronDown, ChevronRight } from 'lucide-react'
 
 import { Button } from '@/components/ui/button'
+import { isTConnectionType } from '@/lib/connection-type'
 import { formatDisplayDate } from '@/lib/date-format'
 import { formatDaysLeft, formatReminderCount, formatTaskCount } from '@/lib/dispatcher-format'
 import {
@@ -10,6 +11,7 @@ import {
   getDispatcherTaskTypeLabel,
 } from '@/lib/dispatcher-settings'
 import { compareDispatcherTaskCodes } from '@/lib/dispatcher-task-row-codes'
+import { getSystemRule } from '@/lib/system-rule-catalog'
 import { getRepeatedJointTaskDetails, getRepeatedJointTaskDetailsHeading } from '@/lib/dispatcher-text'
 import type { DispatcherTask, RepeatedJointTaskGroup } from '@/lib/dispatcher-types'
 
@@ -139,7 +141,8 @@ export function DispatcherTaskDetails({ task, showHeading = true, workspace = fa
 function getDispatcherTaskMetrics(task: DispatcherTask) {
   if (task.kind !== 'percentage-line-control') return []
 
-  const percent = String((task.demandKind === 'pvk' ? task.row.pvkControlPercent ?? task.row.weldControlPercent : task.row.weldControlPercent) ?? '').trim()
+  const rowPercent = task.demandKind === 'pvk' ? task.row.pvkControlPercent ?? task.row.weldControlPercent : task.row.weldControlPercent
+  const percent = String(task.controlPercent ?? (isTConnectionType(task.row.connectionType) ? '' : rowPercent) ?? '').trim()
   const issueLabel = task.issue === 'missing'
     ? 'Осталось'
     : task.issue === 'excess'
@@ -150,7 +153,7 @@ function getDispatcherTaskMetrics(task: DispatcherTask) {
 
   return [
     { label: 'Контроль', value: percent ? (percent.endsWith('%') ? percent : `${percent}%`) : '-' },
-    { label: 'Клеймо', value: task.stamp },
+    ...(task.stamp ? [{ label: 'Клеймо', value: task.stamp }] : []),
     { label: 'Требуется', value: task.requiredControls },
     { label: 'Закрыто', value: task.coveredControls },
     { label: 'Назначено', value: task.assignedControls },
@@ -259,7 +262,7 @@ function getDispatcherTaskGroupSummaries(tasks: DispatcherTask[]) {
     if (summaries.has(code)) continue
     summaries.set(code, {
       code,
-      label: getDispatcherTaskTypeLabel(task),
+      label: getSystemRule(code)?.title ?? getDispatcherTaskTypeLabel(task),
     })
   }
   return [...summaries.values()].sort((left, right) => compareDispatcherTaskCodes(left.code, right.code))
@@ -279,7 +282,7 @@ function getDispatcherTaskGroupMetric(tasks: DispatcherTask[]) {
       : task.issue === 'suspend-welder'
       ? 'негодных'
       : 'проблем'
-    return `Клеймо ${task.stamp} · ${issueLabel} ${task.count}`
+    return `${task.stamp ? `Клеймо ${task.stamp}` : 'Вся линия'} · ${issueLabel} ${task.count}`
   }
   if (task.kind === 'welder-stamp-expiry') {
     const permitName = task.permitKind === 'dls' ? 'ДЛС' : 'НАКС'
@@ -287,7 +290,7 @@ function getDispatcherTaskGroupMetric(tasks: DispatcherTask[]) {
       ? `${permitName} просрочен ${formatDisplayDate(task.validTo)}`
       : `${permitName} до ${formatDisplayDate(task.validTo)} · ${formatDaysLeft(task.daysLeft)}`
   }
-  if (task.kind === 'duplicate-check') return `Дублей ${task.count}`
+  if (task.kind === 'duplicate-check') return `Совпадающих записей: ${task.count}`
   if (task.kind === 'create') return `Создать ${task.targetJoint}`
   if (task.kind === 'coil') return `Создать ${task.targetJoints.join(' + ')}`
   if (task.kind === 'delete') return `Удалить ${task.targetJoint}`

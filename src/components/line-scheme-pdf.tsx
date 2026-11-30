@@ -7,7 +7,7 @@ import { loadSchemePdfEngine } from '@/lib/line-scheme-pdf-engine'
 import { profileSchemePdf } from '@/lib/line-scheme-pdf-profile'
 import { mountSchemePdfPage } from '@/lib/line-scheme-pdf-render'
 import { pdfTurn, type PdfCamera, type PdfView } from '@/lib/line-scheme-pdf-camera'
-import { SCHEME_LEGEND, schemeAnchors, schemeDimensionEnds, type SchemeAnnotation, type SchemeDimension, type SchemePoint, type SchemeRevision } from '@/lib/line-schemes'
+import { SCHEME_LEGEND, type SchemeAnchor, schemeDimensionEnds, type SchemeAnnotation, type SchemeDimension, type SchemePoint, type SchemeRevision } from '@/lib/line-schemes'
 import { schemeDimensionGeometry, SCHEME_POINT_PREVIEW } from '@/lib/line-scheme-dimensions'
 import { LineSchemeViewControls, SCHEME_VIEW_MENU } from './line-scheme-view-controls'
 import { LineSchemeTextLeaders } from './line-scheme-text-leaders'
@@ -29,7 +29,7 @@ type Props = {
   focusDimension: { id: string; sequence: number } | null;
   annotations: SchemeAnnotation[]; selectedAnnotationIds: Set<string>; onSelectAnnotation: (item: SchemeAnnotation, additive?: boolean) => void; onObjectMenu: SchemeObjectMenuHandler; onMoveAnnotation: (item: SchemeAnnotation) => void;
   dimensionEditing: DimensionEditing;
-  dimensions: SchemeDimension[]; onEditDimension: (dimension: SchemeDimension) => void; onMoveDimension: (dimension: SchemeDimension) => void;
+  anchors: SchemeAnchor[]; dimensions: SchemeDimension[]; onEditDimension: (dimension: SchemeDimension) => void; onMoveDimension: (dimension: SchemeDimension) => void;
 }
 export const LineSchemePdf = memo(function LineSchemePdf(props: Props) {
   const [attempt, setAttempt] = useState(0), [error, setError] = useState(false)
@@ -161,7 +161,8 @@ const PointLayer = memo(function PointLayer(props: Props & { context: PdfCamera 
   useEffect(() => {
     const item = props.dimensions.find(item => item.id === props.focusDimension?.id)
     if (!item) return
-    const anchors = schemeAnchors(props.points, props.annotations), [from, to] = schemeDimensionEnds(item)
+    const { anchors } = props
+    const [from, to] = schemeDimensionEnds(item)
     const a = anchors.find(a => a.key === from), b = anchors.find(a => a.key === to)
     if (a && b) props.context.reveal(schemeDimensionGeometry(a, b, item))
   }, [props.focusDimension, props.context])
@@ -171,7 +172,7 @@ const PointLayer = memo(function PointLayer(props: Props & { context: PdfCamera 
     onPointerUpCapture={event => { if (!pending.current) return; event.stopPropagation(); suppressClick.current = props.placingLeader; const start = pending.current; pending.current = null; if (Math.hypot(start.x - event.clientX, start.y - event.clientY) < 5) { const p = normalizedPoint(props.context, event); props.onPlace(p.x, p.y, props.context.getSnapshot().rotation) } }}
     onPointerCancelCapture={() => { pending.current = null }}
     onClickCapture={event => { if (suppressClick.current) { suppressClick.current = false; event.preventDefault(); event.stopPropagation() } }}>
-    {!!props.dimensions.length && <LineSchemeDimensions dimensions={props.dimensions} anchors={schemeAnchors(props.points, props.annotations)} editing={props.dimensionEditing} onMenu={props.onObjectMenu} camera={props.context} editable={props.editable && !props.measuring} onEdit={props.onEditDimension} onMove={props.onMoveDimension} />}
+    {!!props.dimensions.length && <LineSchemeDimensions dimensions={props.dimensions} anchors={props.anchors} editing={props.dimensionEditing} onMenu={props.onObjectMenu} camera={props.context} editable={props.editable && !props.measuring} onEdit={props.onEditDimension} onMove={props.onMoveDimension} />}
     {props.annotations.some(item => item.leaderX != null) && <LineSchemeTextLeaders items={props.annotations} camera={props.context} />}
     {props.annotations.map(item => <LineSchemeAnnotationMarker key={item.id} item={item} camera={props.context} selected={props.selectedAnnotationIds.has(item.id)} editable={props.editable} measuring={props.measuring} onSelect={props.onSelectAnnotation} onMove={props.onMoveAnnotation} onMenu={props.onObjectMenu} />)}
     {props.points.map(point => <PointMarker key={point.id} point={point} context={props.context} selected={props.selectedIds.has(point.id)} editable={props.editable} measuring={props.measuring} onSelect={props.onSelect} onOpen={props.onOpen} onMove={props.onMove} onMenu={props.onMenu} />)}

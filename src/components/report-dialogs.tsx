@@ -1,5 +1,5 @@
 import { ReportDialogBoundary } from './report-dialog-boundary'
-import { lazy, Suspense } from 'react'
+import { lazy, Suspense, useEffect, useState } from 'react'
 import type { ReportChainDialogProps } from '@/components/report-chain-dialog'
 import type { ReportFieldEditorProps } from '@/components/report-field-editor'
 import type { ReportLnkDialogsProps } from '@/components/report-lnk-dialogs'
@@ -16,7 +16,27 @@ import {
   type WorkflowRootCauseNavigationProps,
 } from '@/components/workflow-root-cause-navigation'
 
-const ReportChainDialog = lazy(() => import('@/components/report-chain-dialog').then((module) => ({ default: module.ReportChainDialog })))
+type ChainDialogComponent = typeof import('@/components/report-chain-dialog')['ReportChainDialog']
+let loadedChainDialog: ChainDialogComponent | undefined
+
+function ReportChainDialog(props: ReportChainDialogProps) {
+  const [Component, setComponent] = useState(() => loadedChainDialog)
+  const [failure, setFailure] = useState<{ cause: unknown } | null>(null)
+  useEffect(() => {
+    if (Component) return
+    let open = true
+    // A same-route history update can delay Suspense's reveal after the chunk is ready.
+    void import('@/components/report-chain-dialog').then(module => {
+      loadedChainDialog = module.ReportChainDialog
+      if (open) setComponent(() => module.ReportChainDialog)
+    }, cause => {
+      if (open) setFailure({ cause })
+    })
+    return () => { open = false }
+  }, [Component])
+  if (failure) throw failure.cause
+  return Component ? <Component {...props} /> : null
+}
 const ReportWeldEditor = lazy(() => import('@/components/report-weld-editor').then((module) => ({ default: module.ReportWeldEditor })))
 const ReportFieldEditor = lazy(() => import('@/components/report-field-editor').then((module) => ({ default: module.ReportFieldEditor })))
 const ReportPstoDialogs = lazy(() => tracePstoProgramModule('group', () => import('@/components/report-psto-dialogs')).then((module) => ({ default: module.ReportPstoDialogs })))
@@ -58,9 +78,7 @@ export function ReportDialogs({
     <>
       {chainDialogProps.dialogProps ? (
         <ReportDialogBoundary onClose={chainDialogProps.dialogProps.onClose}>
-          <Suspense fallback={null}>
-            <ReportChainDialog {...chainDialogProps} />
-          </Suspense>
+          <ReportChainDialog {...chainDialogProps} />
         </ReportDialogBoundary>
       ) : null}
       {weldEditorProps.formKey && weldEditorProps.formProps ? (

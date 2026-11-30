@@ -1,7 +1,7 @@
-import { getDispatcherTaskSettingId } from '@/lib/dispatcher-settings'
+import { getDispatcherTaskCode, getDispatcherTaskSettingId } from '@/lib/dispatcher-settings'
 import { CHAIN_ACTUALITY_REASON } from '@/lib/dispatcher-check-reasons'
 import type { RepeatedJointTask } from '@/lib/dispatcher-types'
-import { isSystemDispatcherWarningTask } from '@/lib/dispatcher-types'
+import { isLineScopedDispatcherTask, isSystemDispatcherWarningTask } from '@/lib/dispatcher-types'
 import { isUnofficialJoint } from '@/lib/joint-display'
 import { getUnofficialDuplicateControlBlockReason } from '@/lib/duplicate-control-officiality'
 import type { WorkflowRootCauseAction } from '@/lib/workflow-root-cause-actions'
@@ -198,9 +198,9 @@ export function getDispatcherTaskActionSpecs(
 }
 
 export function getDispatcherTaskScopeLabel(task: RepeatedJointTask) {
-  if (task.kind === 'check' && task.reason === CHAIN_ACTUALITY_REASON) return 'Цепочка стыка'
-  if (task.kind === 'line-consistency') return 'Вся линия'
-  if (task.kind === 'percentage-line-control') return 'Линия и клеймо'
+  if (task.kind === 'check' && (getDispatcherTaskCode(task) === 'СП-09' || task.reason === 'проверить даты сварки')) return 'Цепочка стыка'
+  if (task.kind === 'percentage-line-control' && task.stamp) return 'Линия и клеймо'
+  if (isLineScopedDispatcherTask(task)) return 'Вся линия'
   if (task.kind === 'duplicate-check') return 'Совпадающие стыки'
   if (task.kind === 'create' || task.kind === 'coil' || task.kind === 'delete' || task.kind === 'rename') {
     return 'Цепочка стыка'

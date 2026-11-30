@@ -233,7 +233,13 @@ test('200k, five browser clients, mixed reads/writes/import/documents under expl
         if (round === 0) {
           const cancelled = await openEditor(page)
           await cancelled.getByLabel('Изометрия', { exact: true }).fill('DO-NOT-SAVE')
-          await cancelled.getByRole('button', { name: 'Отмена', exact: true }).click()
+          const discard = page.waitForEvent('dialog').then(async prompt => {
+            await prompt.accept()
+            expect(prompt.type()).toBe('confirm')
+            expect(prompt.message()).toBe('Закрыть карточку и потерять несохранённые изменения?')
+          })
+          await Promise.all([discard, cancelled.getByRole('button', { name: 'Отмена', exact: true }).click()])
+          await expect(cancelled).toBeHidden()
           expect((await getWriter()).isometry).toBe(writerBefore.isometry)
         }
         const editor = await openEditor(page), value = `MIX-UI-${round}`

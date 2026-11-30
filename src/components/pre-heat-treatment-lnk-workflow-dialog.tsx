@@ -1,3 +1,6 @@
+import { useWorkflowDraftNavigation, useWorkflowSelectionChanges } from '@/lib/use-workflow-draft-navigation'
+import { resolveBeforeHeatRequestAddress } from '@/server/weld-read-api'
+import { useWorkspaceQueryValue, useWorkspaceUpdate, workspaceRecordId, useWorkspaceParam } from '@/lib/workspace-navigation'
 import { runDocumentSave } from '@/lib/run-document-save'
 import { collectResultRequestSources } from '@/lib/result-request-sources'
 import { useResultRequestSources } from '@/components/use-result-request-sources'
@@ -200,24 +203,71 @@ export function PreHeatTreatmentLnkWorkflowDialog({
   const [search, setSearch] = useState('')
   const [selectedSearch, setSelectedSearch] = useState('')
   const [rowsViewMode, setRowsViewMode] = useState<SelectedRowsViewMode>('all')
-  const [workspaceTab, setWorkspaceTab] = useState<DocumentWorkspaceTab>('joints')
+  const [workspaceTab, setWorkspaceTab] = useWorkspaceParam<DocumentWorkspaceTab>('workTab', (mode === 'result' ? ['joints','documents','specialists'] : ['joints','documents']), 'joints')
   const [naming, setNaming] = useState<RequestNamingState>(() =>
     getDefaultNamingState(),
   )
-  const [selectedMethods, setSelectedMethods] = useState<Set<PreHeatTreatmentLnkMethodCode>>(() =>
+  const [selectedMethods, applySelectedMethods] = useState<Set<PreHeatTreatmentLnkMethodCode>>(() =>
     getInitialRequestMethods(mode, rows, initialSelectedIds, initialMethodCode),
   )
+  const methodChanges = useWorkflowSelectionChanges(selectedMethods)
+  const setSelectedMethods = methodChanges.track(applySelectedMethods)
   const [resultMethod, setResultMethod] = useState<PreHeatTreatmentLnkMethodCode | ''>(() =>
     getInitialResultMethod(mode, rows, initialSelectedIds, initialMethodCode),
   )
   const [selectedRequest, setSelectedRequest] = useState<RequestDocumentIdentity | null>(null)
   const requestKey = selectedRequest?.key ?? ''
-  const [requestSubmitMode, setRequestSubmitMode] = useState<LnkRequestComposerMode>(initialRequestSubmitMode)
-  const [existingRequestKey, setExistingRequestKey] = useState('')
+  const [modeParam, setModeParam] = useWorkspaceParam('mode', ['new','add'] as const, initialRequestSubmitMode === 'extend' ? 'add' : 'new', { clear: ['requestId'] })
+  const requestSubmitMode: LnkRequestComposerMode = modeParam === 'add' ? 'extend' : 'create'
+  const setRequestSubmitMode = (next: LnkRequestComposerMode) => setModeParam(next === 'extend' ? 'add' : 'new')
+  const [localRequestKey, setExistingRequestKey] = useState('')
+  const updateLocation = useWorkspaceUpdate()
+  const rawRequestId = useWorkspaceQueryValue('requestId')
+  const requestId = requestSubmitMode === 'extend' && mode === 'request' ? workspaceRecordId(rawRequestId ?? null) : null
+  const pickedAddress = useRef<Awaited<ReturnType<typeof resolveBeforeHeatRequestAddress>>>(null)
+  const addressed = useQuery({ queryKey: ['pre-heat-request-address', requestId], enabled: Boolean(requestId), retry: false,
+    queryFn: ({ signal }) => {
+      // The name lookup already returned this exact ID for the same click.
+      // Consume it once; a subsequent visit or refresh reads the current document.
+      const picked = pickedAddress.current
+      pickedAddress.current = null
+      return picked && picked.documentId === requestId ? picked : resolveBeforeHeatRequestAddress({ data: { id: requestId! }, signal })
+    } })
+  const chosen = useRef<AbortController | null>(null)
+  const [localChoice, setLocalChoice] = useState<{ previous: string | null | undefined; key: string }>()
+  useEffect(() => {
+    setLocalChoice(undefined)
+    return () => chosen.current?.abort()
+  }, [mode, requestSubmitMode, rawRequestId])
+  const existingRequestKey = localChoice && localChoice.previous === rawRequestId ? localChoice.key
+    : requestId ? addressed.data?.key ?? '' : localRequestKey
+  function selectRequest(option: RequestDocumentIdentity | null) {
+    if (option && option.key === existingRequestKey && (chosen.current || addressed.data?.key === option.key)) return
+    chosen.current?.abort()
+    pickedAddress.current = null
+    const controller = new AbortController()
+    chosen.current = controller
+    setLocalChoice({ previous: rawRequestId, key: option?.key ?? '' })
+    setExistingRequestKey(option?.key ?? '')
+    if (!option) { updateLocation({ requestId: null }); return }
+    void resolveBeforeHeatRequestAddress({ data: { name: option.name, date: option.date }, signal: controller.signal })
+      .then(record => {
+        if (controller.signal.aborted) return
+        if (record) {
+          pickedAddress.current = record
+          queryClient.setQueryData(['pre-heat-request-address', record.documentId], record)
+        }
+        updateLocation({ requestId: record ? String(record.documentId) : null })
+      }, () => {
+        if (controller.signal.aborted) return
+        chosen.current = null
+        updateLocation({ requestId: null })
+      })
+  }
   const [existingRequestSearch, setExistingRequestSearch] = useState('')
   const [defaultResult, setDefaultResult] = useState('')
   const [rowResults, setRowResults] = useState<Record<number, string>>({})
-  const [selectedIds, setSelectedIds, selectionWarning] = useWorkflowSelectionState(() => (
+  const [selectedIds, applySelectedIds, selectionWarning] = useWorkflowSelectionState(() => (
     mode === 'request'
       ? new Set(rows.flatMap((row) => (
           initialSelectedIds.has(row.id) && hasAvailableRequestPosition(row, selectedMethods)
@@ -226,6 +276,8 @@ export function PreHeatTreatmentLnkWorkflowDialog({
         )))
       : new Set()
   ))
+  const rowChanges = useWorkflowSelectionChanges(selectedIds)
+  const setSelectedIds = mode === 'request' ? rowChanges.track(applySelectedIds) : applySelectedIds
   const initialSelectionSignature = useMemo(
     () => [...initialSelectedIds].sort((left, right) => left - right).join(','),
     [initialSelectedIds],
@@ -245,7 +297,8 @@ export function PreHeatTreatmentLnkWorkflowDialog({
 
     const nextSelectedMethods = getInitialRequestMethods(mode, rows, initialSelectedIds, initialMethodCode)
     const nextResultMethod = getInitialResultMethod(mode, rows, initialSelectedIds, initialMethodCode)
-    setSelectedMethods(nextSelectedMethods)
+    methodChanges.reset()
+    applySelectedMethods(nextSelectedMethods)
     setResultMethod(nextResultMethod)
     const initialResultRows = mode === 'result' && nextResultMethod
       ? rows.filter(row => initialSelectedIds.has(row.id) && canAddPreHeatTreatmentResult(row, nextResultMethod, saveCheckSettings))
@@ -255,7 +308,8 @@ export function PreHeatTreatmentLnkWorkflowDialog({
     setSelectedRequest(initialRequests.length === 1 ? initialRequests[0]! : options.length === 1 ? options[0]! : null)
     setRowsViewMode('all')
 
-    setSelectedIds(mode === 'request'
+    rowChanges.reset()
+    applySelectedIds(mode === 'request'
       ? new Set(rows.flatMap((row) => (
           initialSelectedIds.has(row.id) && hasAvailableRequestPosition(row, nextSelectedMethods)
             ? [row.id]
@@ -280,8 +334,8 @@ export function PreHeatTreatmentLnkWorkflowDialog({
     [resultMethod, rows, selectedRequest],
   )
   const existingRequestOptions = useMemo(
-    () => getAllPreHeatTreatmentRequestOptions(rows),
-    [rows],
+    () => collectRequestDocumentIdentities([...getAllPreHeatTreatmentRequestOptions(rows), ...(requestId && addressed.data ? [addressed.data] : [])]),
+    [rows, requestId, addressed.data],
   )
   const filteredExistingRequestOptions = useMemo(() => {
     const query = normalizeSearchText(existingRequestSearch)
@@ -297,14 +351,14 @@ export function PreHeatTreatmentLnkWorkflowDialog({
     ? [selectedExistingRequest, ...filteredExistingRequestOptions]
     : filteredExistingRequestOptions
   useEffect(() => {
-    if (!isContextReady) return
+    if (!isContextReady || !selectionInitialized) return
     onCandidateFilterChange?.({
       methodCodes: mode === 'request'
         ? [...selectedMethods]
         : resultMethod ? [resultMethod] : [],
       request: mode === 'result' ? selectedRequest : null,
     })
-  }, [isContextReady, mode, onCandidateFilterChange, resultMethod, selectedMethods, selectedRequest])
+  }, [isContextReady, mode, onCandidateFilterChange, resultMethod, selectedMethods, selectedRequest, selectionInitialized])
   const sourceRows = useMemo(() => {
     if (mode === 'request') return rows
     if (!resultMethod) return []
@@ -330,8 +384,8 @@ export function PreHeatTreatmentLnkWorkflowDialog({
   )
   const filteredRows = useMemo(() => filterRows(sourceRows, search), [search, sourceRows])
   const filteredAvailableRows = useMemo(
-    () => filteredRows.filter((row) => !getRowBlockReason(row)),
-    [filteredRows, getRowBlockReason],
+    () => filteredRows === sourceRows ? availableRows : filteredRows.filter((row) => !getRowBlockReason(row)),
+    [availableRows, filteredRows, getRowBlockReason, sourceRows],
   )
   const selectedRows = useMemo(
     () => rows.filter((row) => selectedIds.has(row.id) && !getRowBlockReason(row)),
@@ -666,6 +720,7 @@ export function PreHeatTreatmentLnkWorkflowDialog({
     if (result) setRowsResult([...selectedIds], result)
   }
 
+  const canChangeStage = useWorkflowDraftNavigation(date, naming, defaultResult, Object.keys(rowResults).length > 0 || (mode === 'request' && (rowChanges.changed || methodChanges.changed)), mutation.isPending)
   const content = (
     <>
       <WorkflowSelectionWarning message={selectionWarning} />
@@ -678,7 +733,7 @@ export function PreHeatTreatmentLnkWorkflowDialog({
             <LnkControlStageSwitch
               value="beforeHeatTreatment"
               disabled={mutation.isPending}
-              onChange={(stage) => onStageChange(stage, [...selectedIds], requestSubmitMode)}
+              onChange={(stage) => { if (canChangeStage()) onStageChange(stage, [...selectedIds], requestSubmitMode) }}
             />
           ) : undefined}
         />
@@ -697,7 +752,7 @@ export function PreHeatTreatmentLnkWorkflowDialog({
             <LnkControlStageSwitch
               value="beforeHeatTreatment"
               disabled={mutation.isPending}
-              onChange={(stage) => onStageChange(stage, [...selectedIds], 'create')}
+              onChange={(stage) => { if (canChangeStage()) onStageChange(stage, [...selectedIds], 'create') }}
             />
           ) : undefined}
         />
@@ -730,8 +785,9 @@ export function PreHeatTreatmentLnkWorkflowDialog({
                 ariaLabel="Существующая заявка"
                 value={existingRequestKey}
                 options={visibleExistingRequestOptions}
-                onChange={(request) => setExistingRequestKey(request?.key ?? '')}
+                onChange={selectRequest}
               />
+              {rawRequestId && (!requestId || (!addressed.isPending && !addressed.data)) && <span role="alert">Заявка по ссылке не найдена.</span>}
             </label>
           </div>
           <div className="mt-2 flex h-10 min-w-0 items-center overflow-hidden rounded-md border border-sky-200 bg-sky-50 px-3 text-xs text-sky-900">

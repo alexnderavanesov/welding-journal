@@ -47,6 +47,7 @@ export type LnkRequestExtensionAnalysis = {
 }
 
 export type LnkRequestExtensionOption = RequestDocumentIdentity & {
+  documentId?: number
   rowCount: number
   positionCount: number
   methodCodes: string[]

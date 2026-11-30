@@ -45,6 +45,7 @@ export type PstoLineAssignmentAction = 'assign' | 'remove' | 'cancel' | 'reactiv
 export type PstoLineAssignmentState = 'assigned' | 'cancelled' | 'unassigned' | 'mixed'
 
 export type PstoLineAssignmentSummary = PstoLineIdentity & {
+  lineId?: number
   programState?: PstoLineAssignmentState
   exceptionCount?: number
   key: string
@@ -60,6 +61,7 @@ export type PstoLineAssignmentSummary = PstoLineIdentity & {
 export type PstoLineAssignmentFilter = 'all' | 'assigned' | 'cancelled' | 'unassigned' | 'partial'
 
 export type PstoLineAssignmentPageRequest = {
+  lineId?: number
   search?: string
   filter?: PstoLineAssignmentFilter
   page?: number

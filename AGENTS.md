@@ -50,6 +50,7 @@
 
 ## User-facing reports
 
+- User clarification (2026-11-27): a comment during implementation adds to the current task. Carry outstanding comparisons, decisions and checks through completion alongside the new point. Account for each proposal in the final result, including measured reasons for leaving an existing implementation in place.
 - Keep both final messages and written reports concise and focused on what matters to the user: the result, important findings, remaining risks, unverified behavior, migration requirements, and any action or decision needed from the user.
 - Put blockers and consequential limitations first. Give a brief verification summary; do not bury important details in exhaustive logs, technical chronology, large checklists, or repeated test statistics. Provide detailed diagnostics only when requested or necessary to explain a material issue.
 
@@ -65,6 +66,7 @@
 - Never run migrations from a non-main branch.
 - Standing permission (user clarification, 2026-09-29): local migrations, including the main local working database and disposable local test databases, may run without asking again. Verify the local host and exact database name, review the generated migration, and preserve existing data. Do not request repeated permission for local/test migrations.
 - Automated tests, synthetic fixtures, and load runs must still use a separate disposable local test database; verify its isolation and empty initial state before setup. Permission to migrate the main local database does not authorize replacing it, clearing it, or using it for destructive tests.
+- For custom fixture runners, set the disposable database URL in the process environment before loading any application modules. The application pool captures its URL at import time. Before fixture writes, verify `current_database()` through each connection used for writes, including the application pool. A check on a separate fixture client cannot verify that pool.
 - Remote migrations, especially production migrations, require separate direct authorization for the specific action under the production boundary above. Local/testing permission never authorizes production migrations or other production changes.
 - Treat `src/db/schema.ts` as the source of truth for database shape.
 - For schema changes, update the Drizzle schema first, then generate migrations with `pnpm db:generate`.

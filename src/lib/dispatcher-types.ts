@@ -141,6 +141,7 @@ export type PercentageLineControlTask = {
   row: WeldRow
   issue: 'missing' | 'excess' | 'new-welder' | 'rejected-rows' | 'suspend-welder'
   demandKind?: 'common' | 'pvk'
+  controlPercent?: number
   projectTitle: string
   subtitleCode: string
   line: string
@@ -176,6 +177,10 @@ export type WelderStampExpiryTask = {
   validTo: string
   daysLeft: number
   expired: boolean
+}
+
+export function isLineScopedDispatcherTask(task: RepeatedJointTask) {
+  return task.kind === 'percentage-line-control' || (task.kind === 'line-consistency' && task.systemWarningCode !== 'СП-08')
 }
 
 export type DispatcherTask = RepeatedJointTask | WelderStampExpiryTask

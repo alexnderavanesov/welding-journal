@@ -21,15 +21,19 @@ export function filterWelderStampRecords(records: WelderStampRecord[], search: s
   const thicknessFrom = filters.thicknessFrom ? parseWelderStampNumber(filters.thicknessFrom) : null
   const thicknessTo = filters.thicknessTo ? parseWelderStampNumber(filters.thicknessTo) : null
 
-  return records.filter((record) =>
-    matchesWelderStampTextSearch(record, needle) &&
-    matchesWelderStampRangeFilter(record, 'diameter', diameterFrom, diameterTo) &&
-    matchesWelderStampRangeFilter(record, 'thickness', thicknessFrom, thicknessTo) &&
-    matchesWelderStampDateFilter(record, filters.validFrom, filters.validTo),
-  )
+  if (!needle && diameterFrom === null && diameterTo === null && thicknessFrom === null && thicknessTo === null && !filters.validFrom && !filters.validTo) return records
+  return records.filter((record) => {
+    const permits = getAllWelderStampPermits(record)
+    return matchesWelderStampTextSearch(record, permits, needle) &&
+      matchesWelderStampRangeFilter(permits, 'diameter', diameterFrom, diameterTo) &&
+      matchesWelderStampRangeFilter(permits, 'thickness', thicknessFrom, thicknessTo) &&
+      matchesWelderStampDateFilter(permits, filters.validFrom, filters.validTo)
+  })
 }
 
-function matchesWelderStampTextSearch(record: WelderStampRecord, needle: string) {
+type Permit = WelderStampNaksPermit | WelderStampDlsPermit
+
+function matchesWelderStampTextSearch(record: WelderStampRecord, permits: Permit[], needle: string) {
   if (!needle) return true
 
   return [
@@ -44,7 +48,7 @@ function matchesWelderStampTextSearch(record: WelderStampRecord, needle: string)
     record.thicknessTo,
     formatWelderStampDate(record.validFrom),
     formatWelderStampDate(record.validTo),
-    ...getAllWelderStampPermits(record).flatMap((permit) => [
+    ...permits.flatMap((permit) => [
       'number' in permit ? permit.number : '',
       permit.weldType,
       permit.materialGroups,
@@ -62,14 +66,14 @@ function matchesWelderStampTextSearch(record: WelderStampRecord, needle: string)
     .includes(needle)
 }
 
-function matchesWelderStampRangeFilter(record: WelderStampRecord, range: 'diameter' | 'thickness', filterFrom: number | null, filterTo: number | null) {
+function matchesWelderStampRangeFilter(permits: Permit[], range: 'diameter' | 'thickness', filterFrom: number | null, filterTo: number | null) {
   if (filterFrom === null && filterTo === null) return true
 
-  return getAllWelderStampPermits(record).some((permit) => matchesPermitRange(permit, range, filterFrom, filterTo))
+  return permits.some((permit) => matchesPermitRange(permit, range, filterFrom, filterTo))
 }
 
 function matchesPermitRange(
-  permit: WelderStampNaksPermit | WelderStampDlsPermit,
+  permit: Permit,
   range: 'diameter' | 'thickness',
   filterFrom: number | null,
   filterTo: number | null,
@@ -87,13 +91,13 @@ function matchesPermitRange(
   return recordFrom <= effectiveFilterTo && effectiveRecordTo >= effectiveFilterFrom
 }
 
-function matchesWelderStampDateFilter(record: WelderStampRecord, filterFrom: string, filterTo: string) {
+function matchesWelderStampDateFilter(permits: Permit[], filterFrom: string, filterTo: string) {
   if (!filterFrom && !filterTo) return true
 
   const effectiveFilterFrom = filterFrom || '0000-01-01'
   const effectiveFilterTo = filterTo || '9999-12-31'
 
-  return getAllWelderStampPermits(record).some((permit) => permit.validFrom <= effectiveFilterTo && permit.validTo >= effectiveFilterFrom)
+  return permits.some((permit) => permit.validFrom <= effectiveFilterTo && permit.validTo >= effectiveFilterFrom)
 }
 
 export function hasWelderStampRangeFilters(filters: WelderStampFilters) {

@@ -1,10 +1,46 @@
 import { describe, expect, it } from 'vitest'
 
 import type { WeldRow } from '@/lib/dispatcher-types'
-import { buildWelderStatisticsSummary } from '@/lib/welder-statistics-summary'
+import { buildWelderStatisticsSummary, createWelderStatisticsAccumulator } from '@/lib/welder-statistics-summary'
 import type { WelderStampRecord } from '@/lib/welder-stamp-types'
 
 describe('buildWelderStatisticsSummary', () => {
+  it('combines aliases, shared stamp pairs and daily drilldowns across disjoint batches', () => {
+    const registry = [welderStamp({ naksStamp: 'A111', internalStamp: 'OLD-A', welderName: 'Иванов' })]
+    const rows: WeldRow[] = [
+      { id: 90, joint: 'F2', weldDate: '2026-07-01', wdi: '6', stamp1KFact: 'OLD-A', stamp1ZFact: 'a111',
+        hasVik: 'да', vikResult: 'годен', materialGroup: 'M01' },
+      { id: 10, joint: 'S2', weldDate: '2026-07-01', wdi: '4', stamp1KFact: 'old-a', stamp1ZFact: 'beta',
+        hasRk: 'да', rkResult: 'ремонт', materialGroup: 'M05' },
+      { id: 14, joint: 'S3', weldDate: '2026-07-02', wdi: '2', stamp1KFact: 'BETA',
+        hasVik: 'да', vikRequest: 'ВИК', materialGroup: 'M01' },
+      { id: 8, joint: 'S2', stamp1KFact: 'OLD-A', wdi: '9' },
+      { id: 9, joint: 'S2', weldDate: '2026-06-30', stamp1KFact: 'OLD-A', wdi: '9', officiality: 'неофициальный',
+        hasRk: 'да', rkResult: 'вырез' },
+    ]
+    for (const unit of ['joints', 'wdi'] as const) {
+      const first = unit === 'joints' ? 1 : 6, half = unit === 'joints' ? 0.5 : 2, third = unit === 'joints' ? 1 : 2
+      const accumulator = createWelderStatisticsAccumulator(registry, '2026-07-01', '2026-07-02', unit)
+      accumulator.add(rows.slice(0, 1))
+      accumulator.add([])
+      accumulator.add(rows.slice(1))
+      const summary = accumulator.finish()
+      expect(summary).toEqual(buildWelderStatisticsSummary(rows, registry, '2026-07-01', '2026-07-02', unit))
+      expect(summary).toMatchObject({ totalWelders: 2, total: first + 2 * half + third, good: first, rejected: 2 * half,
+        waitingControl: third, fGood: first, sRejected: 2 * half })
+      expect(summary.rows.find(row => row.stamp === 'A111')).toMatchObject({
+        welderName: 'Иванов', searchStamps: ['A111', 'OLD-A'], total: first + half,
+        goodRowIds: [90], rejectedRowIds: [10], rowIds: [10, 90], defectPercent: 100 * (half / (first + half)),
+        daily: [{ date: '2026-07-01', total: first + half, joints: 2, rowIds: [10, 90] }],
+        materialGroups: [{ key: 'M01', good: first }, { key: 'M05', rejected: half }],
+      })
+      expect(summary.rows.find(row => row.stamp === 'beta')).toMatchObject({
+        searchStamps: ['beta'], rowIds: [10, 14], waitingControlRowIds: [14], rejectedRowIds: [10],
+        daily: [{ date: '2026-07-01', total: half, rowIds: [10] }, { date: '2026-07-02', total: third, rowIds: [14] }],
+      })
+    }
+  })
+
   it('uses one factual identity across rows and pairs regardless of stamp case', () => {
     const rows = [
       { id: 1, stamp1KFact: ' abc ' },

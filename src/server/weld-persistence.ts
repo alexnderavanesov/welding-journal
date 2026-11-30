@@ -29,6 +29,7 @@ type WeldFieldKey,
 type WeldInput
 } from '@/lib/weld-fields'
 import { normalizeWeldInput } from '@/lib/weld-import-export'
+import { JOURNAL_INLINE_FIELDS } from '@/lib/journal-inline-edit'
 import { parseCell } from '@/lib/weld-import-parsers'
 import {
 splitWeldImportInsertBatches
@@ -49,13 +50,30 @@ import {
 WELD_TABLE_COLUMNS,
 WELD_TABLE_RETURNING,
 } from '@/server/weld-server-shared'
-export { WELD_TABLE_RETURNING }
 import {
   LNK_PROFILE_FIELD_KEYS,
   PSTO_PROFILE_FIELD_KEYS,
   SYSTEM_FIELD_KEYS,
   WELDING_PROFILE_FIELD_KEYS,
 } from '@/server/weld-mutation-policy'
+
+export { WELD_TABLE_RETURNING }
+
+const storedWeldKeys = Object.keys(WELD_TABLE_COLUMNS) as Array<keyof WeldJoint>
+
+/** Both rows are complete database projections. New columns automatically
+ * require the normal sync if they change. Ignore only the journal save stamps. */
+export function isJournalFieldOnlyChange(previous: WeldJoint, saved: WeldJoint) {
+  let changed = false
+  for (const key of storedWeldKeys) {
+    if (key === 'updatedAt' || key === 'weldingUpdatedAt') continue
+    const before = previous[key], after = saved[key]
+    if (before === after || before instanceof Date && after instanceof Date && before.getTime() === after.getTime()) continue
+    if (!JOURNAL_INLINE_FIELDS.has(key as WeldFieldKey)) return false
+    changed = true
+  }
+  return changed
+}
 
 export const WELD_BATCH_PROFILE_TIMESTAMP_KEYS = [
   'weldingUpdatedAt',

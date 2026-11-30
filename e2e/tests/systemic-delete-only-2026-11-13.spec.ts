@@ -1,9 +1,11 @@
 import { randomUUID } from 'node:crypto'
 import { expect, test } from '@playwright/test'
 import { completeAccountLink, inviteAccount } from '../../src/server/account-management'
+import { ensureDispatcherTaskIndexFresh } from '../../src/server/dispatcher-task-index'
 import type { Permission } from '../../src/lib/access-permissions'
 import { latestE2eToken, resetE2eAccountFixtureLimits } from '../authentication'
 import { withE2eDatabase } from '../database'
+import { withLineProgramFixture } from '../line-program-fixtures'
 import { deserializeRpcResponse, serializeRpcData, siblingRpcUrl } from '../rpc'
 import { asE2eOwner } from '../with-owner-access'
 
@@ -14,6 +16,7 @@ const scenarios = [
   { operation: 'correctPstoCycleStage', area: 'psto', kind: 'psto', edit: 'update', ui: false },
   { operation: 'correctPreHeatTreatmentLnkResult', area: 'lnk', kind: 'pre', edit: 'update', ui: false },
   { operation: 'manageLnkRequestDocument', area: 'lnk', kind: 'lnk', edit: 'rename', ui: true },
+  { operation: 'correctPstoCycleStage', area: 'psto', kind: 'psto', edit: 'update', ui: true },
 ] as const
 
 for (const scenario of scenarios) test(`${scenario.operation}: delete-only ${scenario.ui ? 'UI' : 'RPC'} works and cannot edit`, async ({ browser, baseURL }) => {
@@ -22,16 +25,22 @@ for (const scenario of scenarios) test(`${scenario.operation}: delete-only ${sce
   const rights = (action: 'edit' | 'delete') => ['welding.view', `${scenario.area}.view`, `${scenario.area}.${action}`] as Permission[]
   await asE2eOwner(inviteAccount, 'welding.view')({ name: 'Удаление без редактирования', email, title: '', role: 'user', permissions: rights('edit') })
   await completeAccountLink({ token: await latestE2eToken(), kind: 'invite', password: 'audit123!' })
-  const fixture = await withE2eDatabase(async db => {
+  const fixture = await withLineProgramFixture(async db => {
     const lineId = (await db.query('insert into line_programs(project_title,line,psto_assignment) values($1,$2,$3) returning id', [project, line, scenario.kind === 'lnk' ? 'unassigned' : 'assigned'])).rows[0].id
     const record: Record<string, unknown> = { project_title: project, line, line_program_id: lineId, joint: 'F1', connection_type: 'С17', officiality: 'действующий', revision_actuality: 'актуальная', weld_date: '2026-01-01', stamp_1_k: 'AAAA' }
-    if (scenario.kind === 'lnk') Object.assign(record, { has_vik: 'да', vik_request: requestName, vik_request_date: '2026-01-02', vik_result: 'ожидает НК' })
+    // A welded joint with one pending VIK request already has this published
+    // status. A first report opening must not turn a permissions check into a
+    // row-version race with the dispatcher's publication of missing test data.
+    if (scenario.kind === 'lnk') Object.assign(record, { has_vik: 'да', vik_request: requestName, vik_request_date: '2026-01-02', vik_result: 'ожидает НК', final_status: 'ожидает НК' })
     else Object.assign(record, { psto_required: 'да', ...(scenario.kind === 'psto' ? { psto_request: requestName, psto_request_date: '2026-01-02', psto_result: 'ожидает' } : { pre_heat_treatment_required: true, has_vik: 'да' }) })
     const keys = Object.keys(record)
     const rowId = (await db.query(`insert into weld_joints(${keys.join(',')}) values(${keys.map((_, i) => `$${i + 1}`).join(',')}) returning id`, Object.values(record))).rows[0].id
     const relationId = scenario.kind === 'pre' ? (await db.query("insert into pre_heat_treatment_controls(weld_joint_id,method,request_name,request_date,result) values($1,'ВИК',$2,'2026-01-02','ожидает НК') returning id", [rowId, requestName])).rows[0].id : undefined
     return { rowId, relationId }
   })
+  // Publish the raw seed's derived status before the operator reads its version.
+  // A separate workflow-conflict test covers changes after confirmation opens.
+  await ensureDispatcherTaskIndexFresh()
   const context = await browser.newContext({ baseURL, storageState: { cookies: [], origins: [] } })
   const readFacts = () => withE2eDatabase(async db => ({
     row: (await db.query('select to_jsonb(w) as row from weld_joints w where id=$1', [fixture.rowId])).rows[0].row,
@@ -61,7 +70,21 @@ for (const scenario of scenarios) test(`${scenario.operation}: delete-only ${sce
     expect((await call(scenario.operation, { ...payload, action: scenario.edit, nextRequestName: 'FORGED', name: 'FORGED', result: 'годен' })).error?.message).toContain('Недостаточно прав')
     for (const action of ['delete-and-update', null]) expect((await call(scenario.operation, { ...payload, action })).error).toBeDefined()
     expect(await readFacts()).toEqual(original)
-    if (scenario.ui) {
+    if (scenario.ui && scenario.area === 'psto') {
+      await page.goto('/psto')
+      await page.locator('header').getByRole('button', { name: 'Заявка', exact: true }).click()
+      await page.getByRole('button', { name: 'История ПСТО и ТВМТ', exact: true }).click()
+      const history = page.getByRole('dialog').filter({ has: page.getByRole('heading', { name: 'История ПСТО и ТВМТ', exact: true }) })
+      await history.getByPlaceholder('Стык, линия или документ').fill(requestName)
+      await history.getByRole('button', { name: new RegExp(line) }).click()
+      const stage = history.locator('[data-cycle-stage="pstoRequest"]')
+      await expect(stage).toContainText(requestName)
+      await stage.getByRole('button', { name: 'Редактировать', exact: true }).click()
+      await stage.getByRole('button', { name: 'Удалить этап', exact: true }).click()
+      const confirm = page.getByRole('dialog').filter({ has: page.getByRole('heading', { name: /^Удалить:/ }) })
+      await confirm.getByRole('button', { name: 'Удалить этап', exact: true }).click()
+      await expect.poll(async () => (await readFacts()).row.psto_request).toBeNull()
+    } else if (scenario.ui) {
       await page.goto('/lnk')
       await page.locator('header').getByRole('button', { name: 'Заявка', exact: true }).click()
       await page.getByRole('button', { name: 'Все заявки ЛНК', exact: true }).click()
@@ -85,7 +108,7 @@ for (const scenario of scenarios) test(`${scenario.operation}: delete-only ${sce
     expect(actual.row.joint).toBe('F1')
   } finally {
     await context.close()
-    await withE2eDatabase(async db => {
+    await withLineProgramFixture(async db => {
       await db.query('delete from weld_joints where id=$1', [fixture.rowId])
       await db.query('delete from line_programs where project_title=$1', [project])
       await db.query('delete from auth_users where email=$1', [email])

@@ -132,6 +132,24 @@ describe('DocumentsPage report navigation', () => {
     }
   })
 
+  it('uses the previous document title as the initial value when repeating with its parameters', async () => {
+    const title = 'ЖСР 37'
+    loadGeneratedDocumentHistoryGrid.mockResolvedValue({
+      rows: [{ id: 8, title, rowCount: 2, projects: [], subtitleCodes: [], lines: [] }], rowCount: 1, total: 1,
+    })
+    const client = new QueryClient({ defaultOptions: { queries: { retry: false } } })
+    render(<QueryClientProvider client={client}><DocumentsPage welderStamps={[]} /></QueryClientProvider>)
+    fireEvent.click(await screen.findByTitle('Повторить с параметрами'))
+    const field = await screen.findByRole('textbox', { name: 'Название документа' })
+    const canUnload = () => window.dispatchEvent(new Event('beforeunload', { cancelable: true }))
+    expect(field).toHaveValue(title)
+    expect(canUnload()).toBe(true)
+    fireEvent.change(field, { target: { value: '' } })
+    expect(canUnload()).toBe(false)
+    fireEvent.change(field, { target: { value: title } })
+    expect(canUnload()).toBe(true)
+  })
+
   it('shows a failed Excel download and lets the operator retry without losing the registry', async () => {
     loadGeneratedDocumentHistoryGrid.mockResolvedValue({
       rows: [{ id: 8, title: 'ЖСР для повторного скачивания', rowCount: 2 }], rowCount: 1, total: 1,

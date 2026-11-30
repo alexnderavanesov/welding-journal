@@ -1,7 +1,8 @@
+import { useWorkspaceParam, useWorkspaceNavigationGuard } from '@/lib/workspace-navigation'
 import { overflowTitle } from '@/lib/overflow-title'
 import { AlertTriangle, CheckCircle2, Download, FileDown, FileSpreadsheet, Loader2, Upload } from 'lucide-react'
 import { useQuery } from '@tanstack/react-query'
-import { useEffect, useMemo, useRef, useState } from 'react'
+import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import type { ReactNode } from 'react'
 import { DialogHeader } from '@/components/dialog-header'
 import { LargeDialogShell } from '@/components/large-dialog-shell'
@@ -29,7 +30,7 @@ import {
 } from '@/lib/report-import-preview'
 import { cn } from '@/lib/utils'
 import { addLineProgramImportErrors, type ImportLineProgram } from '@/lib/line-program-import'
-import { getLineProgramIdentityKey, normalizeLineProgramIdentity } from '@/lib/line-program'
+import { getLineProgramIdentityKey, normalizeLineProgramIdentity, type LineProgramIdentity } from '@/lib/line-program'
 import { getLineProgramsForImport } from '@/server/line-program'
 import type { StampSelectOptionLike } from '@/lib/weld-journal-mutation-types'
 import type { WeldFieldKey, WeldInput } from '@/lib/weld-fields'
@@ -37,7 +38,7 @@ import type { WelderStampRecord, WelderStampSuspensionRecord } from '@/lib/welde
 import { WELD_IMPORT_MAX_ROWS } from '@/lib/weld-import-limits'
 import type { WeldRowVersionTarget } from '@/lib/weld-row-version'
 import { reviewImportStamps } from '@/lib/import-stamp-review'
-import { listWeldingJournalImportScope, reviewWeldImportStamps } from '@/server/weld-import-api'
+import { getImportTargetPstoPolicies, listWeldingJournalImportScope, reviewWeldImportStamps } from '@/server/weld-import-api'
 
 import { ReadOnlyGrid } from './read-only-grid'
 import type { ColDef, GridApi } from 'ag-grid-community'
@@ -74,7 +75,7 @@ export function ReportImportDialog({
   onReplaceDataRecords,
 }: ReportImportDialogProps) {
   const fileInputRef = useRef<HTMLInputElement | null>(null)
-  const [mode, setMode] = useState<ReportImportMode>('newRecords')
+  const [mode, setMode] = useWorkspaceParam<ReportImportMode>('importMode', ['newRecords', 'massFill', 'replaceData'], 'newRecords')
   const [templateDownloaded, setTemplateDownloaded] = useState(false)
   const [preview, setPreview] = useState<ReportImportPreview | null>(null)
   const [previewPrograms, setPreviewPrograms] = useState<ImportLineProgram[]>([])
@@ -87,11 +88,11 @@ export function ReportImportDialog({
   const [isReading, setIsReading] = useState(false)
   const readGeneration = useRef(0)
   const importId = useRef<string | null>(null)
-  useEffect(() => () => { readGeneration.current++ }, [open, activeReport])
+  useLayoutEffect(() => () => { readGeneration.current++ }, [open, activeReport])
 
   const importScopeQuery = useQuery({
     queryKey: ['welding-journal-import-scope', columnFilters],
-    queryFn: () => listWeldingJournalImportScope({ data: { columnFilters } }),
+    queryFn: () => listWeldingJournalImportScope({ data: { columnFilters, includePstoLinePolicies: false } }),
     enabled: open && mode !== 'newRecords',
     staleTime: 0,
     retry: false,
@@ -99,7 +100,6 @@ export function ReportImportDialog({
     refetchOnReconnect: false,
   })
   const rows = importScopeQuery.data?.rows ?? []
-  const pstoLinePolicies = importScopeQuery.data?.pstoLinePolicies ?? []
   const scopeTotal = importScopeQuery.data?.total ?? 0
   const scopeLimitExceeded = importScopeQuery.data?.limitExceeded === true
   const isScopeLoading = mode !== 'newRecords' && importScopeQuery.isFetching
@@ -120,6 +120,33 @@ export function ReportImportDialog({
     : [], [preview, showOnlyErrorRows, errorPreviewRowKeys])
   const visiblePreviewRecords = useMemo(() => getVisiblePreviewRecords(previewRecordsWithIndexes, previewRowLimit), [previewRecordsWithIndexes, previewRowLimit])
 
+  const resetImportState = () => {
+    readGeneration.current++
+    importId.current = null
+    setTemplateDownloaded(false)
+    setPreview(null)
+    setPreviewFocus(null)
+    setPreviewRowLimit(50)
+    setErrorsCollapsed(false)
+    setShowOnlyErrorRows(false)
+    setActiveErrorIndex(-1)
+    setReadError(null)
+    setIsReading(false)
+  }
+
+  const lastMode = useRef(mode)
+  useLayoutEffect(() => {
+    if (lastMode.current === mode) return
+    lastMode.current = mode
+    resetImportState()
+  }, [mode])
+  const hasDraft = Boolean(preview || isReading)
+  const canLeave = () => !isPending && (!hasDraft || window.confirm('Закрыть подготовленный импорт?'))
+  const requestClose = () => { if (canLeave()) onClose() }
+  useWorkspaceNavigationGuard(open && (hasDraft || isPending), (current, next) => {
+    if (current.pathname === next.pathname && ['panel','importMode'].every(key => current.searchParams.get(key) === next.searchParams.get(key))) return false
+    return !canLeave()
+  })
   if (!open) return null
 
   const validCount = preview?.validRecords.length ?? 0
@@ -155,24 +182,9 @@ export function ReportImportDialog({
     setTemplateDownloaded(true)
   }
 
-  const resetImportState = () => {
-    readGeneration.current++
-    importId.current = null
-    setTemplateDownloaded(false)
-    setPreview(null)
-    setPreviewFocus(null)
-    setPreviewRowLimit(50)
-    setErrorsCollapsed(false)
-    setShowOnlyErrorRows(false)
-    setActiveErrorIndex(-1)
-    setReadError(null)
-    setIsReading(false)
-  }
-
   const handleModeChange = (nextMode: ReportImportMode) => {
     if (mode === nextMode) return
     setMode(nextMode)
-    resetImportState()
   }
 
   const reviewStamps = (next: ReportImportPreview) => checkStampsOnServer
@@ -188,6 +200,8 @@ export function ReportImportDialog({
     setReadError(null)
     try {
       const options = { activeReport, file, weldFormStampSelectOptions, welderStamps, welderStampSuspensions, checkStampsOnServer }
+      const pstoLinePolicies = (identities: LineProgramIdentity[]) =>
+        getImportTargetPstoPolicies({ data: { identities } })
       const nextPreview = mode === 'replaceData' ? await buildReportReplaceDataPreview({ ...options, rows, pstoLinePolicies })
         : mode === 'massFill' ? await buildReportMassFillPreview({ ...options, rows, pstoLinePolicies })
         : await buildReportImportPreview(options)
@@ -291,11 +305,12 @@ export function ReportImportDialog({
   }
 
   return (
-    <LargeDialogShell ariaLabel="Импорт данных" maxWidthClassName="max-w-[1440px]" maxHeightClassName="max-h-[94vh]" overlayClassName="z-[90] bg-slate-950/35">
+    <LargeDialogShell ariaLabel="Импорт данных" onEscape={requestClose} escapeDisabled={isPending} maxWidthClassName="max-w-[1440px]" maxHeightClassName="max-h-[94vh]" overlayClassName="z-[90] bg-slate-950/35">
       <DialogHeader
         title="Импорт данных"
         subtitle={`${getActiveReportTitle(activeReport)} · ${modeCopy.subtitle}`}
-        onClose={onClose}
+        onClose={requestClose}
+        closeDisabled={isPending}
       />
 
       <div className="flex min-h-0 flex-1 flex-col gap-4 overflow-auto px-5 py-4">
@@ -535,7 +550,7 @@ export function ReportImportDialog({
             : 'Импорт начнется только после предпросмотра.'}
         </div>
         <div className="flex items-center gap-2">
-          <Button variant="outline" onClick={onClose} disabled={isPending || isReading}>
+          <Button variant="outline" onClick={requestClose} disabled={isPending}>
             Отмена
           </Button>
           <Button

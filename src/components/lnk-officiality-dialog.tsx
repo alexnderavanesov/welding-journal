@@ -1,4 +1,5 @@
-import { useMemo, useState, type Dispatch, type SetStateAction } from 'react'
+import { useMemo, useRef, useState, type Dispatch, type SetStateAction } from 'react'
+import { useWorkflowFormGuard } from '@/lib/use-workflow-draft-navigation'
 import { Check } from 'lucide-react'
 
 import { DialogCloseFooter } from '@/components/dialog-close-footer'
@@ -27,6 +28,7 @@ export type LnkOfficialityDialogProps = {
   counters: LnkOfficialityCounters
   saveBlockReason: string | null
   isSaveDisabled: boolean
+  isSaving?: boolean
   onClose: () => void
   onSave: () => void
   onDraftChange: Dispatch<SetStateAction<LnkOfficialityDraftState>>
@@ -41,6 +43,7 @@ export function LnkOfficialityDialog({
   counters,
   saveBlockReason,
   isSaveDisabled,
+  isSaving = false,
   onClose,
   onSave,
   onDraftChange,
@@ -48,6 +51,10 @@ export function LnkOfficialityDialog({
   onSetVisibleRowsSelected,
 }: LnkOfficialityDialogProps) {
   const [showSelectedPreview, setShowSelectedPreview] = useState(false)
+  const original = useRef(draft)
+  const selectionChanged = useMemo(() => original.current.rowIds.size !== draft.rowIds.size ||
+    [...draft.rowIds].some(id => !original.current.rowIds.has(id)), [draft.rowIds])
+  useWorkflowFormGuard(selectionChanged || original.current.officiality !== draft.officiality, isSaving)
   const stableOnToggleRow = useStableEventCallback(onToggleRow)
   const paginationResetKeys = useMemo(() => [draft.search, filteredRows], [draft.search, filteredRows])
   const rowsPagination = usePagination({

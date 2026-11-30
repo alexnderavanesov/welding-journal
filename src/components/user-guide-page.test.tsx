@@ -77,7 +77,7 @@ describe('UserGuidePage', () => {
     fireEvent.click(screen.getByRole('button', { name: 'Все правила' }))
     expect((await screen.findAllByText(/После явного назначения послойного контроля/)).length).toBeGreaterThan(0)
     expect(screen.queryByText(/Система сразу проверяет все заваренные У-стыки/)).not.toBeInTheDocument()
-    expect(screen.getByText(/Отмена назначения не стирает фактические заявки/)).toBeInTheDocument()
+    expect(screen.getByText(/Выполненный контроль защищён от отмены.*из заявки удаляется соответствующая позиция/)).toBeInTheDocument()
   })
 
   it('points to confirmed date correction instead of requiring document deletion', async () => {

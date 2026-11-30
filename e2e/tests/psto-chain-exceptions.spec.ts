@@ -10,6 +10,7 @@ import { auditSqlCount } from '../audit-sql'
 import { revealPstoColumn } from './psto-grid-helpers'
 import { drizzle } from 'drizzle-orm/node-postgres'
 import { initializePstoLinePrograms } from '../../src/server/psto-program-transition'
+import { loadPstoLineAssignmentSummaryPage } from '../../src/server/psto-line-assignment-summary'
 import { attachDispatcherTaskCodesToPage } from '../../src/server/weld-read'
 import { ensureDispatcherTaskIndexFresh, type DispatcherTaskIndexSnapshot } from '../../src/server/dispatcher-task-index'
 
@@ -65,6 +66,33 @@ async function decide(page: Page, rowId: number, required: boolean | null, basis
 }
 test.beforeEach(() => { observed = '' })
 test.afterEach(async () => { await cleanupLineProgramProjects([PROJECT]) })
+
+test('история ПСТО на второй странице включает все позиции линии и исключает защищённую историю исключения из запрета снятия', async () => {
+  await withLineProgramFixture(async db => {
+    await db.query(`insert into weld_joints(project_title, subtitle_code, line, joint, psto_required)
+      select $1, 'EX', 'LINE-' || lpad(n::text, 2, '0'), 'F1', 'да' from generate_series(1,26) n`, [PROJECT])
+    await db.query(`insert into weld_joints(project_title, subtitle_code, line, joint, psto_required, psto_exception_basis)
+      values ($1, 'EX', 'LINE-26', 'F2', 'да', 'Исключение')`, [PROJECT])
+    await db.query(`insert into pre_heat_treatment_controls(weld_joint_id, method, result)
+      select id, 'ВИК', 'годен' from weld_joints where project_title=$1 and line='LINE-26' and joint='F1'`, [PROJECT])
+    await db.query(`insert into psto_repeat_cycles(weld_joint_id, sequence, tvmt_result)
+      select id, 2, 'годен' from weld_joints where project_title=$1 and line='LINE-26' and joint='F2'`, [PROJECT])
+  })
+  await withE2eDatabase(async client => {
+    const db = drizzle(client)
+    const page = await loadPstoLineAssignmentSummaryPage(db, { search: PROJECT, page: 2 })
+    expect(page.totalCount).toBe(26)
+    expect(page.rows).toHaveLength(1)
+    expect(page.rows[0]).toMatchObject({
+      line: 'LINE-26', rowCount: 2, assignedCount: 2, historyRowCount: 2,
+      removalHistoryRowCount: 1, preControlCount: 1, repeatCycleCount: 1,
+    })
+    const filtered = await loadPstoLineAssignmentSummaryPage(db, { search: PROJECT, filters: { line: 'LINE-26' } })
+    expect(filtered.totalCount).toBe(1)
+    expect(filtered.counts).toEqual(page.counts)
+    expect(filtered.rows).toEqual(page.rows)
+  })
+})
 
 test('подготовка обновления сохраняет однозначные программы, не угадывает смешанные и не меняет факты', async () => {
   await seed(true)
@@ -309,6 +337,15 @@ test('предпросмотр импорта получает программ�
   const key = (line: string) => getPstoLineIdentityKey({ projectTitle: PROJECT, subtitleCode: 'EX', line })
   expect(scope.pstoLinePolicies.find(policy => policy.key === key(B))).toEqual({ key: key(B), state: 'assigned', exceptions: [] })
   expect(scope.pstoLinePolicies.find(policy => policy.key === key(C))).toEqual({ key: key(C), state: 'assigned', exceptions: [{ rootJoint: 's3', required: false }] })
+  const deferred = await call<typeof scope>(page, 'listWeldingJournalImportScope', {
+    columnFilters: { line: buildWeldColumnValueFilter([A]) }, includePstoLinePolicies: false,
+  }, 'GET')
+  expect(deferred).toEqual({ ...scope, pstoLinePolicies: [] })
+  const moved = await call<ImportPstoLinePolicy[]>(page, 'getImportTargetPstoPolicies', {
+    identities: [B, C].map(line => ({ projectTitle: PROJECT, subtitleCode: 'EX', line })),
+  })
+  expect(moved.sort((a, b) => a.key.localeCompare(b.key))).toEqual(
+    scope.pstoLinePolicies.filter(p => p.key === key(B) || p.key === key(C)).sort((a, b) => a.key.localeCompare(b.key)))
 })
 
 test('совпавшее исключение закрывается при изменении программы и не возвращается при повторном назначении', async ({ page }) => {

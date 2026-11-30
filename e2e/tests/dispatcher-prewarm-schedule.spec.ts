@@ -30,7 +30,8 @@ async function launch(enabled: boolean, directory: string, port: number) {
       get(target, key) { return key === 'now' ? now : Reflect.get(target, key); }
     });
   `)
-  const child = spawn(process.execPath, ['--import', preload, '.output/server/index.mjs'], {
+  const entry = join(process.env.E2E_AUDIT_OUTPUT_DIR ?? '.output', 'server/index.mjs')
+  const child = spawn(process.execPath, ['--import', preload, entry], {
     env: { ...process.env, DATABASE_URL: E2E_DATABASE_URL, WELDING_ENV_LOADED: '1',
       NODE_ENV: 'production', HOST: '127.0.0.1', PORT: String(port),
       DISPATCHER_PREWARM_ENABLED: enabled ? '1' : '0', MAINTENANCE_TOKEN: '',

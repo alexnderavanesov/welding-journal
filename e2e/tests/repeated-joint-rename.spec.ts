@@ -42,9 +42,11 @@ test('recalculates R/W counters for the whole remaining chain in one user action
 
   await expect(page.getByRole('status').filter({ hasText: 'Цепочка исправлена' })).toContainText('Цепочка исправлена: переименовано стыков - 2')
   await page.reload()
-  const renamedRow = journalRow(page, ids.get('S991R1'))
-  await renamedRow.getByRole('button', { name: 'S991W1', exact: true }).click()
-  await expect(page.getByRole('button', { name: /Переименовать S991R1/ })).toHaveCount(0)
+  await expect(page).toHaveURL(url => url.pathname === '/journal' && url.searchParams.get('joint') === String(ids.get('S991R1')))
+  await expect(journalRow(page, ids.get('S991R1')).getByRole('button', { name: 'S991W1', exact: true })).toBeVisible()
+  const picture = page.getByRole('dialog', { name: 'Картина стыка S991W1', exact: true })
+  await expect(picture.getByRole('tabpanel', { name: 'Стык', exact: true })).toBeVisible()
+  await expect(picture.getByRole('button', { name: /Переименовать S991R1/ })).toHaveCount(0)
 })
 
 async function seedRenameChain() {

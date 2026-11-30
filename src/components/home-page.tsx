@@ -7,7 +7,7 @@ import type { ActiveReport } from '@/lib/home-state'
 type HomePageProps = {
   activeReport?: ActiveReport
   journalSelectionToken?: string
-  onActiveReportChange?: (report: ActiveReport) => void
+  onActiveReportChange?: import('@/lib/use-report-filter-state').ChangeReport
 }
 
 export function HomePage(props: HomePageProps) {

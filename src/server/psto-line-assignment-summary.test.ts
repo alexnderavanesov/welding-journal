@@ -76,6 +76,15 @@ describe('PSTO line assignment summary query', () => {
     })
   })
 
+  it('reads an addressed program by ID before line grouping and history aggregation', async () => {
+    const execute = vi.fn().mockResolvedValue({ rows: [] })
+    await loadPstoLineAssignmentSummaryPage({ execute } as never, { lineId: 432 })
+    const query = new PgDialect().sqlToQuery(execute.mock.calls[0][0])
+    expect(query.params).toContain(432)
+    expect(query.sql.indexOf('and exists')).toBeLessThan(query.sql.indexOf('raw_summaries'))
+    expect(() => normalizePstoLineAssignmentPageRequest({ lineId: 0 })).toThrow()
+  })
+
   it('applies combined column filters before pagination in one database snapshot', async () => {
     const execute = vi.fn().mockResolvedValue({ rows: [] })
     await loadPstoLineAssignmentSummaryPage({ execute } as never, { page: 2, filters: { line: "X' OR true --", programState: buildWeldColumnValueFilter(['Назначена']) } })

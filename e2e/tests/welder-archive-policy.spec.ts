@@ -99,6 +99,15 @@ test('клейма: поиск по части, архив внизу и сох�
   await page.goto('/journal')
   await editJournalJoint(page, id)
   const dialog = page.getByRole('dialog')
+  async function discardJointChanges() {
+    const discard = page.waitForEvent('dialog').then(async prompt => {
+      await prompt.accept()
+      expect(prompt.type()).toBe('confirm')
+      expect(prompt.message()).toBe('Закрыть карточку и потерять несохранённые изменения?')
+    })
+    await Promise.all([discard, dialog.getByRole('button', { name: 'Отмена', exact: true }).click()])
+    await expect(dialog).toBeHidden()
+  }
   const labels = (['stamp1K', 'stamp1KFact', 'stamp1Z', 'stamp1ZFact'] as const).map(key => FIELD_BY_KEY.get(key)!.label)
   expect(labels).toHaveLength(4)
   let searching = false
@@ -149,7 +158,7 @@ test('клейма: поиск по части, архив внизу и сох�
   await search.fill('Пусто')
   await dialog.getByRole('listbox').getByRole('option', { name: 'Пусто', exact: true }).click()
   await expect(first).toHaveValue('')
-  await dialog.getByRole('button', { name: 'Отмена', exact: true }).click()
+  await discardJointChanges()
   await page.getByRole('button', { name: 'Новый стык', exact: true }).click()
   for (const label of [labels[0], labels[1]]) {
     const select = dialog.getByRole('combobox', { name: label, exact: true })
@@ -158,7 +167,9 @@ test('клейма: поиск по части, архив внизу и сох�
     await dialog.getByRole('listbox').getByRole('option', { name: ACTIVE, exact: true }).click()
     await expect(select).toHaveValue(ACTIVE)
   }
-  await dialog.getByRole('button', { name: 'Отмена', exact: true }).click()
+  await discardJointChanges()
+  const stored = await withE2eDatabase(async db => (await db.query('select stamp_1_k, stamp_1_k_fact, stamp_1_z, stamp_1_z_fact from weld_joints where id=$1', [id])).rows[0])
+  expect(stored).toEqual({ stamp_1_k: ARCHIVED, stamp_1_k_fact: ARCHIVED, stamp_1_z: ARCHIVED, stamp_1_z_fact: ARCHIVED })
   expect(errors).toEqual([])
 })
 

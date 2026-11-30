@@ -1,4 +1,6 @@
+import {useWorkspaceFormGuard} from '@/lib/use-workspace-form-navigation'
 import { useId, useState } from 'react'
+import { deepEqual } from '@tanstack/react-router'
 import { ArrowRight, Check, History, Layers, Ruler } from 'lucide-react'
 import { Button } from '@/components/ui/button'
 import { Input } from '@/components/ui/input'
@@ -12,30 +14,35 @@ import { TECHNOLOGY_CARD_MATERIAL_FIELDS } from '@/lib/technology-card-materials
 import { createEmptyTechnologyCardDraft, validateTechnologyCard } from '@/lib/technology-card-validation'
 import { TECHNOLOGY_CARD_PSTO_OPTIONS, type TechnologyCardDraft, type TechnologyCardIssue, type TechnologyCardRecord } from '@/lib/technology-card-types'
 
-export function TechnologyCardEditor({ card, busy, message, onClose, onSave }: {
-  card: TechnologyCardRecord | null; busy: boolean; message: string; onClose: () => void; onSave: (draft: TechnologyCardDraft) => Promise<void>
+export function TechnologyCardEditor({ card, busy, message, readOnly = false, onClose, onSave }: {
+  card: TechnologyCardRecord | null; readOnly?: boolean; busy: boolean; message: string; onClose: () => void; onSave: (draft: TechnologyCardDraft) => Promise<boolean | void>
 }) {
   const settings = useDataListSettings()
   const id = useId()
   const [draft, setDraft] = useState<TechnologyCardDraft>(() => card ? { ...card,
     diameterFrom: String(card.diameterFrom), diameterTo: String(card.diameterTo), thicknessFrom: String(card.thicknessFrom), thicknessTo: String(card.thicknessTo),
   } : createEmptyTechnologyCardDraft())
+  const [original] = useState(draft)
+  const isDirty = draft !== original && (Object.keys(draft) as (keyof TechnologyCardDraft)[]).some(field =>
+    !deepEqual(draft[field] ?? '', original[field] ?? ''))
+  const allowLeave = useWorkspaceFormGuard(isDirty, busy, ['tab','card','panel'])
   const [issues, setIssues] = useState<TechnologyCardIssue[]>([])
 
   const update = <K extends keyof TechnologyCardDraft>(field: K, value: TechnologyCardDraft[K]) => setDraft(current => ({ ...current, [field]: value }))
   const invalid = (field: keyof TechnologyCardDraft) => issues.some(issue => issue.field === field)
 
-  return <LargeDialogShell onEscape={onClose} escapeDisabled={busy} ariaLabel={card ? 'Редактирование ТК' : 'Новая технологическая карта'} maxWidthClassName="max-w-2xl" panelRadiusClassName="rounded-xl" panelClassName="overflow-hidden">
-    <DialogHeader title={card ? 'Редактирование ТК' : 'Новая технологическая карта'} onClose={onClose} closeDisabled={busy} />
+  const title = readOnly ? 'Технологическая карта' : card ? 'Редактирование ТК' : 'Новая технологическая карта'
+  return <LargeDialogShell onEscape={onClose} escapeDisabled={busy} ariaLabel={title} maxWidthClassName="max-w-2xl" panelRadiusClassName="rounded-xl" panelClassName="overflow-hidden">
+    <DialogHeader title={title} subtitle={card?.archived ? 'Архивная карта' : undefined} onClose={onClose} closeDisabled={busy} />
     <form className="flex min-h-0 flex-col" onSubmit={event => {
       event.preventDefault()
-      if (busy) return
+      if (busy || readOnly) return
       const result = validateTechnologyCard(draft, settings)
       setIssues(result.issues)
-      if (result.card) void onSave(draft)
+      if (result.card) void Promise.resolve(onSave(draft)).then(ok => { if (ok) { allowLeave(); onClose() } })
     }}>
       <div className="min-h-0 overflow-y-auto p-4 sm:p-5">
-        <fieldset disabled={busy} className="min-w-0 space-y-4">
+        <fieldset disabled={busy || readOnly} className="min-w-0 space-y-4">
           <label className="block space-y-1.5 text-sm font-medium text-slate-700">Название ТК
             <Input autoFocus value={draft.name} onChange={event => update('name', event.target.value)} placeholder="Например, ТК №12" aria-invalid={invalid('name')} />
           </label>
@@ -104,14 +111,14 @@ export function TechnologyCardEditor({ card, busy, message, onClose, onSave }: {
               </label>)}</div>
             <p className="mt-3 text-xs leading-5 text-slate-500">Заполненные значения переносятся в стык при подборе ТК. В стыке их можно исправить вручную. Пустые поля карты не стирают уже внесённые материалы и сертификаты.</p>
           </section>
-          {card && <p className="flex items-start gap-2 text-xs leading-5 text-slate-500"><History aria-hidden="true" className="mt-0.5 h-4 w-4 shrink-0" />После изменения нажмите «Проверить и назначить ТК» в реестре: проверьте предложенные названия и материалы, затем примените их к выбранным стыкам.</p>}
+          {card && !readOnly && <p className="flex items-start gap-2 text-xs leading-5 text-slate-500"><History aria-hidden="true" className="mt-0.5 h-4 w-4 shrink-0" />После изменения нажмите «Проверить и назначить ТК» в реестре: проверьте предложенные названия и материалы, затем примените их к выбранным стыкам.</p>}
           {!!issues.length && <ul role="alert" className="list-disc space-y-1 rounded-lg bg-rose-50 py-3 pl-8 pr-3 text-sm text-red-700">{issues.map((issue, index) => <li key={index}>{issue.message}</li>)}</ul>}
           {message && <p role="alert" className="text-sm text-red-700">{message}</p>}
         </fieldset>
       </div>
       <div className="flex shrink-0 justify-end gap-2 border-t border-slate-200 bg-slate-50/70 px-4 py-3 sm:px-5">
-        <Button type="button" variant="outline" disabled={busy} onClick={onClose}>Отмена</Button>
-        <Button type="submit" disabled={busy}>{busy ? 'Сохранение…' : 'Сохранить ТК'}</Button>
+        <Button type="button" variant="outline" disabled={busy} onClick={onClose}>{readOnly ? 'Закрыть' : 'Отмена'}</Button>
+        {!readOnly && <Button type="submit" disabled={busy}>{busy ? 'Сохранение…' : 'Сохранить ТК'}</Button>}
       </div>
     </form>
   </LargeDialogShell>

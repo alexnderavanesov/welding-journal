@@ -7,6 +7,9 @@ import { ensureDispatcherTaskIndexFresh } from '@/server/dispatcher-task-index'
 import { markDispatcherTaskIndexDirty } from '@/server/dispatcher-task-index-dirty'
 import { DISPATCHER_REFRESH_LOCK_ID } from '@/server/dispatcher-task-index-constants'
 import { E2E_DATABASE_URL, withE2eDatabase } from '../database'
+import { cleanupLineProgramProjects, seedDispatcherPanelTask } from '../line-program-fixtures'
+
+const project = 'E2E dispatcher disconnect'
 
 test('уход со страницы не прерывает публикацию индекса и не запускает повторный пересчет', async ({ page, context }) => {
   test.skip(process.env.E2E_USE_PRODUCTION_BUILD !== '1', 'Verifies the real built server entry and RPC manifest')
@@ -15,7 +18,7 @@ test('уход со страницы не прерывает публикаци�
   })
   expect(checked.stderr).toBe('')
   expect(JSON.parse(checked.stdout.trim())).toEqual({ cancellations: 2, status: 499 })
-  const serverDir = resolve('.output/server')
+  const serverDir = resolve(process.env.E2E_AUDIT_OUTPUT_DIR ?? '.output', 'server')
   const resolver = readdirSync(serverDir).find((name) => name.startsWith('__23tanstack-start-server-fn-resolver-'))!
   const source = readFileSync(resolve(serverDir, resolver), 'utf8')
   const match = [...source.matchAll(/"([a-f0-9]+)":\s*\{\s*functionName:\s*"([^\"]+)_createServerFn_handler"/g)]
@@ -27,6 +30,7 @@ test('уход со страницы не прерывает публикаци�
   page.on('pageerror', (error) => errors.push(error.message))
   page.on('response', (response) => { if (response.status() >= 400) errors.push(`HTTP ${response.status()}`) })
   context.on('request', (request) => { if (new URL(request.url()).pathname === path) refreshes.push(request.url()) })
+  await seedDispatcherPanelTask(project)
   await ensureDispatcherTaskIndexFresh()
   // Authenticate and hydrate both tabs before holding the publication lock.
   // This test measures disconnect/coalescing, not cold module delivery into a
@@ -66,6 +70,10 @@ test('уход со страницы не прерывает публикаци�
   await expect(page.getByLabel('Диспетчер задач', { exact: true })).toBeVisible()
   expect(refreshes).toHaveLength(2)
   expect(errors).toEqual([])
+})
+
+test.afterEach(async () => {
+  if (process.env.E2E_USE_PRODUCTION_BUILD === '1') await cleanupLineProgramProjects([project])
 })
 
 async function readPublishedIndex() {

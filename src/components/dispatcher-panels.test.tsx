@@ -415,7 +415,7 @@ describe('DispatcherTaskPanel', () => {
     fireEvent.click(within(percentageRow).getByRole('button', { name: 'Исправить клеймо' }))
     expect(handlers.onEditPercentageLineTaskStamp).toHaveBeenCalledWith(percentageTask)
 
-    const checkRow = within(queue).getByText('Проверить даты ПСТО').closest('[data-dispatcher-workspace-task-row]') as HTMLElement
+    const checkRow = within(queue).getByText('Проверить даты ПСТО/ТВМТ').closest('[data-dispatcher-workspace-task-row]') as HTMLElement
     expect(within(checkRow).getByRole('button', { name: 'Исправить дату ПСТО' })).toBeInTheDocument()
     expect(within(checkRow).getByRole('button', { name: 'Исправить дату ТВМТ' })).toBeInTheDocument()
     const checkViewActions = checkRow.querySelector('[data-dispatcher-workspace-task-heading] [data-dispatcher-view-actions]') as HTMLElement

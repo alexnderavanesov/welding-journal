@@ -284,11 +284,13 @@ function getPstoIssueActions(issue: PstoChronologyIssue): WorkflowRootCauseActio
     return [sameCycle('tvmtRequest'), sameCycle('tvmtResult')]
   }
   if (issue.kind === 'repeat-without-failed-tvmt') {
-    return [createPstoAction(issue.row as WeldRow, {
-      sequence: Math.max(1, issue.sequence - 1),
+    const sequence = Math.max(1, issue.sequence - 1)
+    const previousResult = createPstoAction(issue.row as WeldRow, {
+      sequence,
       stage: 'tvmtResult',
       focus: 'result',
-    })]
+    })
+    return [{ ...previousResult, label: `Проверить результат ТВМТ цикла №${sequence}` }]
   }
   return [current]
 }

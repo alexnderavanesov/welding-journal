@@ -1,3 +1,5 @@
+import { useWorkflowDraftNavigation } from '@/lib/use-workflow-draft-navigation'
+import { useWorkspaceParam } from '@/lib/workspace-navigation'
 import { collectResultRequestSources } from '@/lib/result-request-sources'
 import { useResultRequestSources } from '@/components/use-result-request-sources'
 import { getLnkResultMethodRequestOptions } from '@/lib/lnk-result-derived-utils'
@@ -139,7 +141,8 @@ export function LnkResultDialog({
   const controlDateInputRef = useRef<HTMLInputElement>(null)
   const [initiallySelectedIds] = useState(() => new Set(draft.rowIds))
   const [rowsViewMode, setRowsViewMode] = useState<SelectedRowsViewMode>('all')
-  const [workspaceTab, setWorkspaceTab] = useState<DocumentWorkspaceTab>('joints')
+  const [workspaceTab, setWorkspaceTab] = useWorkspaceParam<DocumentWorkspaceTab>('workTab',
+    draft.methodKey && systemDocumentCreationPlan ? ['joints','documents','specialists'] : ['joints'], 'joints')
   const [selectedRowsSearch, setSelectedRowsSearch] = useState('')
   const stableOnToggleRow = useStableEventCallback(onToggleRow)
   const stableOnSetRowResult = useStableEventCallback(onSetRowResult)
@@ -157,11 +160,6 @@ export function LnkResultDialog({
   useEffect(() => {
     if (draft.rowIds.size === 0 && rowsViewMode === 'selected') setRowsViewMode('all')
   }, [draft.rowIds.size, rowsViewMode])
-  useEffect(() => {
-    if ((!draft.methodKey || !systemDocumentCreationPlan) && workspaceTab === 'documents') {
-      setWorkspaceTab('joints')
-    }
-  }, [draft.methodKey, systemDocumentCreationPlan, workspaceTab])
   const selectedRequests = getLnkResultMethodRequestOptions(selectedRows, [], draft.methodKey)
   const displayedRows = rowsViewMode === 'selected' ? filteredSelectedRows : orderedVisibleRows
   const displayedSearch = rowsViewMode === 'selected' ? selectedRowsSearch : draft.search
@@ -272,6 +270,8 @@ export function LnkResultDialog({
     onRunRootCauseAction?.(action)
   }
 
+  const hasRowEdits = draft.layeredControlRowIds.size > 0 || Object.keys(draft.rowResults).length > 0
+  const canChangeStage = useWorkflowDraftNavigation(draft.controlDate, draft.conclusionNaming, draft.result, hasRowEdits, isSaving)
   const content = (
     <>
       <ResultDialogHeader
@@ -286,7 +286,8 @@ export function LnkResultDialog({
         stageControl={onStageChange ? (
           <LnkControlStageSwitch
             value="primary"
-            onChange={(stage) => onStageChange(stage, [...draft.rowIds])}
+            disabled={isSaving}
+            onChange={(stage) => { if (canChangeStage()) onStageChange(stage, [...draft.rowIds]) }}
           />
         ) : undefined}
       />

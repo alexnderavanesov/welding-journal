@@ -173,7 +173,10 @@ describe('document template builder cell clipboard', () => {
     ])
   })
 
-  it('supports keyboard copy and paste while a workbook cell is focused', async () => {
+  it.each([
+    { copy: 'c', paste: 'v', metaKey: true },
+    { copy: 'с', paste: 'м', ctrlKey: true },
+  ])('supports $copy/$paste shortcuts while a workbook cell is focused', async ({ copy, paste, ...modifier }) => {
     const onSave = vi.fn().mockResolvedValue(false)
     render(
       <DocumentTemplateBuilder
@@ -187,9 +190,9 @@ describe('document template builder cell clipboard', () => {
     const targetCell = within(dialog).getByLabelText('Ячейка B1')
 
     fireEvent.click(sourceCell)
-    fireEvent.keyDown(sourceCell, { key: 'c', metaKey: true })
+    fireEvent.keyDown(sourceCell, { key: copy, ...modifier })
     fireEvent.click(targetCell)
-    fireEvent.keyDown(targetCell, { key: 'v', metaKey: true })
+    fireEvent.keyDown(targetCell, { key: paste, ...modifier })
     fireEvent.click(within(dialog).getByRole('button', { name: 'Сохранить конструктор' }))
 
     await waitFor(() => expect(onSave).toHaveBeenCalledOnce())

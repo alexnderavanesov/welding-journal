@@ -310,6 +310,22 @@ for (const stage of ['primary', 'beforeHeatTreatment'] as const) {
     await expect(common).toBeEnabled()
     await common.fill(commonName)
     await expect(manager.getByRole('button', { name: 'Сохранить изменения документа', exact: true })).toBeEnabled()
+    if (stage === 'primary') {
+      // The first Back only hides the document tab. The next would close
+      // the registry and destroy its still-edited common document title.
+      await page.goBack()
+      await expect(manager.getByRole('tab', { name: 'Стыки', exact: true })).toHaveAttribute('aria-selected', 'true')
+      const jointsUrl = page.url()
+      const denied = page.waitForEvent('dialog').then(async dialog => {
+        expect(dialog.type()).toBe('confirm')
+        await dialog.dismiss()
+      })
+      await page.evaluate(() => history.back())
+      await denied
+      await expect(page).toHaveURL(jointsUrl)
+      await page.goForward()
+      await expect(common).toHaveValue(commonName)
+    }
     await manager.getByRole('tab', { name: 'Стыки', exact: true }).click()
     await expect(manager.getByRole('button', { name: 'Сохранить изменения', exact: true })).toBeDisabled()
     await manager.getByRole('tab', { name: 'Документы', exact: true }).click()

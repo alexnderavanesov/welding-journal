@@ -381,3 +381,32 @@ it('exports the support snapshot with exact lengths and no WDI, independently of
   fireEvent.click(screen.getByRole('button', { name: 'Скачать Excel' }))
   await waitFor(() => expect(mocks.download).toHaveBeenCalledExactlyOnceWith(report, expect.any(Date)))
 })
+
+it('opens a TVMT metric with the first requested scope and keeps the source when returning', async () => {
+  const open = vi.fn()
+  const params = new URLSearchParams({ tab: 'psto', project: 'Project A', subtitle: 'Sub A', period: 'custom', from: '2026-08-01', to: '2026-08-31', unit: 'joints', joints: 'f' })
+  window.history.replaceState(null, '', '/statistics?' + params)
+  try {
+    mocks.rpc.mockImplementation(async ({ data }) => {
+      const result = resultFor(data, 1)
+      result.summary.tvmtMethod.good = 1
+      result.summary.tvmtMethod.rowIds.good = [301]
+      return result
+    })
+    const client = new QueryClient({ defaultOptions: { queries: { retry: false } } })
+    clients.push(client)
+    render(<QueryClientProvider client={client}><StatisticsPage onOpenReportRowIds={open} /></QueryClientProvider>)
+    await waitFor(() => expect(reportButton()).toBeEnabled())
+    expect(mocks.rpc.mock.calls.map(([{ data }]) => [data.tab, data.projectFilter, data.selectedSubtitles, data.from, data.to, data.jointFilter]))
+      .toEqual([['psto', ['Project A'], ['Sub A'], '2026-08-01', '2026-08-31', 'f']])
+    const button = screen.getAllByRole('button').find(element => element.textContent?.includes('Годен') && element.textContent?.includes('1') && !element.textContent.includes('Не годен'))
+    expect(button).toBeDefined()
+    fireEvent.click(button!)
+    await waitFor(() => expect(open).toHaveBeenCalledWith([301], 'heatTreatment', expect.any(String)))
+    expect(new URLSearchParams(window.location.search).get('metric')).toBe('tvmt-good')
+    expect(screen.getByTestId('statistics-linked-metric')).toHaveTextContent('ТВМТ · Годен · стыков: 1')
+    fireEvent.click(screen.getByRole('button', { name: 'Показать стыки' }))
+    expect(open).toHaveBeenLastCalledWith([301], 'heatTreatment', 'ТВМТ · Годен')
+    expect(mocks.rpc).toHaveBeenCalledTimes(1)
+  } finally { cleanup(); window.history.replaceState(null, '', '/') }
+})

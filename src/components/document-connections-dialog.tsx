@@ -25,7 +25,7 @@ export function DocumentConnectionsDialog({ reference, onClose }: { reference: S
   const contentRef = useRef<HTMLDivElement>(null)
   useLayoutEffect(() => {
     if (!query.isPlaceholderData) contentRef.current?.scrollTo({ top: 0 })
-  }, [data, query.isPlaceholderData])
+  }, [current, page, query.isPlaceholderData])
   const actual = data?.reference ?? current
   const area = actual.type.startsWith('psto') || actual.methodCode === 'ТВМТ' ? 'psto' : 'lnk'
   const canPreview = can('documents.export') && can(`${area}.view`) && can('references.view')

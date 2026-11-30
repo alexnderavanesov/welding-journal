@@ -89,6 +89,24 @@ describe('ReportImportDialog save result', () => {
     expect(onClose).not.toHaveBeenCalled()
   })
 
+  it('preserves the selected file when closing is declined and closes after confirmation', async () => {
+    const onClose = vi.fn()
+    const confirm = vi.spyOn(window, 'confirm').mockReturnValue(false)
+    try {
+      renderDialog({ onClose, onImportRecords: vi.fn() })
+      await uploadPreviewFile()
+      fireEvent.click(screen.getByRole('button', { name: 'Закрыть' }))
+      fireEvent.click(screen.getByRole('button', { name: 'Отмена' }))
+      fireEvent.keyDown(document, { key: 'Escape' })
+      expect(confirm).toHaveBeenCalledTimes(3)
+      expect(onClose).not.toHaveBeenCalled()
+      expect(screen.getByRole('button', { name: 'Импортировать 1 строк' })).toBeEnabled()
+      confirm.mockReturnValue(true)
+      fireEvent.click(screen.getByRole('button', { name: 'Отмена' }))
+      expect(onClose).toHaveBeenCalledOnce()
+    } finally { confirm.mockRestore() }
+  })
+
   it('highlights all fields when one import row has several errors', async () => {
     vi.mocked(buildReportImportPreview).mockResolvedValue({
       ...preview,

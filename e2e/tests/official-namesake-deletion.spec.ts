@@ -2,7 +2,7 @@ import { asE2eOwner } from '../with-owner-access'
 import { lnkRow as lnkGridRow } from './lnk-grid-helpers'
 import { journalRow, deleteJournalJoint } from '../journal-grid'
 import { expect, test, type Page } from '@playwright/test'
-import { inArray } from 'drizzle-orm'
+import { inArray, sql } from 'drizzle-orm'
 import { requireDb } from '@/db'
 import { weldJoints } from '@/db/schema'
 import { getLnkResultRestrictionReasons } from '@/lib/lnk-result-policy'
@@ -11,8 +11,8 @@ import { readJournalGrid as raw_readJournalGrid } from '@/server/journal-grid'
 import { deleteWeldJoint as raw_deleteWeldJoint, deleteWeldJoints as raw_deleteWeldJoints } from '@/server/weld-mutations'
 import { replaceWeldJoints as raw_replaceWeldJoints } from '@/server/weld-import'
 import { syncSystemDocumentsForWeldChangesInTransaction } from '@/server/system-document-index'
-import { withE2eDatabase } from '../database'
-import { cleanupLineProgramProjects } from '../line-program-fixtures'
+import { E2E_DATABASE_NAME, withE2eDatabase } from '../database'
+import { cleanupLineProgramProjects, withLineProgramFixture } from '../line-program-fixtures'
 
 const project = 'E2E official namesake deletion', line = 'DELETE-NAMESAKE', joint = 'S63W1R1', stamp = 'E2ND'
 test.afterEach(async ({ page }) => {
@@ -25,7 +25,8 @@ test.afterEach(async ({ page }) => {
 })
 
 async function seed() {
-  const ids = await withE2eDatabase(async db => {
+  const ids = await withLineProgramFixture(async db => {
+    expect((await db.query('select current_database() as name')).rows[0].name).toBe(E2E_DATABASE_NAME)
     const { rows: [program] } = await db.query(`insert into line_programs(project_title,subtitle_code,line,category,group_name,weld_control_percent,pvk_control_percent)
       values ($1,'DEL',$2,'II','Б(а)',10,0) returning id`, [project, line])
     const { rows: [card] } = await db.query(`insert into technology_cards(name,welding_methods,connection_type,material_groups,
@@ -50,12 +51,10 @@ async function seed() {
       returning id`, [project, line, program.id, stamp])
     await db.query(`update weld_joints set stamp_1_z=$1,stamp_1_k_fact=$1,stamp_1_z_fact=$1,
       technology_card_number=$2,category='II',group_name='Б(а)',weld_control_percent=10,pvk_control_percent=0 where project_title=$2`, [stamp, project])
-    await db.query(`insert into dispatcher_task_index_state(id,source_revision,computed_revision,full_rebuild,updated_at)
-      values (1,1,-1,true,now()) on conflict (id) do update
-      set source_revision=dispatcher_task_index_state.source_revision+1,full_rebuild=true,updated_at=now()`)
     return rows.map(row => row.id)
   })
   await requireDb().transaction(async tx => {
+    expect((await tx.execute<{ name: string }>(sql`select current_database() as name`)).rows[0]?.name).toBe(E2E_DATABASE_NAME)
     const rows = await tx.select().from(weldJoints).where(inArray(weldJoints.id, ids))
     await syncSystemDocumentsForWeldChangesInTransaction(tx, rows, new Map())
   })
@@ -189,6 +188,8 @@ for (const mode of ['single', 'bulk', 'import'] as const) for (const result of [
   await page.reload()
   expect((await facts()).map(row => row.joint)).toEqual(['S63', 'S63W1', joint, target])
   await expectNoChainCodes()
+  await picture.getByRole('button', { name: 'Закрыть картину', exact: true }).click()
+  await expect(picture).toBeHidden()
   const beforeBlockedDeletion = await facts()
   await deleteJournalJoint(page, remainingId)
   await confirm.getByRole('button', { name: 'Удалить', exact: true }).click()

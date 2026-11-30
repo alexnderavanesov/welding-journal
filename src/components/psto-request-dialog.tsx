@@ -1,3 +1,5 @@
+import { useWorkflowDraftNavigation, useWorkflowSelectionChanges } from '@/lib/use-workflow-draft-navigation'
+import { useWorkspaceParam } from '@/lib/workspace-navigation'
 import { useEffect, useMemo, useRef, useState, type MouseEvent } from 'react'
 
 import { DialogContextMenuLayer, type DialogContextMenuLayerHandle } from '@/components/dialog-context-menu-layer'
@@ -98,10 +100,10 @@ export function PstoRequestDialog({
   onRequestNamingChange,
   onRequestDateChange,
   onRequestSearchChange,
-  onClearSelection,
-  onSetSelectedRows,
-  onToggleAllRows,
-  onToggleRow,
+  onClearSelection: applyClearSelection,
+  onSetSelectedRows: applySetSelectedRows,
+  onToggleAllRows: applyToggleAllRows,
+  onToggleRow: applyToggleRow,
   onOpenJournalRows,
   onOpenPstoHistory,
   onSubmit,
@@ -110,9 +112,14 @@ export function PstoRequestDialog({
   const requestConclusionSettings = useRequestConclusionSettings()
   const contextMenuRef = useRef<DialogContextMenuLayerHandle>(null)
   const requestDateInputRef = useRef<HTMLInputElement>(null)
+  const rowChanges = useWorkflowSelectionChanges(selectedIds)
+  const onClearSelection = rowChanges.track(applyClearSelection)
+  const onSetSelectedRows = rowChanges.track(applySetSelectedRows)
+  const onToggleAllRows = rowChanges.track(applyToggleAllRows)
+  const onToggleRow = rowChanges.track(applyToggleRow)
   const stableOnToggleRow = useStableEventCallback(onToggleRow)
   const [rowsViewMode, setRowsViewMode] = useState<SelectedRowsViewMode>('all')
-  const [workspaceTab, setWorkspaceTab] = useState<DocumentWorkspaceTab>('joints')
+  const [workspaceTab, setWorkspaceTab] = useWorkspaceParam<DocumentWorkspaceTab>('workTab', ['joints','documents'], 'joints')
   const [selectedRowsSearch, setSelectedRowsSearch] = useState('')
   const filteredSelectedRows = useMemo(
     () => filterPstoRequestRows(selectedRows, selectedRowsSearch),
@@ -212,6 +219,7 @@ export function PstoRequestDialog({
     }))
   })
 
+  useWorkflowDraftNavigation(requestDate, requestNaming, '', rowChanges.changed, isPending)
   return (
     <WorkflowDialogShell>
       <RequestDialogHeader

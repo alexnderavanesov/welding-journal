@@ -198,6 +198,7 @@ test('два пользователя: возврат проверяет вер�
   await editJournalJoint(page, 'F987')
   const editor = page.getByRole('dialog').filter({ has: page.getByRole('heading', { name: 'Редактирование стыка' }) })
   const draft = editor.getByRole('textbox', { name: 'Изометрия', exact: true })
+  const savedIsometry = (await saved(row.id)).isometry
   await draft.fill('Несохранённый черновик')
   await page.waitForLoadState('networkidle')
   const calls: string[] = [], errors: string[] = []
@@ -225,7 +226,19 @@ test('два пользователя: возврат проверяет вер�
     expect(calls.filter(call => call.startsWith('getDispatcherTaskVersion'))).toHaveLength(1)
     expect(calls.filter(call => call.startsWith('getDispatcherTaskSnapshot') || call.startsWith('readJournalGrid'))).toHaveLength(0)
     expect(calls.filter(call => call.startsWith('refreshDispatcherTaskSnapshot'))).toHaveLength(0)
-    await editor.getByRole('button', { name: 'Отмена', exact: true }).click()
+    const cancel = editor.getByRole('button', { name: 'Отмена', exact: true })
+    const keep = page.waitForEvent('dialog').then(async prompt => {
+      await prompt.dismiss()
+      expect(prompt.message()).toBe('Закрыть карточку и потерять несохранённые изменения?')
+    })
+    await Promise.all([keep, cancel.click()])
+    await expect(draft).toHaveValue('Несохранённый черновик')
+    await expect(page).toHaveURL(url => url.searchParams.get('editor') === String(row.id))
+    const discard = page.waitForEvent('dialog').then(prompt => prompt.accept())
+    await Promise.all([discard, cancel.click()])
+    await expect(editor).toBeHidden()
+    await expect(page).toHaveURL(url => url.pathname === '/journal' && !url.searchParams.has('editor'))
+    expect(await saved(row.id)).toMatchObject({ isometry: savedIsometry, technology_card_number: name })
     calls.length = 0
     await panel.getByRole('button', { name: 'Открыть диспетчер' }).click()
     await expect.poll(() => calls.filter(call => call.startsWith('getDispatcherTaskVersion')).length).toBe(1)
@@ -461,7 +474,12 @@ test('стык, импорт, массовое заполнение, замен�
   const multiple = await createWeldJoint({ data: { ...base, joint: 'F985', weldDate: '2026-10-01' } })
   expect((await saved(multiple.id)).technology_card_number).toBeNull()
   await changeCard({ action: 'archive', id: second.id, expectedRevision: second.revision, archived: true })
-  await ensureDispatcherTaskIndexFresh()
+  const publication = await ensureDispatcherTaskIndexFresh()
+  const current = await registry(second.name)
+  await changeCard({ action: 'archive', id: second.id, expectedRevision: current.revision, archived: true })
+  const afterNoOp = await withE2eDatabase(async db => (await db.query('select source_revision, computed_revision from dispatcher_task_index_state where id=1')).rows[0])
+  expect(Number(afterNoOp.source_revision)).toBe(Number(publication.sourceRevision))
+  expect(Number(afterNoOp.computed_revision)).toBe(Number(publication.computedRevision))
   expect((await saved(multiple.id)).technology_card_number).toBeNull()
   await expect(updateWeldJoint({ data: { id: multiple.id, expectedVersion: (await saved(multiple.id)).version, technologyCardNumber: second.name,
     technologyCardSelection: { id: second.id, revision: second.revision } } })).rejects.toThrow('уже изменена или архивирована')

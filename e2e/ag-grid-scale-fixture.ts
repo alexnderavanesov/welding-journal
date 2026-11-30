@@ -1,3 +1,4 @@
+import type { Client } from 'pg'
 import { withE2eDatabase } from './database'
 import { withLineProgramFixture } from './line-program-fixtures'
 import { SYSTEM_DOCUMENT_TYPES } from '../src/lib/system-document-types'
@@ -20,8 +21,10 @@ function equalCount(actual: number, expected: number, label: string) {
  * here. The runner owns its one database and drops it after its entire series.
  * Historical document positions refer to real control/cycle rows; primary
  * cycle positions use the weld ID, exactly as the application does. */
-export async function seedAgGridScaleFixture(count: 50000 | 250000) {
-  if (count !== 50000 && count !== 250000) throw new Error('Expected exactly 50000 or 250000 fixture joints')
+export async function seedAgGridScaleFixture(count: 20000 | 50000 | 250000 | 500000) {
+  const fullAudit = count === 20000 || count === 500000
+  if (fullAudit && process.env.E2E_DATABASE_PROFILE !== (count === 20000 ? 'scale-500k-pilot' : 'scale-500k-template')) throw new Error('Wrong audit fixture profile')
+  if (![20000, 50000, 250000, 500000].includes(count)) throw new Error('Unsupported scale fixture size')
   const repeatJoints = count / 20
   const lineCount = 3 + (count - 18000) / 100
   await withE2eDatabase(async db => {
@@ -43,6 +46,11 @@ export async function seedAgGridScaleFixture(count: 50000 | 250000) {
   for (const type of SYSTEM_DOCUMENT_TYPES) await loadSystemDocumentSummaries(type)
 
   const manifest = await withLineProgramFixture(async db => {
+    // The full-system audit specifies the exact total, including all seed rows.
+    if (fullAudit) {
+      const removed = await db.query("delete from weld_joints where project_title='E2E проект' and joint='F1' and line='E2E-L1'")
+      equalCount(removed.rowCount ?? 0, 1, 'known bootstrap joint')
+    }
     // Multiples of 100 preserve document sizes 2/10/20 at every family/line
     // boundary. 20% supports have UZK; ordinary S/U joints have RK.
     await db.query(`create temporary table ag_scale_input on commit drop as
@@ -160,19 +168,7 @@ export async function seedAgGridScaleFixture(count: 50000 | 250000) {
       select $1,c.${field},r.id,r.line,r.subtitle,'pstoCycle',c.id,c.sequence,$2,c.${dateField}
       from psto_repeat_cycles c join ag_scale_rows r on r.id=c.weld_joint_id`, [`system:${storage}`, method])
 
-    await db.query(`insert into generated_documents(type,title,file_name,mime_type,period_from,period_to,row_count,source_metadata,created_at,updated_at)
-      select storage,title,'ag-grid-scale.xlsx','application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',min(event_date),max(event_date),count(distinct weld_id),
-        jsonb_strip_nulls(jsonb_build_object('sourceKind',min(kind),'label',storage,
-          'projects',jsonb_build_array($1::text),'subtitleCodes',jsonb_agg(distinct subtitle),'lines',jsonb_agg(distinct line),
-          'positionCount',count(*),'methodCodes',coalesce(jsonb_agg(distinct method) filter(where method is not null),'[]'::jsonb),
-          'cycleSequences',coalesce(jsonb_agg(distinct sequence) filter(where sequence is not null),'[]'::jsonb),
-          'sourcePositions',coalesce(jsonb_agg(jsonb_strip_nulls(jsonb_build_object('kind',kind,'weldJointId',weld_id,
-            'relationId',relation_id,'sequence',sequence,'methodCode',method)) order by weld_id,method) filter(where kind is not null),'[]'::jsonb)))::text,
-        '2026-11-01T09:00:00Z','2026-11-02T09:10:11Z'
-      from ag_scale_positions group by storage,title order by storage,title`, [AG_GRID_SCALE_PROJECT])
-    await db.query(`insert into generated_document_weld_joints(document_id,weld_joint_id)
-      select distinct d.id,p.weld_id from ag_scale_positions p
-      join generated_documents d on d.type=p.storage and d.title=p.title`)
+    await persistAgGridScaleDocuments(db)
 
     const { rows: [counts] } = await db.query(`select
       (select count(*)::int from ag_scale_rows) joints,
@@ -191,7 +187,7 @@ export async function seedAgGridScaleFixture(count: 50000 | 250000) {
       (select count(*)::int from ag_scale_positions where kind is not null) stored_source_positions,
       (select sum((source_metadata::jsonb->>'positionCount')::int)::int from generated_documents) metadata_positions,
       (select sum(jsonb_array_length(source_metadata::jsonb->'sourcePositions'))::int from generated_documents) metadata_source_positions`, [AG_GRID_SCALE_PROJECT])
-    const expected = { joints: count, database_joints: count + 1, lines: lineCount, used_stamps: stampCount,
+    const expected = { joints: count, database_joints: fullAudit ? count : count + 1, lines: lineCount, used_stamps: stampCount,
       joint_values: count, isometry_values: count, report_joints: count, supports: count / 5,
       pre_controls: count * 2, repeat_cycles: count / 10, documents: count * 3, relations: count * 72 / 5,
       positions: count * 82 / 5, stored_source_positions: count * 42 / 5,
@@ -250,6 +246,24 @@ export async function seedAgGridScaleFixture(count: 50000 | 250000) {
     throw new Error('AG Grid scale fixture did not leave a dirty full calculation for the cold-index scenario')
   }
   return { ...manifest, calculation }
+}
+
+/** Persist the generated memberships and canonical cycle identity from the staging positions. */
+export async function persistAgGridScaleDocuments(db: Client) {
+  await db.query(`insert into generated_documents(type,title,file_name,mime_type,period_from,period_to,row_count,source_metadata,created_at,updated_at)
+    select storage,title,'ag-grid-scale.xlsx','application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',min(event_date),max(event_date),count(distinct weld_id),
+      jsonb_strip_nulls(jsonb_build_object('sourceKind',min(kind),'label',storage,
+        'projects',jsonb_build_array($1::text),'subtitleCodes',jsonb_agg(distinct subtitle),'lines',jsonb_agg(distinct line),
+        'methodCode',case when storage in ('system:tvmtRequest','system:tvmtConclusion') then 'ТВМТ' end,
+        'positionCount',count(*),'methodCodes',coalesce(jsonb_agg(distinct method) filter(where method is not null),'[]'::jsonb),
+        'cycleSequences',coalesce(jsonb_agg(distinct sequence) filter(where sequence is not null),'[]'::jsonb),
+        'sourcePositions',coalesce(jsonb_agg(jsonb_strip_nulls(jsonb_build_object('kind',kind,'weldJointId',weld_id,
+          'relationId',relation_id,'sequence',sequence,'methodCode',method)) order by weld_id,method) filter(where kind is not null),'[]'::jsonb)))::text,
+      '2026-11-01T09:00:00Z','2026-11-02T09:10:11Z'
+    from ag_scale_positions group by storage,title order by storage,title`, [AG_GRID_SCALE_PROJECT])
+  await db.query(`insert into generated_document_weld_joints(document_id,weld_joint_id)
+    select distinct d.id,p.weld_id from ag_scale_positions p
+    join generated_documents d on d.type=p.storage and d.title=p.title`)
 }
 
 type AgGridScaleCalculationSignature = {

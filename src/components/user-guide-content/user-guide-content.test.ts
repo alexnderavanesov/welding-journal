@@ -65,23 +65,23 @@ describe('user guide content', () => {
     expect(JSON.stringify(REFERENCE_GUIDE_SECTIONS_1)).toContain('разделе “Прочее” сварочного журнала')
   })
 
-  it('documents mandatory SP-05 across methods and keeps the older SP-01 warning behavior', () => {
+  it('documents SP-07 by family and the SP-06 warning for missing stage records', () => {
     const settings = REFERENCE_GUIDE_SECTIONS_3.find((section) => section.id === 'settings')!
     const matrix = settings.blocks.find((block) => block.type === 'table' && block.title === 'СП-07: допустимые результаты ЛНК')
     expect(matrix?.type === 'table' ? matrix.table.rows : undefined).toEqual([
       ['Т: ВИК / ПВК / УЗК', 'Любой D, любое число R', 'годен, ремонт; собственный ПВК может быть ограничен настройкой «только годен»'],
-      ['ВИК / ПВК', 'Любой D, до двух ремонтов', 'годен, ремонт'],
-      ['ВИК / ПВК', 'Любой D, после двух ремонтов', 'только годен'],
-      ['РК / УЗК', 'Dmin < 89 мм, до двух ремонтов', 'годен, вырез'],
-      ['РК / УЗК', 'Dmin ≥ 89 мм, до двух ремонтов', 'годен, ремонт, вырез'],
-      ['РК / УЗК', 'Любой D, после двух ремонтов', 'годен, вырез'],
+      ['С/У: ВИК / ПВК', 'Любой D, до двух ремонтов', 'годен, ремонт'],
+      ['С/У: ВИК / ПВК', 'Любой D, после двух ремонтов', 'только годен'],
+      ['С/У: РК / УЗК', 'Dmin < 89 мм, до двух ремонтов', 'годен, вырез'],
+      ['С/У: РК / УЗК', 'Dmin ≥ 89 мм, до двух ремонтов', 'годен, ремонт, вырез'],
+      ['С/У: РК / УЗК', 'Любой D, после двух ремонтов', 'годен, вырез'],
     ])
     const content = JSON.stringify(settings)
-    expect(content).toContain('Само СП-06 не означает запрет любого действия')
+    expect(content).toContain('При внесении основного НК система предупреждает о недостающих сведениях')
     expect(content).toContain('старые выключенные ЗВ-20/ДЗ-17 правило не отключают')
     expect(content).not.toContain('Отключать только если по проекту действует отдельное решение')
     expect(JSON.stringify(REFERENCE_GUIDE_SECTIONS_2)).toContain('даже если в Excel изменен только диаметр')
-    expect(JSON.stringify(WORK_GUIDE_SECTIONS)).toContain('Действуют: 12 обязательных СП, 2 отключаемые ЗВ и 6 отключаемых ДЗ')
+    expect(JSON.stringify(WORK_GUIDE_SECTIONS)).toContain('Действуют: 12 обязательных СП, 1 отключаемая ЗВ и 6 отключаемых ДЗ')
   })
   it('explains the release waiting page and avoids automatic retry of a save', () => {
     const content = JSON.stringify(WORK_GUIDE_SECTIONS)

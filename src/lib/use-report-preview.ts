@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef, useState } from 'react'
+import { useCallback, useLayoutEffect, useRef, useState } from 'react'
 import type { ReportPreviewContent } from '@/lib/tabular-report'
 
 type PreviewLoader = (signal: AbortSignal) => Promise<ReportPreviewContent>
@@ -31,7 +31,7 @@ export function useReportPreview(context?: unknown) {
       }
     })
   }, [cancel])
-  useEffect(() => {
+  useLayoutEffect(() => {
     setState(null)
     return cancel
   }, [context, cancel])
@@ -60,7 +60,7 @@ export function useReportPreview(context?: unknown) {
     return run(load)
   }, [run])
   const retry = useCallback(() => { if (loader.current) void run(loader.current) }, [run])
-  return { open, previewProps: state && state.context === context ? {
+  return { open, close, previewProps: state && state.context === context ? {
     report: state.content?.report ?? null, onDownloadExcel: state.content?.onDownloadExcel,
     generatedAt: state.content?.report.generatedAt,
     busy: state.busy, error: state.error, onClose: close, onRetry: retry,

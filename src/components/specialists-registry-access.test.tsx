@@ -17,6 +17,22 @@ it('shows read-only specialist cards without offering mutations', () => {
   render(<SpecialistsRegistry />)
   for (const name of ['Добавить специалиста', 'Изменить', 'В архив']) expect(screen.getByRole('button', { name })).toBeDisabled()
 })
+
+it('protects removed legacy certificate methods until the original values are restored', () => {
+  state.permissions.push('references.edit')
+  render(<SpecialistsRegistry />)
+  fireEvent.click(screen.getByRole('button', { name: 'Изменить' }))
+  const kind = screen.getByRole('combobox', { name: 'Тип специалиста' })
+  const canUnload = () => window.dispatchEvent(new Event('beforeunload', { cancelable: true }))
+  expect(screen.getByLabelText('ВИК', { exact: true })).toBeChecked()
+  expect(canUnload()).toBe(true)
+  fireEvent.change(kind, { target: { value: 'thermist' } })
+  fireEvent.change(kind, { target: { value: 'inspector' } })
+  expect(screen.getByLabelText('ВИК', { exact: true })).not.toBeChecked()
+  expect(canUnload()).toBe(false)
+  fireEvent.click(screen.getByLabelText('ВИК', { exact: true }))
+  expect(canUnload()).toBe(true)
+})
 it('archives with a separate delete permission without requiring settings editing', async () => {
   state.permissions.push('references.delete')
   render(<SpecialistsRegistry />)

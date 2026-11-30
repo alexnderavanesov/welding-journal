@@ -1,3 +1,7 @@
+import { discardWorkspaceDraftPrompt, useWorkspaceFormGuard } from '@/lib/use-workspace-form-navigation'
+import { useConfirmAction } from '@/lib/confirm-action-context'
+import { deepEqual } from '@tanstack/react-router'
+import { useAccess } from '@/lib/security-context'
 import { useEffect, useMemo, useRef, useState } from 'react'
 import { ChevronDown, Pencil, Plus, Trash2 } from 'lucide-react'
 import { DialogHeader } from '@/components/dialog-header'
@@ -13,6 +17,8 @@ type WelderStampSuspensionsPanelProps = {
   records: WelderStampSuspensionRecord[]
   stampOptions: string[]
   draft: WelderStampSuspensionRecord
+  expandForStamp?: boolean
+  onExpandForStamp?: (open:boolean)=>void
   openEditorSignal?: number
   onDraftChange: (field: keyof WelderStampSuspensionRecord, value: string) => void
   onSave: () => boolean | Promise<boolean | undefined>
@@ -25,17 +31,28 @@ export function WelderStampSuspensionsPanel({
   records,
   stampOptions,
   draft,
-  openEditorSignal = 0,
+  expandForStamp, onExpandForStamp, openEditorSignal = 0,
   onDraftChange,
   onSave,
   onReset,
   onEdit,
   onDelete,
 }: WelderStampSuspensionsPanelProps) {
-  const [isOpen, setIsOpen] = useState(false)
+  const { can } = useAccess()
+  const [originalDraft, setOriginalDraft] = useState<WelderStampSuspensionRecord | null>(null)
+  const confirm = useConfirmAction(true)
+  const [localOpen,setLocalOpen]=useState(false)
+  const isOpen=onExpandForStamp ? !!expandForStamp:localOpen
+  const setIsOpen=(open:boolean)=>{setLocalOpen(open);onExpandForStamp?.(open)}
   const [isEditorOpen, setIsEditorOpen] = useState(false)
   const [saving, setSaving] = useState(false)
   const savingRef = useRef(false)
+  const dirty = isEditorOpen && originalDraft !== null && !deepEqual(originalDraft, draft)
+  useWorkspaceFormGuard(dirty, saving, ['tab', 'stamp', 'stampView'])
+  function change(field: keyof WelderStampSuspensionRecord, value: string) {
+    if (!originalDraft) setOriginalDraft(draft)
+    onDraftChange(field, value)
+  }
   const validationReason = validateWelderStampSuspensionRecord(draft)
   const hasDraft = Boolean(draft.naksStamp || draft.suspendedFrom || draft.suspendedTo)
   const isEditing = draft.id > 0 && records.some((record) => record.id === draft.id)
@@ -49,23 +66,27 @@ export function WelderStampSuspensionsPanel({
   useEffect(() => {
     if (openEditorSignal <= 0) return
     setIsOpen(true)
+    setOriginalDraft(null)
     setIsEditorOpen(true)
   }, [openEditorSignal])
 
   function openCreateEditor() {
     if (!hasDraft) onReset()
     setIsOpen(true)
+    setOriginalDraft(null)
     setIsEditorOpen(true)
   }
 
   function openEditEditor(record: WelderStampSuspensionRecord) {
     onEdit(record)
     setIsOpen(true)
+    setOriginalDraft(null)
     setIsEditorOpen(true)
   }
 
-  function closeEditor() {
+  async function closeEditor() {
     if (savingRef.current) return
+    if (dirty && !await confirm(discardWorkspaceDraftPrompt)) return
     setIsEditorOpen(false)
     onReset()
   }
@@ -88,7 +109,7 @@ export function WelderStampSuspensionsPanel({
     <section className="rounded-md border-2 border-slate-300 bg-slate-50/80 shadow-sm shadow-slate-100">
       <button
         type="button"
-        onClick={() => setIsOpen((current) => !current)}
+        onClick={() => setIsOpen(!isOpen)}
         className="flex w-full items-center justify-between gap-3 px-4 py-3 text-left transition-colors hover:bg-slate-100/80"
       >
         <span>
@@ -107,7 +128,7 @@ export function WelderStampSuspensionsPanel({
         <div className="border-t border-slate-200 bg-white">
           <div className="flex flex-wrap items-center justify-between gap-3 border-b border-slate-200 bg-slate-50/60 px-4 py-3">
             <p className="text-sm text-slate-500">Записи не удаляют клеймо из справочника, а временно запрещают его для официальной сварки.</p>
-            <Button type="button" onClick={openCreateEditor} disabled={availableStampOptions.length === 0}>
+            <Button type="button" onClick={openCreateEditor} disabled={!can('references.edit') || availableStampOptions.length === 0}>
               <Plus className="mr-2 h-4 w-4" />
               Добавить запись
             </Button>
@@ -156,6 +177,7 @@ export function WelderStampSuspensionsPanel({
                               type="button"
                               variant="outline"
                               title="Редактировать запись отстранения"
+                              disabled={!can('references.edit')}
                               onClick={() => openEditEditor(record)}
                             >
                               <Pencil className="h-4 w-4" />
@@ -165,6 +187,7 @@ export function WelderStampSuspensionsPanel({
                               variant="outline"
                               className="border-rose-200 text-rose-600 hover:bg-rose-50"
                               title="Удалить запись отстранения"
+                              disabled={!can('references.delete')}
                               onClick={() => onDelete(record.id)}
                             >
                               <Trash2 className="h-4 w-4" />
@@ -194,7 +217,7 @@ export function WelderStampSuspensionsPanel({
               <span className="font-medium text-slate-700">Клеймо НАКС</span>
               <Select
                 value={draft.naksStamp}
-                onChange={(event) => onDraftChange('naksStamp', event.target.value)}
+                onChange={(event) => change('naksStamp', event.target.value)}
                 disabled={saving || availableStampOptions.length === 0}
               >
                 <option value="">Выберите клеймо</option>
@@ -214,7 +237,7 @@ export function WelderStampSuspensionsPanel({
                   min={WELDER_STAMP_MIN_ALLOWED_DATE_ISO}
                   value={draft.suspendedFrom}
                   disabled={saving}
-                  onChange={(event) => onDraftChange('suspendedFrom', event.target.value)}
+                  onChange={(event) => change('suspendedFrom', event.target.value)}
                 />
               </label>
               <label className="block space-y-1.5 text-sm">
@@ -224,7 +247,7 @@ export function WelderStampSuspensionsPanel({
                   min={WELDER_STAMP_MIN_ALLOWED_DATE_ISO}
                   value={draft.suspendedTo}
                   disabled={saving}
-                  onChange={(event) => onDraftChange('suspendedTo', event.target.value)}
+                  onChange={(event) => change('suspendedTo', event.target.value)}
                 />
               </label>
             </div>

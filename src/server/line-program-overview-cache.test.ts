@@ -69,6 +69,7 @@ describe('read-only complete-line overview cache', () => {
   it.each([
     '{broken', 'null', '[]', JSON.stringify(entry()),
     JSON.stringify({ ...envelope(entry()), namespace: 'line-program-overview:v0:rules:v0:' }),
+    JSON.stringify({ ...envelope(entry()), family: 'supports' }),
     JSON.stringify({ ...envelope(entry()), identityKey: '["ПРОЕКТ","s","l 1"]' }),
     JSON.stringify({ ...envelope(entry()), overviewPayload: { overview: null, searchStamps: [] } }),
     JSON.stringify({ ...envelope(entry()), overviewPayload: { ...entry().overviewPayload, searchStamps: [1] } }),

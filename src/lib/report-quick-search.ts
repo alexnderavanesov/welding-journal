@@ -1,6 +1,7 @@
 import type { WeldRow } from '@/lib/dispatcher-types'
 
 export const REPORT_QUICK_SEARCH_FILTER_KEY = 'search'
+export const REPORT_QUICK_SEARCH_DELAY_MS = 180
 
 const WELD_QUICK_SEARCH_FIELD_KEYS = [
   'projectTitle',

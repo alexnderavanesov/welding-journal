@@ -2,10 +2,31 @@ import { fireEvent, render, screen, within } from '@testing-library/react'
 import { describe, expect, it, vi } from 'vitest'
 
 import { JointHistoryOverview } from '@/components/joint-history-overview'
+import { DEFAULT_DATA_LIST_SETTINGS } from '@/lib/data-list-settings'
+import { createTechnologyCardReview } from '@/lib/technology-card-review'
+import { buildTechnologyCardTasks } from '@/lib/technology-card-tasks'
 import { LNK_VIK_DATE_ORDER_REASON } from '@/lib/lnk-chronology-checks'
 import type { RepeatedJointCheckTask, RepeatedJointCreateTask, WeldRow } from '@/lib/dispatcher-types'
 
 describe('JointHistoryOverview', () => {
+  it('shows DZ-06 as a technology card check on a welded support without a matching card', () => {
+    const row: WeldRow = {
+      id: 11, joint: 'ОП-1', weldDate: '2026-08-08', connectionType: 'Т1', weldingMethod: 'РД',
+      materialGroup: 'М05', d1: 159, t1: 6, hasVik: 'да', finalStatus: 'годен',
+      vikRequest: 'ВИК-1', vikRequestDate: '2026-08-08', vikResult: 'годен',
+      vikConclusion: 'ВИК-З1', vikConclusionDate: '2026-08-08',
+    }
+    const review = createTechnologyCardReview({ cards: [], names: [] }, { ...DEFAULT_DATA_LIST_SETTINGS, connectionTypes: ['Т1'] })
+    const onRunNextAction = vi.fn()
+    render(<JointHistoryOverview row={row} dispatcherTasks={buildTechnologyCardTasks([row], review)}
+      onOpenDocument={vi.fn()} onOpenReport={vi.fn()} onShowInReport={vi.fn()} onEditRow={vi.fn()}
+      onRunNextAction={onRunNextAction} onOpenTasks={vi.fn()} />)
+
+    expect(screen.getByText('ДЗ-06 · Проверить технологическую карту')).toBeVisible()
+    expect(screen.getByText(/Подходящей действующей ТК нет/)).toBeVisible()
+    fireEvent.click(screen.getByRole('button', { name: 'Проверить ТК' }))
+    expect(onRunNextAction).toHaveBeenCalledWith(row, expect.objectContaining({ taskActionId: 'edit-weld' }))
+  })
   it.each([null, 'отменен'])('labels an unperformed repeat as history, not waiting, on an inactive line (%s)', pstoRequired => {
     const row = { preHeatTreatmentRequired: true, id: 91, joint: 'S91', pstoRequired, pstoRequest: 'P1', pstoResult: 'проведено', tvmtResult: 'не годен',
       pstoRepeatCycles: [{ id: 92, weldJointId: 91, sequence: 2, pstoRequest: 'P2', pstoRequestDate: '2026-09-02', pstoResult: 'ожидает ПСТО' }],

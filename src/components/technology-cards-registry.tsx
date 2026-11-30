@@ -1,4 +1,6 @@
-import { useRef, useState } from 'react'
+import {useWorkspaceNavigation, useWorkspaceParam} from '@/lib/workspace-navigation'
+import {useWorkspaceText, workspaceRecordId} from '@/lib/use-workspace-form-navigation'
+import { useEffect, useRef, useState } from 'react'
 import { useQuery, useQueryClient } from '@tanstack/react-query'
 import { Archive, CheckCircle2, Files, Plus, RefreshCw, Search, X } from 'lucide-react'
 import { Button } from '@/components/ui/button'
@@ -24,12 +26,26 @@ export function TechnologyCardsRegistry({ active }: { active: boolean }) {
   const client = useQueryClient()
   const confirm = useConfirmAction()
   const { can } = useAccess()
-  const [search, setSearch] = useState('')
+  const [search, setSearch] = useWorkspaceText('q')
   const querySearch = useDebouncedValue(search.trim(), 300)
-  const [archive, setArchive] = useState<'active' | 'archived' | 'all'>('active')
+  const [archive, setArchive] = useWorkspaceParam('filter', ['active','archived','all'] as const, 'active')
   const [cursors, setCursors] = useState([0])
-  const [editor, setEditor] = useState<{ card: TechnologyCardRecord | null } | null>(null)
-  const [assignmentOpen, setAssignmentOpen] = useState(false)
+  const scope = JSON.stringify([querySearch, archive])
+  const [previousScope, setPreviousScope] = useState(scope)
+  if (previousScope !== scope) {
+    setPreviousScope(scope)
+    setCursors([0])
+  }
+  const {params, update} = useWorkspaceNavigation(['card', 'panel'])
+  const cardId = workspaceRecordId(params.get('card'))
+  const [knownCard, setKnownCard] = useState<TechnologyCardRecord | null>(null)
+  useEffect(() => { if (!active || !cardId) setKnownCard(null) }, [active, cardId])
+  const assignmentOpen = active && params.get('panel') === 'assignment' && can('welding.edit')
+  const setAssignmentOpen = (open:boolean) => update({tab:'technologyCards', card:null, panel:open ? 'assignment' : null})
+  const setEditor = (value: {card:TechnologyCardRecord|null} | null) => {
+    setKnownCard(value?.card ?? null)
+    update({ tab:'technologyCards', card:value?.card ? String(value.card.id) : null, panel:value && !value.card ? 'new-card' : null })
+  }
   const [message, setMessage] = useState('')
   const [busy, setBusy] = useState(false)
   const busyRef = useRef(false)
@@ -40,6 +56,17 @@ export function TechnologyCardsRegistry({ active }: { active: boolean }) {
     enabled: active, staleTime: 30_000, retry: false, refetchOnWindowFocus: false, refetchOnReconnect: false,
   })
 
+  const allowedEditor = active && can('references.view')
+  const selectedCard = cardId && knownCard?.id === cardId ? knownCard : null
+  const lookup = useQuery({ queryKey:[...TECHNOLOGY_CARDS_QUERY_KEY, 'id', cardId],
+    queryFn:async () => (await getTechnologyCardPage({data:{afterId:cardId! - 1, archive:'all',limit:1}})).items.find(item=>item.id===cardId) ?? null,
+    enabled: allowedEditor && !!cardId && !selectedCard, retry:false, staleTime:0 })
+  const fetched = !lookup.isFetching && lookup.data?.id === cardId ? lookup.data : null
+  useEffect(() => {
+    if (allowedEditor && fetched && !selectedCard) setKnownCard(fetched)
+  }, [allowedEditor, fetched, selectedCard])
+  const resolved = selectedCard ?? fetched
+  const editor = allowedEditor && (cardId && resolved?.id === cardId ? {card:resolved} : params.get('panel') === 'new-card' && can('references.edit') ? {card:null} : null)
   async function change(input: TechnologyCardChange) {
     if (busyRef.current) return false
     busyRef.current = true; setBusy(true); setMessage('')
@@ -89,7 +116,7 @@ export function TechnologyCardsRegistry({ active }: { active: boolean }) {
     {query.isError ? <p role="alert" className="text-sm text-red-700">{(query.error as Error).message}</p> : query.isPending ? <p className="text-sm text-slate-500">Загрузка ТК…</p> : <div className="overflow-x-auto rounded-md border border-slate-200 bg-white">
       <table className="w-full text-left text-sm"><thead className="bg-slate-50 text-slate-600"><tr>{['Название', 'Способы / соединение', 'Группы', 'D / T, мм', 'ПСТО', 'Действия'].map(label => <th key={label} className="px-3 py-2 font-medium">{label}</th>)}</tr></thead>
         <tbody>{query.data.items.map(card => <tr key={card.id} className="border-t border-slate-100">
-          <td className="px-3 py-2 font-medium">{card.name}{card.archived && <span className="ml-2 text-xs text-slate-500">Архив</span>}</td>
+          <td className="px-3 py-2 font-medium"><button type="button" onClick={() => setEditor({card})} className="text-left hover:underline">{card.name}</button>{card.archived && <span className="ml-2 text-xs text-slate-500">Архив</span>}</td>
           <td className="px-3 py-2">{card.weldingMethods.join(' + ')} · {card.connectionType}</td><td className="px-3 py-2">{card.materialGroups.join(' + ')}</td>
           <td className="whitespace-nowrap px-3 py-2">D {card.diameterFrom}–{card.diameterTo}<br />T {card.thicknessFrom}–{card.thicknessTo}</td>
           <td className="px-3 py-2">{TECHNOLOGY_CARD_PSTO_OPTIONS.find(option => option.value === card.psto)?.label}</td>
@@ -98,9 +125,10 @@ export function TechnologyCardsRegistry({ active }: { active: boolean }) {
       {!query.data.items.length && <p className="p-4 text-sm text-slate-500">Технологические карты не найдены.</p>}
     </div>}
     <div className="flex items-center gap-2"><Button variant="outline" disabled={cursors.length === 1 || query.isFetching} onClick={() => setCursors(value => value.slice(0, -1))}>Назад</Button><span className="text-sm text-slate-500">Страница {cursors.length}</span><Button variant="outline" disabled={!query.data?.nextCursor || query.isFetching} onClick={() => setCursors(value => [...value, query.data!.nextCursor!])}>Далее</Button></div>
-    {editor && <TechnologyCardEditor card={editor.card} busy={busy} message={message} onClose={() => { if (!busyRef.current) setEditor(null) }} onSave={async draft => {
+    {active && (params.has('card') || ['assignment','new-card'].includes(params.get('panel') ?? '')) && !editor && !assignmentOpen && (!cardId || !allowedEditor || !lookup.isPending) && <p role="alert">Карта или действие недоступны.</p>}
+    {editor && <TechnologyCardEditor key={editor.card?.id ?? 'new'} card={editor.card} readOnly={!can('references.edit')} busy={busy} message={message} onClose={() => { if (!busyRef.current) setEditor(null) }} onSave={async draft => {
       const ok = await change(editor.card ? { action: 'update', id: editor.card.id, expectedRevision: editor.card.revision, card: draft } : { action: 'create', card: draft })
-      if (ok) setEditor(null)
+      return ok
     }} />}
     {assignmentOpen && <TechnologyCardAssignmentDialog onClose={() => setAssignmentOpen(false)} />}
   </section>

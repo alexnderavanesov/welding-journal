@@ -1,3 +1,7 @@
+import {useWorkspaceNavigation, useWorkspaceParam} from '@/lib/workspace-navigation'
+import {useWorkspaceFormGuard} from '@/lib/use-workspace-form-navigation'
+import {parseWorkspaceDocument} from '@/lib/workspace-document'
+import {useDocumentAddressDialog} from './document-address-dialog'
 import { CUSTOM_DOCUMENT_TYPES } from '@/lib/custom-document-types'
 import { useCustomDocumentNames } from '@/lib/custom-document-settings'
 import { overflowTitle } from '@/lib/overflow-title'
@@ -363,26 +367,45 @@ export function DocumentsPage({
     description: 'Выберите период и состав стыков, затем сформируйте документ по своему шаблону.',
   }))]
   const queryClient = useQueryClient()
+  const { can } = useAccess()
+  const mayGenerate = can('documents.generate')
   const { requireDocumentGenerationPassword } = useSecurityGuard()
   const initialRange = useMemo(() => getCurrentMonthRange(), [])
-  const [periodFrom, setPeriodFrom] = useState(initialRange.from)
-  const [periodTo, setPeriodTo] = useState(initialRange.to)
-  const [selectedProjects, setSelectedProjects] = useState<string[]>([])
-  const [selectedSubtitles, setSelectedSubtitles] = useState<string[]>([])
-  const [selectedLines, setSelectedLines] = useState<string[]>([])
+  const { params, update } = useWorkspaceNavigation()
+  const periodFrom = params.get('from') ?? initialRange.from
+  const periodTo = params.get('to') ?? initialRange.to
+  const setPeriodFrom = (value: string) => update({ from: value })
+  const setPeriodTo = (value: string) => update({ to: value })
+  const [selectedProjects,setSelectedProjects]=useDocumentScope('projects')
+  const [selectedSubtitles,setSelectedSubtitles]=useDocumentScope('subtitles')
+  const [selectedLines,setSelectedLines]=useDocumentScope('lines')
   const [manualFileName, setManualFileName] = useState('')
+  const [originalFileName, setOriginalFileName] = useState('')
   const [isGenerating, setIsGenerating] = useState(false)
   const [activeNavigationRequest, setActiveNavigationRequest] =
     useState<DocumentNavigationRequest | null>(navigationRequest ?? null)
-  const [activeDocumentType, setActiveDocumentType] = useState<DocumentsPageType>(
-    () => navigationRequest
-      ? getDocumentNavigationViewId(navigationRequest)
-      : initialDocumentType ?? 'weldingJournal',
-  )
+  const fallbackType = useRef(navigationRequest ? getDocumentNavigationViewId(navigationRequest) : initialDocumentType ?? 'weldingJournal').current
+  const [activeDocumentType] = useWorkspaceParam<DocumentsPageType>('type', [...documentTypeOptions.map(o=>o.type), ...SYSTEM_DOCUMENT_TYPE_OPTIONS.map(o=>o.id), ...LAYERED_CONTROL_DOCUMENT_VIEWS.map(o=>o.id)], fallbackType)
+  useEffect(() => {
+    if (!params.has('type') && !navigationRequest) update({ type: activeDocumentType }, { replace: true })
+  }, [activeDocumentType, navigationRequest, params, update])
+
+  function setActiveDocumentType(type: DocumentsPageType) {
+    if (type === activeDocumentType) return
+    const system = SYSTEM_DOCUMENT_TYPE_OPTIONS.find(option => option.id === type)
+    const layered = LAYERED_CONTROL_DOCUMENT_VIEWS.find(option => option.id === type)
+    const storageKey = system ? `system:${system.documentType}:${system.methodScope}` : `generated:${layered?.types.join('+') ?? type}`
+    const saved = readStoredDocumentHistoryFilters('welding-journal:documents:filters:' + storageKey)
+    update({
+      type, tab: isManualGeneratedDocumentType(type) ? activeWorkspaceTab : 'history',
+      filters: Object.keys(saved).length ? JSON.stringify(saved) : null,
+      profile: null, document: null, docView: null, role: null, focus: null, legacy: null, q: null,
+    })
+  }
   const [templateDocumentPreview, setTemplateDocumentPreview] = useState<DocumentTemplateWorkbookPreview | null>(null)
   const [templatePreviewError, setTemplatePreviewError] = useState<string | null>(null)
   const [isTemplatePreviewLoading, setIsTemplatePreviewLoading] = useState(false)
-  const [activeWorkspaceTab, setActiveWorkspaceTab] = useState<'history' | 'generation'>('history')
+  const [activeWorkspaceTab, setActiveWorkspaceTab] = useWorkspaceParam<'history' | 'generation'>('tab', mayGenerate ? ['history', 'generation'] : ['history'], 'history')
   const [isParametersCollapsed, setIsParametersCollapsed] = useState(false)
   const [isPreviewFullscreen, setIsPreviewFullscreen] = useState(false)
   const [previewScale, setPreviewScale] = useState(DOCUMENT_PREVIEW_SCALE)
@@ -402,6 +425,10 @@ export function DocumentsPage({
         return {}
       }
     })
+  useWorkspaceFormGuard(manualFileName !== originalFileName && activeWorkspaceTab === 'generation', isGenerating, ['type', 'tab'])
+  useEffect(() => {
+    if (activeWorkspaceTab === 'history') { setManualFileName(''); setOriginalFileName('') }
+  }, [activeWorkspaceTab])
   const activeSystemDocumentOption = SYSTEM_DOCUMENT_TYPE_OPTIONS.find(
     (option) => option.id === activeDocumentType,
   )
@@ -488,17 +515,31 @@ export function DocumentsPage({
     refetchOnWindowFocus: false,
     refetchOnReconnect: false,
   })
-  const rows = generationDataQuery.data?.rows ?? []
+  const sourceReady = generationDataQuery.isSuccess && !generationDataQuery.isPlaceholderData
+  const rows = sourceReady ? generationDataQuery.data.rows : []
+  const previewReady = sourceReady && !isDocumentTemplatePending
 
+  const previousType = useRef(activeDocumentType)
   useEffect(() => {
+    if (previousType.current !== activeDocumentType) {
+      previousType.current = activeDocumentType
+      setManualFileName('')
+      setOriginalFileName('')
+      setTemplateDocumentPreview(null)
+      setTemplatePreviewError(null)
+      if (!navigationRequest) setActiveNavigationRequest(null)
+    }
     onDocumentTypeChange?.(activeDocumentType)
   }, [activeDocumentType, onDocumentTypeChange])
 
   useEffect(() => {
     if (!navigationRequest) return
     setActiveNavigationRequest(navigationRequest)
-    setActiveDocumentType(getDocumentNavigationViewId(navigationRequest))
-    setActiveWorkspaceTab('history')
+    const reference = navigationRequest.documentId ? navigationRequest.kind + '-' + navigationRequest.documentId : null
+    update({type:getDocumentNavigationViewId(navigationRequest),tab:'history',document:reference,focus:reference,docView:null,q:null,
+      legacy:!reference && navigationRequest.kind === 'system' ? getSystemDocumentNavigationIdentity(navigationRequest) : null,
+      filters:JSON.stringify(getDocumentNavigationColumnFilters(navigationRequest)),
+      profile:navigationRequest.kind==='system' && navigationRequest.type==='lnkConclusion' && navigationRequest.methodCode!=='ТВМТ' ? getLnkConclusionTemplateProfile(navigationRequest.methodCode).id : null}, {replace:true})
     setTemplateDocumentPreview(null)
     setTemplatePreviewError(null)
     onNavigationRequestHandled?.(navigationRequest.requestId)
@@ -670,7 +711,7 @@ export function DocumentsPage({
   }, [activeDocumentTemplate, generationOpen, previewRows, welderStamps])
 
   const handleGenerateDocuments = async () => {
-    if (isDocumentTemplatePending || journalDocumentGroups.length === 0 || isGenerating) return
+    if (!previewReady || generationDataQuery.isFetching || journalDocumentGroups.length === 0 || isGenerating) return
     setIsGenerating(true)
     const accessGranted = await requireDocumentGenerationPassword(
       `формирование ${activeDocumentProfile.label}`,
@@ -682,6 +723,7 @@ export function DocumentsPage({
     setGenerationNotice(null)
     try {
       const savedDocuments = await saveWeldingJournalGenerationPlan(generationPlan)
+      setOriginalFileName(manualFileName)
       setGenerationNotice({
         tone: 'success',
         text: formatWeldingJournalGenerationSuccess(
@@ -748,13 +790,7 @@ export function DocumentsPage({
                 key={option.type}
                 title={option.label}
                 type="button"
-                onClick={() => {
-                  setActiveNavigationRequest(null)
-                  setActiveDocumentType(option.type)
-                  setManualFileName('')
-                  setTemplateDocumentPreview(null)
-                  setTemplatePreviewError(null)
-                }}
+                onClick={() => setActiveDocumentType(option.type)}
                 className={`max-w-full break-words rounded-xl border px-4 py-2 text-sm font-medium transition ${
                   isActive
                     ? 'border-sky-100 bg-sky-50 text-sky-700'
@@ -770,13 +806,7 @@ export function DocumentsPage({
               <button
                 key={option.id}
                 type="button"
-                onClick={() => {
-                  setActiveNavigationRequest(null)
-                  setActiveDocumentType(option.id)
-                  setActiveWorkspaceTab('history')
-                  setTemplateDocumentPreview(null)
-                  setTemplatePreviewError(null)
-                }}
+                onClick={() => setActiveDocumentType(option.id)}
                 className={`rounded-xl border px-4 py-2 text-sm font-medium transition ${
                   activeDocumentType === option.id
                     ? 'border-sky-100 bg-sky-50 text-sky-700'
@@ -791,13 +821,7 @@ export function DocumentsPage({
               <button
                 key={option.id}
                 type="button"
-                onClick={() => {
-                  setActiveNavigationRequest(null)
-                  setActiveDocumentType(option.id)
-                  setActiveWorkspaceTab('history')
-                  setTemplateDocumentPreview(null)
-                  setTemplatePreviewError(null)
-                }}
+                onClick={() => setActiveDocumentType(option.id)}
                 className={`rounded-xl border px-4 py-2 text-sm font-medium transition ${
                   activeDocumentType === option.id
                     ? 'border-sky-100 bg-sky-50 text-sky-700'
@@ -812,13 +836,7 @@ export function DocumentsPage({
               <button
                 key={view.id}
                 type="button"
-                onClick={() => {
-                  setActiveNavigationRequest(null)
-                  setActiveDocumentType(view.id)
-                  setActiveWorkspaceTab('history')
-                  setTemplateDocumentPreview(null)
-                  setTemplatePreviewError(null)
-                }}
+                onClick={() => setActiveDocumentType(view.id)}
                 className={`rounded-xl border px-4 py-2 text-sm font-medium transition ${
                   activeDocumentType === view.id
                     ? 'border-sky-100 bg-sky-50 text-sky-700'
@@ -833,6 +851,7 @@ export function DocumentsPage({
         </div>
       </div>
 
+      {params.get('tab') === 'generation' && !mayGenerate && <p role="status">Доступ к формированию документов не предоставлен.</p>}
       {isManualGeneratedDocumentView ? (
         <div
           className="flex min-w-0 items-center gap-1 rounded-md border border-[#c8dbe4] bg-[#eaf3f6] p-1"
@@ -856,6 +875,7 @@ export function DocumentsPage({
           <button
             type="button"
             role="tab"
+            disabled={!mayGenerate}
             aria-selected={activeWorkspaceTab === 'generation'}
             onClick={() => setActiveWorkspaceTab('generation')}
             className={`inline-flex h-10 min-w-36 items-center justify-center gap-2 rounded-xl px-4 text-sm font-medium transition ${
@@ -932,7 +952,7 @@ export function DocumentsPage({
                 </span>
                 <input
                   value={manualFileName}
-                  onChange={(event) => setManualFileName(event.target.value.replace(/\s*\n+\s*/g, ' '))}
+                  onChange={event => setManualFileName(event.target.value.replace(/\s*\n+\s*/g, ' '))}
                   placeholder={firstDocumentTitle}
                   className="mt-1 h-10 w-full rounded-md border border-slate-200 bg-white px-3 text-sm text-slate-900 outline-none placeholder:text-slate-400 focus:border-sky-300 focus:ring-2 focus:ring-sky-100"
                 />
@@ -940,7 +960,7 @@ export function DocumentsPage({
               <Button
                 type="button"
                 onClick={() => void handleGenerateDocuments()}
-                disabled={journalRows.length === 0 || isGenerating || generationDataQuery.isFetching || isDocumentTemplatePending}
+                disabled={journalRows.length === 0 || isGenerating || generationDataQuery.isFetching || !previewReady}
                 className="h-10 gap-2 px-4 sm:min-w-40"
               >
                 <FileSpreadsheet className="h-4 w-4" />
@@ -1064,8 +1084,8 @@ export function DocumentsPage({
               </div>
 
               <div className="grid grid-cols-2 gap-2">
-                <CompactMetricCard label="Стыков" value={journalRows.length} />
-                <CompactMetricCard label="WDI" value={formatWdi(wdiTotal)} />
+                <CompactMetricCard label="Стыков" value={previewReady ? journalRows.length : '—'} />
+                <CompactMetricCard label="WDI" value={previewReady ? formatWdi(wdiTotal) : '—'} />
               </div>
             </aside>
             ) : null}
@@ -1088,8 +1108,8 @@ export function DocumentsPage({
                   <div className="min-w-0">
                   <div className="text-sm font-semibold text-slate-900">Предпросмотр</div>
                   <div className="truncate text-xs text-slate-500">
-                    {activeDocumentTemplate ? `Лист «${templateDocumentPreview?.sheetName ?? activeDocumentTemplate.constructorConfig?.sheetName ?? activeDocumentTemplate.sheetNames?.[0] ?? 'Excel'}»: ` : ''}
-                    показаны первые {previewRows.length} из {journalRows.length}
+                    {previewReady && <>{activeDocumentTemplate ? `Лист «${templateDocumentPreview?.sheetName ?? activeDocumentTemplate.constructorConfig?.sheetName ?? activeDocumentTemplate.sheetNames?.[0] ?? 'Excel'}»: ` : ''}
+                    показаны первые {previewRows.length} из {journalRows.length}</>}
                   </div>
                   </div>
                 </div>
@@ -1134,7 +1154,13 @@ export function DocumentsPage({
                 </div>
               </div>
               <div ref={previewViewportRef} className={`min-w-0 overflow-hidden ${isPreviewFullscreen ? 'flex min-h-0 flex-1 flex-col' : ''}`}>
-                {activeDocumentTemplate ? (
+                {generationDataQuery.isError ? (
+                  <div role="alert" className="m-3 rounded-md border border-rose-200 bg-rose-50 p-3 text-sm text-rose-800">
+                    <p>Не удалось загрузить стыки для документа. Можно повторить загрузку или уточнить период.</p>
+                    <Button type="button" variant="outline" size="sm" className="mt-2" disabled={generationDataQuery.isFetching}
+                      onClick={() => void generationDataQuery.refetch()}>Повторить загрузку</Button>
+                  </div>
+                ) : !previewReady ? <DocumentPreviewLoading /> : activeDocumentTemplate ? (
                   isTemplatePreviewLoading ? (
                     <DocumentPreviewLoading />
                   ) : templatePreviewError ? (
@@ -1267,14 +1293,15 @@ export function DocumentsPage({
                 ? activeNavigationRequest
                 : null
             }
-            onCreate={() => setActiveWorkspaceTab('generation')}
-            onRepeat={(documentRecord) => {
+            onCreate={mayGenerate ? () => setActiveWorkspaceTab('generation') : undefined}
+            onRepeat={!mayGenerate ? undefined : (documentRecord) => {
               setPeriodFrom(documentRecord.periodFrom || initialRange.from)
               setPeriodTo(documentRecord.periodTo || initialRange.to)
               setSelectedProjects(documentRecord.projects)
               setSelectedSubtitles(documentRecord.subtitleCodes)
               setSelectedLines(documentRecord.lines)
               setManualFileName(documentRecord.title)
+              setOriginalFileName(documentRecord.title)
               setActiveWorkspaceTab('generation')
               setIsParametersCollapsed(false)
             }}
@@ -1334,7 +1361,12 @@ function GeneratedDocumentsPanel({
   const historyStorageKey = `generated:${historyTypes.join('+')}`
   const [columnFilters, setColumnFilters] = useStoredDocumentHistoryFilters(historyStorageKey,
     navigationRequest ? getDocumentNavigationColumnFilters(navigationRequest) : undefined)
-  const [navigationDocumentId, setNavigationDocumentId] = useState<number | null>(navigationRequest?.documentId ?? null)
+  const {params,update} = useWorkspaceNavigation()
+  const address = useDocumentAddressDialog({kind:'generated',types:historyTypes,createBlob:createDocumentBlob})
+  const rawFocus = params.get('focus') ?? (!params.get('docView') ? params.get('document') : null)
+  const focus = parseWorkspaceDocument(rawFocus)
+  const navigationDocumentId = focus?.kind==='generated' ? focus.id : !params.has('type') ? navigationRequest?.documentId ?? null : null
+  const clearFocus = () => update({ document:null,focus:null,docView:null,role:null })
   const [contextMenu, setContextMenu] = useState<ContextActionMenuState>(null)
   const [keyboardMenu, setKeyboardMenu] = useState(false)
   const [openingRowsDocumentId, setOpeningRowsDocumentId] = useState<number | null>(null)
@@ -1346,12 +1378,7 @@ function GeneratedDocumentsPanel({
   const [isDownloadingArchive, setIsDownloadingArchive] = useState(false)
   const [totalDocuments, setTotalDocuments] = useState<number | null>(null)
   const confirmAction = useConfirmAction()
-  useEffect(() => {
-    if (!navigationRequest) return
-    setNavigationDocumentId(navigationRequest.documentId)
-    setColumnFilters(getDocumentNavigationColumnFilters(navigationRequest))
-  }, [navigationRequest])
-  const [gridSearch, setGridSearch] = useState('')
+  const [gridSearch, setGridSearch] = useState(() => params.get('q') ?? '')
   const loadRows = (request: DocumentHistoryGridRequest) => loadGeneratedDocumentHistoryGrid({
     ...request, search: request.search ?? gridSearch, types: [...historyTypes], columnFilters: request.selectionOnly ? {} : columnFilters,
     ...(request.selectionOnly || navigationDocumentId === null ? {} : { documentId: navigationDocumentId }),
@@ -1363,10 +1390,10 @@ function GeneratedDocumentsPanel({
     selectedCount: selectedDocuments.length,
     hasFilters: hasActiveFilters || navigationDocumentId !== null,
     onClearSelection: () => setSelectedDocuments([]),
-    onClearFilters: () => { setNavigationDocumentId(null); setColumnFilters({}) },
+    onClearFilters: () => { clearFocus(); setColumnFilters({}) },
   })
   const changeColumnFilter = (key: DocumentHistoryColumnKey, value: string) => {
-    setNavigationDocumentId(null)
+    clearFocus()
     setColumnFilters(current => { const next = { ...current }; if (value) next[key] = value; else delete next[key]; return next })
   }
   const deleteDocumentRecord = async (documentRecord: StoredGeneratedDocument) => {
@@ -1407,7 +1434,7 @@ function GeneratedDocumentsPanel({
     }
   }
   const openDocumentRecord = async (documentRecord: StoredGeneratedDocument) => {
-    setPreviewRequest({ title: documentRecord.title, fileName: documentRecord.fileName, createBlob: () => createDocumentBlob(documentRecord) })
+    address.open({kind:'generated',record:documentRecord},'preview')
   }
   const downloadDocumentRecord = async (documentRecord: StoredGeneratedDocument) => {
     if (!can('documents.export')) return
@@ -1443,17 +1470,17 @@ function GeneratedDocumentsPanel({
   const getCellValue = (key: DocumentHistoryColumnKey, record: StoredGeneratedDocument) => generatedDocumentGridValue(key, record, singleDate)
   const renderCell = (key: DocumentHistoryColumnKey, documentRecord: StoredGeneratedDocument) => {
     switch (key) {
-      case 'title': return <DocumentTitleButton title={documentRecord.title} onClick={() => void openDocumentRecord(documentRecord)} />
+      case 'title': return <DocumentTitleButton title={documentRecord.title} disabled={!can('documents.export')} onClick={() => void openDocumentRecord(documentRecord)} />
       case 'stage': return <span className="inline-flex rounded border border-sky-200 bg-sky-50 px-2 py-1 text-xs font-semibold text-sky-800">{documentRecord.stage ?? '-'}</span>
       case 'project': return <DocumentDimensionCell values={documentRecord.projects} />
       case 'subtitle': return <DocumentDimensionCell values={documentRecord.subtitleCodes} />
       case 'line': return <DocumentDimensionCell values={documentRecord.lines} />
       case 'period': return <span className="text-xs text-slate-600">{singleDate ? formatDate(documentRecord.periodFrom ?? documentRecord.periodTo) : `${formatDate(documentRecord.periodFrom)} - ${formatDate(documentRecord.periodTo)}`}</span>
       case 'rowCount': return <span className="font-semibold tabular-nums">{documentRecord.rowCount}</span>
-      case 'jointComposition': return <span title={documentRecord.jointComposition}>{documentRecord.jointComposition || '—'}</span>
+      case 'jointComposition': return <button type="button" title="Состав документа" onClick={()=>address.open({kind:'generated',record:documentRecord},'composition')}>{documentRecord.jointComposition || '—'}</button>
       case 'wdi': return <span className="font-semibold tabular-nums">{formatWdi(documentRecord.wdiTotal)}</span>
       case 'updatedAt': return <span className="text-xs text-slate-500">{formatGeneratedDocumentDate(documentRecord.updatedAt)}</span>
-      case 'specialistFirst': case 'specialistSecond': return <DocumentSpecialistCell document={documentRecord} role={key === 'specialistFirst' ? 'first' : 'second'} onEdit={(document, role) => { setSpecialistRole(role); setSpecialistDocuments([document]) }} />
+      case 'specialistFirst': case 'specialistSecond': return <DocumentSpecialistCell document={documentRecord} role={key === 'specialistFirst' ? 'first' : 'second'} onEdit={(_document, role) => { address.open({kind:'generated',record:documentRecord},'specialists',role) }} />
       default: return null
     }
   }
@@ -1464,7 +1491,9 @@ function GeneratedDocumentsPanel({
     <DocumentHistoryActionButton disabled={!can('documents.export')} title="Скачать Excel" onClick={() => void downloadDocumentRecord(documentRecord)}><Download className="h-4 w-4" /></DocumentHistoryActionButton>
     {allowDelete ? <DocumentHistoryActionButton title="Удалить документ" tone="rose" onClick={() => void deleteDocumentRecord(documentRecord)}><Trash2 className="h-4 w-4" /></DocumentHistoryActionButton> : null}
   </div>
+  if (rawFocus && focus?.kind !== 'generated') return <DocumentFocusUnavailable onClear={clearFocus} />
   return <section className="min-w-0 rounded-md border border-[#cbdde6] bg-white">
+    {navigationDocumentId && totalDocuments === 0 ? <DocumentFocusUnavailable onClear={clearFocus} /> : null}
     {openRowsError || selectionError ? <DocumentHistoryError message={openRowsError || selectionError!} onRetry={() => { setOpenRowsError(null); refresh() }} /> : null}
     <DocumentsHistoryGrid viewId={historyStorageKey} columns={columns} initialVisibleColumnKeys={initialVisibleColumnKeys}
       reportTitle={`Список документов: ${documentLabel}`} reportSource={{ kind: 'generated', types: [...historyTypes], columnFilters, ...(navigationDocumentId === null ? {} : { documentId: navigationDocumentId }) }}
@@ -1516,6 +1545,7 @@ function GeneratedDocumentsPanel({
     {totalDocuments === 0 && !hasActiveFilters && onCreate ? <div className="p-3 text-center"><Button variant="outline" size="sm" onClick={onCreate}><FileSpreadsheet className="mr-2 h-4 w-4" />Перейти к формированию</Button></div> : null}
     {previewRequest ? <HistoryDocumentPreview request={previewRequest} onClose={closePreview} /> : null}
     <ContextActionMenu menu={contextMenu} panelClassName="journal-context-menu" autoFocus={keyboardMenu ? true : 'panel'} onClose={() => setContextMenu(null)} />
+    {address.dialog}
     {specialistDocuments ? <DocumentSpecialistAssignmentDialog documents={specialistDocuments} onlyRole={specialistRole} onClose={() => { setSpecialistDocuments(null); setSpecialistRole(undefined) }} /> : null}
   </section>
 }
@@ -1547,6 +1577,18 @@ function SystemDocumentsPanel({
 }) {
   const { can } = useAccess()
   const { requireEditPassword } = useSecurityGuard()
+  const {params,update}=useWorkspaceNavigation()
+  const address = useDocumentAddressDialog({
+    kind: 'system', types: [documentType], welderStamps,
+    accepts: document => {
+      if (document.kind !== 'system') return false
+      const methods = getScopedSystemDocumentMethodValues(methodScope)
+      const stages = getScopedSystemDocumentStageValues(methodScope)
+      return (!methods.length || getSystemDocumentMethodCodes(document.record).some(method => methods.includes(method)))
+        && (!stages.length || stages.includes(getSystemDocumentStageLabel(document.record)))
+    },
+  })
+  const showConnections=(record:SystemDocumentSummary)=>{ if(!address.open({kind:'system',record},'connections')) setConnections(record) }
   const [connections, setConnections] = useState<SystemDocumentSummary | null>(null)
   const historyStorageKey = `system:${documentType}:${methodScope}`
   const [columnFilters, setColumnFilters] = useStoredDocumentHistoryFilters(
@@ -1554,6 +1596,7 @@ function SystemDocumentsPanel({
     navigationRequest ? getDocumentNavigationColumnFilters(navigationRequest) : undefined,
   )
   const [actionError, setActionError] = useState<string | null>(null)
+  const [totalDocuments, setTotalDocuments] = useState<number | null>(null)
   const [previewRequest, setPreviewRequest] = useState<HistoryDocumentPreviewRequest | null>(null)
   const closePreview = useCallback(() => setPreviewRequest(null), [])
   const [documentOperation, setDocumentOperation] = useState<{ action: DocumentOperationRequest['action']; documents: SystemDocumentSummary[] } | null>(null)
@@ -1562,32 +1605,16 @@ function SystemDocumentsPanel({
   const [isDownloadingArchive, setIsDownloadingArchive] = useState(false)
   const [contextMenu, setContextMenu] = useState<ContextActionMenuState>(null)
   const [keyboardMenu, setKeyboardMenu] = useState(false)
-  const [navigationTarget, setNavigationTarget] = useState(() => navigationRequest
-    ? {
-        documentId: navigationRequest.documentId ?? null,
-        identity: getSystemDocumentNavigationIdentity(navigationRequest),
-      }
-    : null)
-  const [lnkConclusionTemplateFilter, setLnkConclusionTemplateFilter] =
-    useDocumentHistorySessionValue(
-      `${historyStorageKey}:conclusion-template`,
-      'all' as LnkConclusionTemplateFilter,
-      isLnkConclusionTemplateFilter,
-    )
+  const rawFocus = params.get('focus') ?? (!params.get('docView') ? params.get('document') : null)
+  const focus = parseWorkspaceDocument(rawFocus)
+  const legacyTarget = params.get('legacy') ?? (!params.has('type') && navigationRequest && !navigationRequest.documentId ? getSystemDocumentNavigationIdentity(navigationRequest) : null)
+  const firstId=focus?.kind==='system' ? focus.id : !params.has('type') ? navigationRequest?.documentId : null
+  const navigationTarget=firstId ? {documentId:firstId,identity:''} : legacyTarget ? {documentId:null,identity:legacyTarget}:null
+  const clearTarget = () => update({ document: null, focus: null, legacy: null, docView: null, role: null })
+  const [lnkConclusionTemplateFilter,setLnkConclusionTemplateFilter]=useWorkspaceParam<LnkConclusionTemplateFilter>('profile',['all',...LNK_CONCLUSION_TEMPLATE_PROFILES.map(p=>p.id)],
+    !params.has('type') && navigationRequest?.type === 'lnkConclusion' && methodScope === 'lnk'
+      ? getLnkConclusionTemplateProfile(navigationRequest.methodCode).id : 'all')
 
-  useEffect(() => {
-    if (!navigationRequest) return
-    setNavigationTarget({
-      documentId: navigationRequest.documentId ?? null,
-      identity: getSystemDocumentNavigationIdentity(navigationRequest),
-    })
-    setColumnFilters(getDocumentNavigationColumnFilters(navigationRequest))
-    if (navigationRequest.type === 'lnkConclusion') {
-      setLnkConclusionTemplateFilter(
-        getLnkConclusionTemplateProfile(navigationRequest.methodCode).id,
-      )
-    }
-  }, [navigationRequest])
   const effectiveColumnFilters = useMemo(
     () => {
       const filters = { ...columnFilters }
@@ -1614,7 +1641,7 @@ function SystemDocumentsPanel({
     [columnFilters, documentType, lnkConclusionTemplateFilter, methodScope],
   )
 
-  const [gridSearch, setGridSearch] = useState('')
+  const [gridSearch, setGridSearch] = useState(() => params.get('q') ?? '')
   const loadRows = (request: DocumentHistoryGridRequest) => loadSystemDocumentHistoryGrid({
     ...request, search: request.search ?? gridSearch, type: documentType, columnFilters: request.selectionOnly ? {} : effectiveColumnFilters,
     ...(!request.selectionOnly && navigationTarget?.documentId ? { documentId: navigationTarget.documentId } : {}),
@@ -1633,11 +1660,11 @@ function SystemDocumentsPanel({
   const hasActiveHistoryScope = hasActiveFilters || (documentType === 'lnkConclusion' && lnkConclusionTemplateFilter !== 'all')
   useDocumentEscapeKey({ selectedCount: selectedDocuments.length, hasFilters: hasActiveHistoryScope || navigationTarget !== null,
     onClearSelection: () => setSelectedDocuments([]),
-    onClearFilters: () => { setNavigationTarget(null); setColumnFilters({}); setLnkConclusionTemplateFilter('all') },
+    onClearFilters: () => { clearTarget(); setColumnFilters({}); setLnkConclusionTemplateFilter('all') },
   })
   const hasTemplateForDocument = (document: SystemDocumentSummary) => availableTemplateIds.has(getSystemDocumentTemplateId(document))
   const changeColumnFilter = (key: DocumentHistoryColumnKey, value: string) => {
-    setNavigationTarget(null)
+    clearTarget()
     setColumnFilters(current => { const next = { ...current }; if (value) next[key] = value; else delete next[key]; return next })
     if (documentType === 'lnkConclusion' && key === 'method') setLnkConclusionTemplateFilter('all')
   }
@@ -1669,6 +1696,7 @@ function SystemDocumentsPanel({
   ]
 
   const openDocumentRecord = (documentRecord: SystemDocumentSummary) => {
+    if (address.open({kind:'system',record:documentRecord},'preview')) return
     setPreviewRequest({
       ...createSystemDocumentPreviewRecord(documentRecord),
       createBlob: () => createCurrentSystemDocumentBlob({ reference: documentRecord, summary: documentRecord, welderStamps }),
@@ -1716,18 +1744,21 @@ function SystemDocumentsPanel({
       case 'subtitle': return <DocumentDimensionCell values={documentRecord.subtitleCodes} />
       case 'line': return <DocumentDimensionCell values={documentRecord.lines} />
       case 'rowCount': return <span className="font-semibold tabular-nums">{documentRecord.rowCount}</span>
-      case 'jointComposition': return <span title={documentRecord.jointComposition}>{documentRecord.jointComposition || '—'}</span>
+      case 'jointComposition': return documentRecord.documentId
+        ? <button type="button" title="Состав документа" onClick={() => address.open({ kind: 'system', record: documentRecord }, 'composition')}>{documentRecord.jointComposition || '—'}</button>
+        : <span>{documentRecord.jointComposition || '—'}</span>
       case 'date': return <span className="text-xs text-slate-600">{formatDate(documentRecord.date) || '-'}</span>
-      case 'specialistFirst': case 'specialistSecond': return <DocumentSpecialistCell document={documentRecord} role={key === 'specialistFirst' ? 'first' : 'second'} onEdit={(document, role) => { setSpecialistRole(role); setSpecialistDocuments([document]) }} />
+      case 'specialistFirst': case 'specialistSecond': return <DocumentSpecialistCell document={documentRecord} role={key === 'specialistFirst' ? 'first' : 'second'} onEdit={(document, role) => { if (!address.open({kind:'system',record:documentRecord},'specialists',role)) {setSpecialistRole(role);setSpecialistDocuments([document])} }} />
       default: return null
     }
   }
   const renderActions = (documentRecord: SystemDocumentSummary) => <div data-document-row-actions className="flex items-center justify-end gap-1">
-    <DocumentHistoryActionButton title="Связи документов" tone="sky" onClick={() => setConnections(documentRecord)}><Link2 className="h-4 w-4" /></DocumentHistoryActionButton>
+    <DocumentHistoryActionButton title="Связи документов" tone="sky" onClick={() => showConnections(documentRecord)}><Link2 className="h-4 w-4" /></DocumentHistoryActionButton>
     <DocumentHistoryActionButton title={`Показать стыки документа в отчете ${getSystemDocumentTargetReport(documentRecord) === 'lnk' ? 'ЛНК' : 'ПСТО'}`} tone="emerald" onClick={() => void runAction(() => onOpenRows(documentRecord))}><Rows3 className="h-4 w-4" /></DocumentHistoryActionButton>
     {documentRecord.rowCount === 1 ? <DocumentHistoryActionButton title="Открыть картину стыка" tone="sky" onClick={() => void runAction(() => onOpenJointHistory(documentRecord))}><GitBranch className="h-4 w-4" /></DocumentHistoryActionButton> : null}
     <DocumentHistoryActionButton title={hasTemplateForDocument(documentRecord) ? 'Скачать актуальный Excel' : 'Для этого вида документа шаблон еще не загружен'} disabled={!can('documents.export') || !hasTemplateForDocument(documentRecord)} onClick={() => void downloadDocumentRecord(documentRecord)}><Download className="h-4 w-4" /></DocumentHistoryActionButton>
   </div>
+  if (rawFocus && focus?.kind !== 'system') return <DocumentFocusUnavailable onClear={clearTarget} />
   return <section className="min-w-0 rounded-md border border-[#cbdde6] bg-white">
       {documentType === 'lnkConclusion' && methodScope === 'lnk' ? (
         <div
@@ -1740,7 +1771,7 @@ function SystemDocumentsPanel({
             role="tab"
             aria-selected={lnkConclusionTemplateFilter === 'all'}
             onClick={() => {
-              setNavigationTarget(null)
+              clearTarget()
               setLnkConclusionTemplateFilter('all')
             }}
             className={`h-8 rounded-md border px-3 text-xs font-semibold transition-colors ${
@@ -1765,7 +1796,7 @@ function SystemDocumentsPanel({
                 role="tab"
                 aria-selected={isActive}
                 onClick={() => {
-                  setNavigationTarget(null)
+                  clearTarget()
                   setLnkConclusionTemplateFilter(profile.id)
                   setColumnFilters((current) => {
                     if (!current.method) return current
@@ -1792,6 +1823,7 @@ function SystemDocumentsPanel({
         </div>
       ) : null}
 
+    {firstId && totalDocuments === 0 ? <DocumentFocusUnavailable onClear={clearTarget} /> : null}
     {actionError || selectionError ? <DocumentHistoryError message={actionError || selectionError!} onRetry={() => { setActionError(null); refresh() }} /> : null}
     <DocumentsHistoryGrid viewId={historyStorageKey} columns={columns} initialVisibleColumnKeys={initialVisibleColumnKeys}
       reportTitle={`Список документов: ${documentLabel}`}
@@ -1807,7 +1839,7 @@ function SystemDocumentsPanel({
       }}
       columnFilters={columnFilters} onColumnFilterChange={changeColumnFilter}
       selectedDocuments={selectedDocuments} onSelectionChange={setSelectedDocuments} selectionDisabled={selectionPending || Boolean(selectionError)}
-      onSelectionPendingChange={pending => { if (pending) setContextMenu(null) }} onSearchChange={setGridSearch}
+      onSelectionPendingChange={pending => { if (pending) setContextMenu(null) }} onTotalChange={setTotalDocuments} onSearchChange={setGridSearch}
       toolbarActions={
               <button type="button" aria-label={`Действия с документами, выбрано: ${selectedDocuments.length}`} aria-haspopup="menu" aria-expanded={contextMenu?.heading === 'Действия с документами'}
                 className="journal-button"
@@ -1842,7 +1874,7 @@ function SystemDocumentsPanel({
                       y: event.y, anchorElement: event.anchorElement,
                       items: [
                         ...bulkItems,
-                        { id: 'document-connections', label: 'Связи документов', icon: Link2, onSelect: () => setConnections(documentRecord) },
+                        { id: 'document-connections', label: 'Связи документов', icon: Link2, onSelect: () => showConnections(documentRecord) },
                         { id: 'show-document-rows', label: 'Показать стыки в отчете', icon: Rows3, onSelect: () => runAction(() => onOpenRows(documentRecord)) },
                         ...(documentRecord.rowCount === 1 ? [{
                           id: 'open-joint-history',
@@ -1861,6 +1893,7 @@ function SystemDocumentsPanel({
       }} />
     <ContextActionMenu menu={contextMenu} panelClassName="journal-context-menu" autoFocus={keyboardMenu ? true : 'panel'} onClose={() => setContextMenu(null)} />
     {connections ? <DocumentConnectionsDialog reference={connections} onClose={() => setConnections(null)} /> : null}
+    {address.dialog}
     {specialistDocuments ? <DocumentSpecialistAssignmentDialog documents={specialistDocuments} onlyRole={specialistRole} onClose={() => { setSpecialistDocuments(null); setSpecialistRole(undefined) }} /> : null}
     {documentOperation ? <DocumentOperationDialog documents={documentOperation.documents} action={documentOperation.action} onClose={() => setDocumentOperation(null)} onApplied={() => onRenamed()} /> : null}
     {previewRequest ? <HistoryDocumentPreview request={previewRequest} onClose={closePreview} /> : null}
@@ -1871,6 +1904,11 @@ function DocumentTitleButton({ title, disabled = false, onClick }: { title: stri
   return <button type="button" data-document-title-button className="group flex w-full min-w-0 items-center gap-2 text-left disabled:cursor-not-allowed disabled:opacity-60" disabled={disabled} onClick={onClick} title={disabled ? 'Для этого вида документа шаблон еще не загружен' : 'Предпросмотр актуального документа'}>
     <FileSpreadsheet className="h-4 w-4 shrink-0 text-sky-700" /><span className="document-grid-title min-w-0 text-[13px] font-medium text-slate-800 group-hover:text-sky-800" {...overflowTitle(disabled ? `${title} · Для этого вида документа шаблон еще не загружен` : title)}>{title}</span>
   </button>
+}
+
+function DocumentFocusUnavailable({ onClear }: { onClear: () => void }) {
+  return <p role="status" className="p-3 text-sm">Документ по этой ссылке отсутствует в выбранном реестре.
+    {' '}<button type="button" className="underline" onClick={onClear}>Снять отбор по документу</button></p>
 }
 
 function DocumentHistoryError({ message, onRetry }: { message: string; onRetry: () => void }) {
@@ -2235,42 +2273,50 @@ function CompactMetricCard({ label, value }: { label: string; value: string | nu
   )
 }
 
-function useStoredDocumentHistoryFilters(
-  storageKey: string,
-  initialFilters?: Record<string, string>,
-) {
-  const fullStorageKey = `welding-journal:documents:filters:${storageKey}`
-  const [state, setState] = useState<{ key: string; filters: Record<string, string> }>(() => ({
-    key: fullStorageKey,
-    filters: initialFilters ?? readStoredDocumentHistoryFilters(fullStorageKey),
-  }))
-  const filters = state.key === fullStorageKey
-    ? state.filters
-    : readStoredDocumentHistoryFilters(fullStorageKey)
-
-  useEffect(() => {
-    setState((current) => current.key === fullStorageKey
-      ? current
-      : { key: fullStorageKey, filters: readStoredDocumentHistoryFilters(fullStorageKey) })
-  }, [fullStorageKey])
-
-  useEffect(() => {
-    if (state.key !== fullStorageKey || typeof window === 'undefined') return
-    userStorage.setItem(fullStorageKey, JSON.stringify(state.filters))
-  }, [fullStorageKey, state])
-
-  const setFilters = (next: SetStateAction<Record<string, string>>) => {
-    setState((current) => {
-      const currentFilters = current.key === fullStorageKey
-        ? current.filters
-        : readStoredDocumentHistoryFilters(fullStorageKey)
-      return {
-        key: fullStorageKey,
-        filters: typeof next === 'function' ? next(currentFilters) : next,
-      }
-    })
+function useDocumentScope(key: string) {
+  const { params, update } = useWorkspaceNavigation()
+  const raw = params.get(key)
+  const values = useMemo<string[]>(() => {
+    try {
+      const value = JSON.parse(raw ?? '[]')
+      return Array.isArray(value) ? value.filter(entry => typeof entry === 'string') : []
+    } catch { return [] }
+  }, [raw])
+  function setValues(action: SetStateAction<string[]>) {
+    const next = typeof action === 'function' ? action(values) : action
+    update({ [key]: next.length ? JSON.stringify(next) : null })
   }
+  return [values, setValues] as const
+}
 
+function useStoredDocumentHistoryFilters(storageKey: string, initialFilters?: Record<string, string>) {
+  const { params, update } = useWorkspaceNavigation()
+  const key = 'welding-journal:documents:filters:' + storageKey
+  const raw = params.get('filters')
+  const explicit = params.has('type')
+  const fallback = initialFilters ? JSON.stringify(initialFilters) : null
+  const filters = useMemo<Record<string, string>>(() => {
+    if (raw === null && (explicit || !fallback)) return explicit ? {} : readStoredDocumentHistoryFilters(key)
+    try {
+      const parsed = JSON.parse(raw ?? fallback!)
+      if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) return {}
+      return Object.fromEntries(Object.entries(parsed).filter(([, value]) => typeof value === 'string' && value)) as Record<string, string>
+    } catch { return {} }
+  }, [raw, key, explicit, fallback])
+  useEffect(() => {
+    if (!explicit && raw === null && !fallback && Object.keys(filters).length) {
+      update({ filters: JSON.stringify(filters) }, { replace: true })
+    }
+  }, [key, raw, explicit, filters, fallback, update])
+  const latest = useRef(filters)
+  latest.current = filters
+  function setFilters(action: SetStateAction<Record<string, string>>) {
+    const next = typeof action === 'function' ? action(latest.current) : action
+    latest.current = next
+    const serialized = JSON.stringify(next)
+    if (serialized !== JSON.stringify(filters)) update({ filters: Object.keys(next).length ? serialized : null })
+    userStorage.setItem(key, serialized)
+  }
   return [filters, setFilters] as const
 }
 
