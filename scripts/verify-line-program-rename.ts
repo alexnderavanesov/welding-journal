@@ -51,6 +51,9 @@ try {
       const systemDocIds = systemDocs.rows.map(row => Number(row.id))
       await tx.execute(sql`insert into generated_document_weld_joints(document_id,weld_joint_id)
         select id,document_number from generated_documents where id=any(${sql.param(systemDocIds)}::int[])`)
+      // Autovacuum cannot see these fixture rows before the test transaction rolls back.
+      // Give the rename the table statistics for the dataset whose SQL count we measure.
+      await tx.execute(sql`analyze weld_joints, generated_documents, generated_document_weld_joints`)
       const systemHistory = async () => (await tx.execute(sql`select id,
         to_jsonb(d) - array['source_metadata','updated_at'] as data,
         source_metadata::jsonb - array['projects','subtitleCodes','lines'] as history

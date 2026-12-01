@@ -702,7 +702,7 @@ export const dispatcherRowTasks = pgTable(
   },
   (table) => [
     primaryKey({ columns: [table.weldJointId, table.taskKey] }),
-    index('dispatcher_row_tasks_code_idx').on(table.code),
+    index('dispatcher_row_tasks_code_weld_idx').on(table.code, table.weldJointId),
     index('dispatcher_row_tasks_task_key_idx').on(table.taskKey),
   ],
 )

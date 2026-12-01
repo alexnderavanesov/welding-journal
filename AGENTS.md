@@ -105,6 +105,8 @@
 
 ## Full pre-commit audit
 
+- User priority (2026-11-30): base performance improvements on a measurable benefit in ordinary operator workflows at 200,000+ joints with proportionate documents and relationships. At the next full systemic audit, run the everyday operator workflows across sections and nested tables on 500,000 joints with documents and relationships. Identify and prioritize opportunities for speed and smoothness from those measurements. The agreed scope is in `docs/precommit-audit-2026-10-01.md`; this records a future audit.
+
 - Standing user decision (2026-11-26): on every full pre-commit audit, measure the recurring Chrome workflows from user input to the visible result on matching local fixtures. Compare the candidate with both the previous release and the fixed reference release of 2026-11-24 (`f8fabb7c8dee1fb581a3d3fe7642cbe18c102146`). Keep the reference across releases so cumulative slowdowns remain visible. Record repeated timings and both comparisons in the dated report. Resolve a confirmed material user-visible regression, or obtain explicit user acceptance before release. The workflows, measurement conditions and handling of new features are in the [audit plan](docs/precommit-audit-2026-10-01.md#контроль-скорости-между-выпусками).
 
 - Excel import and data replacement were checked in the 2026-11-24 local pre-commit audit at the user's request. The checked settings, qualifications, permissions, retry behavior and persisted outcomes are in [the audit report](docs/precommit-audit-2026-11-24.md). The agreed scope remains recorded in [the audit plan](docs/precommit-audit-2026-10-01.md).
