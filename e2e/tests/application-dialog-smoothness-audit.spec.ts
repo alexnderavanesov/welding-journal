@@ -1,6 +1,7 @@
 import { expect, test, type Request } from '@playwright/test'
 import * as XLSX from 'xlsx'
 import { readFile, writeFile } from 'node:fs/promises'
+import { DEFAULT_CUSTOM_DOCUMENT_NAMES } from '../../src/lib/custom-document-types'
 import { auditSqlDetails, auditSqlSnapshot } from '../audit-sql'
 import { deserializeRpcPayload, rpcName } from '../rpc'
 import { createSmoothnessProbe } from '../smoothness-probe'
@@ -294,9 +295,15 @@ test('documents and import: registries, grouping, report preview and full import
   const probe = await createSmoothnessProbe(page, info)
   try {
     await page.goto('/documents')
-    for (const label of ['ЖСР', 'Чек-лист', 'ЗНИ', 'Послойный ВИК', 'Послойный ПВК', 'Заявка ЛНК', 'Заключения ЛНК', 'Заявка ПСТО', 'Заключение ПСТО', 'Заявка ТВМТ', 'Заключение ТВМТ']) {
-      await probe.measure(`documents:tab:${label}`, async () => { await page.getByRole('button', { name: label, exact: true }).click(); await expect(page.locator('[data-document-history-grid]')).toBeVisible(); await page.waitForLoadState('networkidle') })
-      const grid = page.locator('[data-document-history-grid]')
+    for (const label of ['ЖСР', 'Чек-лист', 'ЗНИ', ...Object.values(DEFAULT_CUSTOM_DOCUMENT_NAMES), 'Послойный ВИК', 'Послойный ПВК', 'Заявка ЛНК', 'Заключения ЛНК', 'Заявка ПСТО', 'Заключение ПСТО', 'Заявка ТВМТ', 'Заключение ТВМТ']) {
+      const customType = Object.entries(DEFAULT_CUSTOM_DOCUMENT_NAMES).find(([, name]) => label === name)?.[0]
+      const grid = page.locator(customType ? `[data-document-history-grid="generated:${customType}"]` : '[data-document-history-grid]')
+      await probe.measure(`documents:tab:${label}`, async () => {
+        await page.getByRole('button', { name: label, exact: true }).click()
+        await expect(grid).toBeVisible()
+        if (customType) await expect(grid.locator('.ag-row [col-id="title"] button').first()).toHaveText(new RegExp(`^SM-DOC-${customType}-`))
+        await page.waitForLoadState('networkidle')
+      })
       if (await grid.locator('.ag-row').count()) { await probe.scroll(`documents:${label}:scroll`, grid); await probe.resize(`documents:${label}:resize`, grid) }
     }
     await page.goto('/statistics')
@@ -340,8 +347,29 @@ test('settings, rules, guide, access and activity: tabs and nested editors', asy
       await probe.scroll(`settings:${label}:scroll`, page.getByRole('main'))
       if (['Расчет дюймов', 'Процессы контроля'].includes(label)) {
         await probe.measure(`settings:${label}:matrix-open`, async () => { await page.getByRole('button', { name: /^(Редактировать|Заполнить) справочник$/ }).click(); await expect(page.getByRole('dialog')).toBeVisible() })
-        await probe.scroll(`settings:${label}:matrix-scroll`, page.getByRole('dialog'))
-        await page.getByRole('dialog').getByRole('button', { name: 'Отмена', exact: true }).click()
+        const editor = page.getByRole('dialog')
+        await probe.scroll(`settings:${label}:matrix-scroll`, editor)
+        const isWdi = label === 'Расчет дюймов'
+        if (isWdi) await editor.getByLabel('Толщина 1', { exact: true }).fill('8')
+        const diameterLabel = isWdi ? 'Диаметр' : 'Диаметр группы'
+        const clipboardText = Array.from({ length: 30 }, (_, index) =>
+          [50 + index * 10, ...(isWdi ? [index + 1] : ['0–180', '+', ''])].join('\t'),
+        ).join('\n')
+        await probe.measure(`settings:${label}:matrix-paste-30`, async () => {
+          await editor.getByLabel(`${diameterLabel} 1`, { exact: true }).evaluate((input, text) => {
+            const clipboardData = new DataTransfer()
+            clipboardData.setData('text/plain', text)
+            input.dispatchEvent(new ClipboardEvent('paste', { bubbles: true, cancelable: true, clipboardData }))
+          }, clipboardText)
+          await expect(editor.getByLabel(`${diameterLabel} 30`, { exact: true })).toHaveValue('340')
+        })
+        const viewport = editor.getByRole('table').locator('..')
+        expect(await viewport.evaluate((el, horizontal) => horizontal
+          ? el.scrollWidth - el.clientWidth : el.scrollHeight - el.clientHeight, !isWdi)).toBeGreaterThan(100)
+        await probe.scroll(`settings:${label}:matrix-scroll-30`, viewport, !isWdi)
+        await editor.getByRole('button', { name: 'Отмена', exact: true }).click()
+        await page.getByRole('button', { name: 'Закрыть без сохранения', exact: true }).click()
+        await expect(editor).toHaveCount(0)
       }
     }
     await page.goto('/account?tab=rules&section=connections')

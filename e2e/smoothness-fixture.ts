@@ -34,7 +34,7 @@ export async function seedSmoothnessFixture() {
     await db.query(`insert into technology_card_names(name,technology_card_id) select name,id from technology_cards where name like 'SM-TK-%'`)
     await db.query(`insert into generated_documents(type,title,file_name,mime_type,row_count)
       select kind,'SM-DOC-'||kind||'-'||lpad(n::text,4,'0'),'smoothness.xlsx','application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',1
-      from unnest(array['weldingJournal','checklist','zni','layeredVikEdges','layeredVikLayers','layeredPvkEdges','layeredPvkLayers']) kind cross join generate_series(1,100) n`)
+      from unnest(array['weldingJournal','checklist','zni','custom1','custom2','layeredVikEdges','layeredVikLayers','layeredPvkEdges','layeredPvkLayers']) kind cross join generate_series(1,100) n`)
     await db.query(`insert into generated_document_weld_joints(document_id,weld_joint_id)
       select d.id,w.id from generated_documents d cross join weld_joints w where d.title like 'SM-DOC-%' and w.project_title=$1 and w.line='SM-0001' and w.joint='F0001'`, [SMOOTHNESS_PROJECT])
     await db.query(`insert into audit_operations(id,actor_name,action,area,source)

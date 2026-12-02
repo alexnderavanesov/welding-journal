@@ -14,7 +14,8 @@ it.each([1, 1000, 200000])('captures and cleans %i memberships in two database s
   expect(query).toHaveBeenCalledTimes(2)
   // One array parameter per scope, not a placeholder or request per record.
   const calls = query.mock.calls as unknown as Array<[{ text: string }, unknown[]]>
-  expect(calls.map(([, parameters]) => parameters)).toEqual([[ids], [ids]])
+  expect(calls.map(([, parameters]) => parameters)).toEqual([[ids], [ids, 'weldingJournal']])
+  expect(calls[1][0].text).toContain('"generated_documents"."type" <>')
 })
 
 it('does no database work when the operation has no deleted welds or affected documents', async () => {

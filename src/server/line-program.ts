@@ -30,6 +30,7 @@ import { getNextTimestampVersion } from '@/server/timestamp-version'
 import { normalizeControlProcessSettings } from '@/lib/control-process-settings'
 import { PROJECT_SETTING_KEYS } from '@/lib/project-settings-remote'
 import { lineProgramWeldWhere, renameLineProgramDecisions } from '@/server/line-program-rename'
+import { renameLineWeldingJournal } from './line-welding-journal-membership'
 import { refreshSystemDocumentIdentityMetadata } from '@/server/system-document-identity-metadata'
 import { loadLineProgramWelderNames } from './line-program-welder-names'
 import { buildLineProgramDisplay } from '@/lib/line-program-display'
@@ -444,6 +445,7 @@ export async function saveLineProgramInTransaction(tx: SystemDocumentSequenceTra
     if (inconsistent.length) throw new Error('Связь стыков с программой линии противоречит их названиям. Сначала исправьте данные линии.')
   }
   const source = previous ?? data
+  if (previous && renamed) await renameLineWeldingJournal(tx, previous, data)
   // Lock narrowly, in ID order, before touching decisions; no full journal records are loaded.
   await tx.execute(sql`select ${weldJoints.id} from ${weldJoints} where ${lineProgramWeldWhere(source)} order by ${weldJoints.id} for update`)
   const values = { projectTitle: data.projectTitle, subtitleCode: data.subtitleCode, line: data.line,

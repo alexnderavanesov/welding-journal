@@ -69,6 +69,22 @@ describe('PstoResultManagerDialog', () => {
     expect(within(screen.getByTestId('context-action-menu')).getByRole('button', { name: 'Внести изменения' })).toBeVisible()
     expect(onDeleteStage).not.toHaveBeenCalled()
   })
+  it('opens the latest cycle after a partial row is refreshed and keeps an explicitly selected cycle', () => {
+    const primary = { id: 7, pstoRequired: 'да', pstoRequest: 'ПСТО-1' } as WeldRow
+    const withRepeat = { ...primary, pstoRepeatCycles: [{ id: 70, weldJointId: 7, sequence: 2, pstoRequest: 'ПСТО-2' }] } as WeldRow
+    const props = { isPending: false, canOpenDocument: false, onClose: vi.fn(), onRenameDiagram: vi.fn(),
+      onDeleteResult: vi.fn(), onOpenDocument: vi.fn(), onOpenJournalRows: vi.fn(), onCopyDocumentName: vi.fn() }
+    const originalUrl = window.location.href
+    try {
+      window.history.replaceState(null, '', '/psto?panel=history&rowId=7')
+      const { rerender } = render(<PstoResultManagerDialog {...props} rows={[primary]} />)
+      rerender(<PstoResultManagerDialog {...props} rows={[withRepeat]} />)
+      expect(screen.getByRole('tab', { name: 'Повтор #2' })).toHaveAttribute('aria-selected', 'true')
+      fireEvent.click(screen.getByRole('tab', { name: 'Основной цикл' }))
+      rerender(<PstoResultManagerDialog {...props} rows={[{ ...withRepeat, rowVersion: '108' }]} />)
+      expect(screen.getByRole('tab', { name: 'Основной цикл' })).toHaveAttribute('aria-selected', 'true')
+    } finally { window.history.replaceState(null, '', originalUrl) }
+  })
   it('preserves the selected repeat while server search temporarily clears the rows', () => {
     const row = { preHeatTreatmentMode: 'allPsto' as const,
       id: 7, pstoRequired: 'да', pstoRequest: 'ПСТО-1',
@@ -156,16 +172,24 @@ describe('PstoResultManagerDialog', () => {
       fireEvent.click(card().getByRole('button', { name: 'Сохранить изменения' }))
       expect(props.onCorrectStage).toHaveBeenCalledWith(expect.objectContaining({ stage: 'tvmtResult', result: 'не годен' }))
       const saved = { ...row, tvmtResult: 'не годен', rowVersion: '108' }
-      documents.context.mockReturnValue(context(saved))
+      const updated = context(saved)
+      documents.context.mockReturnValue({ ...updated, refetch: vi.fn().mockResolvedValue({ isSuccess: true, data: updated.data }) })
       rerender(<PstoResultManagerDialog {...props} rows={[saved]} />)
     }
     fireEvent.click(screen.getByRole('tab', { name: 'Документы' }))
+    if (resolution === 'save') {
+      // The document name was drafted against the old TVMT position. Returning
+      // to the document must not silently adopt a refreshed composition.
+      expect(save).toBeDisabled()
+      expect(documents.change).not.toHaveBeenCalled()
+      fireEvent.click(screen.getByRole('button', { name: 'Повторить загрузку состава' }))
+    }
     await waitFor(() => expect(save).toBeEnabled())
     expect(name).toHaveValue('Обновлённое заключение ТВМТ')
     expect(documents.list).toHaveBeenCalledTimes(initialRegistryReads)
   })
 
-  it('does not present a missing TVMT result as good and allows restoring it explicitly', () => {
+  it.each([false, true])('restores a missing TVMT result and protects the draft across another save (%s)', refreshed => {
     const onCorrectStage = vi.fn()
     const row = { preHeatTreatmentMode: 'allPsto' as const,
       id: 7,
@@ -189,9 +213,9 @@ describe('PstoResultManagerDialog', () => {
       tvmtConclusion: 'Заключение-ТВМТ-1',
     } as WeldRow
 
-    render(
+    const dialog = (record: WeldRow) => (
       <PstoResultManagerDialog
-        rows={[row]}
+        rows={[record]}
         isPending={false}
         canOpenDocument={false}
         onClose={vi.fn()}
@@ -201,8 +225,9 @@ describe('PstoResultManagerDialog', () => {
         onOpenDocument={vi.fn()}
         onOpenJournalRows={vi.fn()}
         onCopyDocumentName={vi.fn()}
-      />,
+      />
     )
+    const { rerender } = render(dialog(row))
   openEditors()
 
     expect(screen.getByText('С17').parentElement).toHaveTextContent('Тип: С17')
@@ -215,11 +240,21 @@ describe('PstoResultManagerDialog', () => {
     expect(saveButton).toBeDisabled()
 
     fireEvent.change(resultSelect, { target: { value: 'не годен' } })
+    if (refreshed) {
+      rerender(dialog({ ...row, rowVersion: '108', tvmtResult: 'годен' }))
+      expect(resultSelect).toHaveValue('не годен')
+      expect(saveButton).toBeDisabled()
+      fireEvent.click(saveButton)
+      expect(onCorrectStage).not.toHaveBeenCalled()
+      fireEvent.click(within(resultArticle!).getByRole('button', { name: 'Отменить изменения' }))
+      expect(resultSelect).toHaveValue('годен')
+      fireEvent.change(resultSelect, { target: { value: 'не годен' } })
+    }
     fireEvent.click(saveButton)
 
     expect(onCorrectStage).toHaveBeenCalledWith({
       rowId: 7,
-      expectedVersion: '107',
+      expectedVersion: refreshed ? '108' : '107',
       sequence: 1,
       cycleId: undefined,
       stage: 'tvmtResult',

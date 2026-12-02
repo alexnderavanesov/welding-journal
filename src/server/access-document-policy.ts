@@ -38,7 +38,7 @@ export async function extendOperationPermissions(identity: AccessIdentity, name:
     } else if (data.reference?.type) add(`${documentArea(data.reference.methodCode === 'ТВМТ' ? 'tvmt' : data.reference.type)}.edit`)
     else throw new Error('Не определена область документа.')
   }
-  if (name === 'saveDocumentGenerationSelection') add('welding.generate')
+  if (name === 'saveDocumentGenerationSelection' || name === 'refreshLineWeldingJournals') add('welding.generate')
   if (name === 'saveRemoteGeneratedDocuments') {
     if (!Array.isArray(input)) throw new Error('Некорректные документы.')
     for (const document of input) add(`${documentArea(document.type)}.generate`)

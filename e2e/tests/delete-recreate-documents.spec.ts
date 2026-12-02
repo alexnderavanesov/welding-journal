@@ -141,7 +141,7 @@ for (const mode of ['single', 'bulk', 'import'] as const) test(`${mode}: уда�
   }
 })
 
-for (const [documentIndex, label] of ['ЖСР', 'Чек-лист', 'ЗНИ'].entries()) test(`${label}: отмена и подтверждение удаления из истории без потери фактов стыков`, async ({ page }) => {
+for (const [documentIndex, label] of [[1, 'Чек-лист'], [2, 'ЗНИ']] as const) test(`${label}: отмена и подтверждение удаления из истории без потери фактов стыков`, async ({ page }) => {
   const { ids, manualIds } = await seed()
   const errors: string[] = []
   const calls: string[] = []
@@ -180,20 +180,20 @@ for (const [documentIndex, label] of ['ЖСР', 'Чек-лист', 'ЗНИ'].ent
   expect(errors).toEqual([])
 })
 
-test('измененный ЖСР нельзя удалить устаревшим подтверждением; обновление истории позволяет повторить действие', async ({ page }, testInfo) => {
+test('измененный чек-лист нельзя удалить устаревшим подтверждением; обновление истории позволяет повторить действие', async ({ page }, testInfo) => {
   const { manualIds } = await seed()
   const errors: string[] = []
   page.on('pageerror', error => errors.push(error.message))
-  await page.goto('/documents')
-  const { actions: row } = await documentGridRow(page, 'SHARED-weldingJournal')
+  await page.goto('/documents?type=checklist')
+  const { actions: row } = await documentGridRow(page, 'SHARED-checklist')
   await row.getByRole('button', { name: 'Удалить документ', exact: true }).click()
   // Simulate a committed document revision after the operator saw the old name.
-  await withE2eDatabase(db => db.query("update generated_documents set title='SHARED-CHANGED',updated_at=updated_at+interval '1 second' where id=$1", [manualIds[0]]))
+  await withE2eDatabase(db => db.query("update generated_documents set title='SHARED-CHANGED',updated_at=updated_at+interval '1 second' where id=$1", [manualIds[1]]))
   const confirmation = page.getByRole('dialog').filter({ has: page.getByRole('heading', { name: 'Удалить документ', exact: true }) })
   await confirmation.getByRole('button', { name: 'Удалить', exact: true }).click()
   await expect(page.getByRole('alert')).toContainText('Документ уже изменен')
   await page.screenshot({ path: testInfo.outputPath('document-stale-delete-recovery.png') })
-  expect(await loadRemoteGeneratedDocument(manualIds[0])).toMatchObject({ title: 'SHARED-CHANGED', rowCount: 2 })
+  expect(await loadRemoteGeneratedDocument(manualIds[1])).toMatchObject({ title: 'SHARED-CHANGED', rowCount: 2 })
   await page.getByRole('button', { name: 'Обновить историю', exact: true }).click()
   const { actions: changedRow } = await documentGridRow(page, 'SHARED-CHANGED')
   await expect(changedRow).toBeVisible()
@@ -201,7 +201,7 @@ test('измененный ЖСР нельзя удалить устаревши
   await expect(confirmation).toContainText('SHARED-CHANGED')
   await confirmation.getByRole('button', { name: 'Удалить', exact: true }).click()
   await expect(changedRow).toHaveCount(0)
-  expect(await loadRemoteGeneratedDocument(manualIds[0])).toBeNull()
+  expect(await loadRemoteGeneratedDocument(manualIds[1])).toBeNull()
   expect(errors).toEqual([])
 })
 
@@ -228,39 +228,39 @@ test('реквизиты документа на 200000 стыков возвр�
     elapsedMs: Math.round(performance.now() - start), bytes }))
 })
 
-test('повторное формирование, выделение части и обратное объединение ЖСР сохраняют точный состав', async ({ page }) => {
+test('повторное формирование, выделение части и обратное объединение чек-листа сохраняют точный состав', async ({ page }) => {
   const { ids, manualIds } = await seed()
   const errors: string[] = []
   page.on('pageerror', error => errors.push(error.message))
-  await page.goto('/documents')
-  await (await documentGridRow(page, 'SHARED-weldingJournal')).actions
+  await page.goto('/documents?type=checklist')
+  await (await documentGridRow(page, 'SHARED-checklist')).actions
     .getByRole('button', { name: 'Повторить с параметрами', exact: true }).click()
   await expect(page.getByText('показаны первые 2 из 2', { exact: true })).toBeVisible()
   await page.getByLabel('Название документа').fill('SHARED-REBUILT')
   await page.getByRole('button', { name: 'Сформировать', exact: true }).click()
-  await expect.poll(() => loadRemoteGeneratedDocument(manualIds[0])).toMatchObject({ title: 'SHARED-REBUILT', rowCount: 2 })
+  await expect.poll(() => loadRemoteGeneratedDocument(manualIds[1])).toMatchObject({ title: 'SHARED-REBUILT', rowCount: 2 })
   const readAssignments = () => withE2eDatabase(async db => (await db.query(`select d.id,d.title,array_agg(a.weld_joint_id order by a.weld_joint_id) as ids
     from generated_documents d join generated_document_weld_joints a on a.document_id=d.id
-    where d.type='weldingJournal' and a.weld_joint_id=any($1::int[]) group by d.id order by d.id`, [ids])).rows)
-  expect(await readAssignments()).toEqual([{ id: manualIds[0], title: 'SHARED-REBUILT', ids }])
+    where d.type='checklist' and a.weld_joint_id=any($1::int[]) group by d.id order by d.id`, [ids])).rows)
+  expect(await readAssignments()).toEqual([{ id: manualIds[1], title: 'SHARED-REBUILT', ids }])
 
   await page.getByLabel('Период с', { exact: true }).fill('2026-09-02')
   await expect(page.getByText('показаны первые 1 из 1', { exact: true })).toBeVisible()
   await page.getByLabel('Название документа').fill('SHARED-PART')
   await page.getByRole('button', { name: 'Сформировать', exact: true }).click()
   await expect.poll(readAssignments).toEqual([
-    { id: manualIds[0], title: 'SHARED-REBUILT', ids: [ids[0]] },
+    { id: manualIds[1], title: 'SHARED-REBUILT', ids: [ids[0]] },
     { id: expect.any(Number), title: 'SHARED-PART', ids: [ids[1]] },
   ])
-  expect(await loadRemoteGeneratedDocument(manualIds[0])).toMatchObject({ rowCount: 1, periodFrom: '2026-09-01', periodTo: '2026-09-01' })
+  expect(await loadRemoteGeneratedDocument(manualIds[1])).toMatchObject({ rowCount: 1, periodFrom: '2026-09-01', periodTo: '2026-09-01' })
 
   await page.getByLabel('Период с', { exact: true }).fill('2026-09-01')
   await expect(page.getByText('показаны первые 2 из 2', { exact: true })).toBeVisible()
   await page.getByLabel('Название документа').fill('SHARED-MERGED')
   await page.getByRole('button', { name: 'Сформировать', exact: true }).click()
   await expect.poll(readAssignments).toEqual([{ id: expect.any(Number), title: 'SHARED-MERGED', ids }])
-  expect(await loadRemoteGeneratedDocument(manualIds[0])).toBeNull()
-  for (const id of manualIds.slice(1)) expect(await loadRemoteGeneratedDocument(id)).toMatchObject({ rowCount: 2 })
+  expect(await loadRemoteGeneratedDocument(manualIds[1])).toBeNull()
+  for (const id of [manualIds[0], manualIds[2]]) expect(await loadRemoteGeneratedDocument(id)).toMatchObject({ rowCount: 2 })
   expect(errors).toEqual([])
 })
 

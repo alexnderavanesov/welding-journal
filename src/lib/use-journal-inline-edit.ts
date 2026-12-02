@@ -1,6 +1,6 @@
 import { useRef, useState, type ClipboardEvent } from 'react'
 import { useQueryClient } from '@tanstack/react-query'
-import type { CellEditRequestEvent, GridApi } from 'ag-grid-community'
+import type { CellEditingStartedEvent, CellEditRequestEvent, GridApi } from 'ag-grid-community'
 import type { WeldRow } from './dispatcher-types'
 import { FIELD_BY_KEY, type WeldFieldKey } from './weld-fields'
 import type { JournalRangeRequest } from './journal-server-grid'
@@ -18,6 +18,7 @@ export function useJournalInlineEdit(options: {
 }) {
   const client = useQueryClient()
   const active = useRef(false)
+  const openedCell = useRef<{ id: number; version: string; field: string } | null>(null)
   const [status, setStatus] = useState<{ message: string; error?: boolean; details?: string }>({ message: '' })
   const canEdit = useStableEventCallback((row: WeldRow | undefined, field: WeldFieldKey) =>
     Boolean(row && options.enabled && options.availability === 'ready' && !active.current && JOURNAL_INLINE_FIELDS.has(field) && options.canEditCell(row, field)))
@@ -36,11 +37,21 @@ export function useJournalInlineEdit(options: {
     } catch (error) { fail(error, context) }
     finally { active.current = false }
   }
+  const startEdit = useStableEventCallback((event: CellEditingStartedEvent<WeldRow>) => {
+    openedCell.current = event.data ? { id: event.data.id, version: event.data.rowVersion ?? '', field: event.column.getColId() } : null
+    if (!active.current) setStatus({ message: '' })
+  })
   const edit = useStableEventCallback((event: CellEditRequestEvent<WeldRow>) => {
     const field = event.column.getColId() as WeldFieldKey
-    if (!canEdit(event.data, field) || String(event.oldValue ?? '') === String(event.newValue ?? '')) return
+    const opened = openedCell.current
+    openedCell.current = null
+    if (String(event.oldValue ?? '') === String(event.newValue ?? '')) return
     const context = `Стык ${event.data.joint || event.data.id}, линия ${event.data.line || '—'}, поле «${FIELD_BY_KEY.get(field)?.label ?? field}»`
-    const edits: JournalCellEdit[] = [{ id: event.data.id, version: event.data.rowVersion ?? '', values: { [field]: event.newValue ?? null } }]
+    if (!opened || opened.id !== event.data.id || opened.field !== field || opened.version !== event.data.rowVersion || !canEdit(event.data, field)) {
+      fail(new Error('Данные ячейки или доступ к редактированию изменились. Откройте ячейку заново и проверьте значение.'), context)
+      return
+    }
+    const edits: JournalCellEdit[] = [{ id: opened.id, version: opened.version, values: { [field]: event.newValue ?? null } }]
     try { normalizeJournalCellEdits(edits) } catch (error) { fail(error, context); return }
     void save(() => saveJournalCellEdits({ data: { edits } }), context)
   })
@@ -92,6 +103,6 @@ export function useJournalInlineEdit(options: {
     event.preventDefault(); event.stopPropagation(); pasteText(event.clipboardData.getData('text/plain'))
   })
   const dismiss = useStableEventCallback(() => { if (!active.current) setStatus({ message: '' }) })
-  return { canEdit, edit, paste, clear: () => pasteText('', 'clear'), status, dismiss,
+  return { canEdit, startEdit, edit, paste, clear: () => pasteText('', 'clear'), status, dismiss,
     showError: () => { if (status.details) options.onError?.(status.details) } }
 }

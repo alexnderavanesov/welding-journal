@@ -63,7 +63,7 @@ describe('document registry grid bounded query execution', () => {
   })
 
   it.each([10, 1000, 5000])('uses one generated summary query plus settings for %i exact IDs', async count => {
-    const execute = vi.fn().mockResolvedValue({ rows: [{ rows: [], rowCount: 0, total: 200_000, matchingSelectedIds: [1, 3] }] })
+    const execute = vi.fn().mockResolvedValue({ rows: [{ rows: [], rowCount: 0, total: 200_000, matchingSelectedIds: [1, 3], unavailableSelectedIds: [4] }] })
     const limit = vi.fn().mockResolvedValue([])
     const select = vi.fn(() => ({ from: () => ({ where: () => ({ limit }) }) }))
     vi.mocked(requireDb).mockReturnValue({ select, execute } as unknown as ReturnType<typeof requireDb>)
@@ -74,6 +74,7 @@ describe('document registry grid bounded query execution', () => {
     expect(select).toHaveBeenCalledTimes(1)
     expect(limit).toHaveBeenCalledTimes(1)
     expect(result.matchingSelectedIds).toEqual([1, 3])
+    expect(result.unavailableSelectedIds).toEqual([4])
     expect(result.total).toBe(200_000)
     const query = new PgDialect().sqlToQuery(execute.mock.calls[0][0])
     expect(query.sql).toContain('count("generated_document_weld_joints"."weld_joint_id")')
@@ -97,6 +98,7 @@ describe('document registry grid bounded query execution', () => {
     expect(execute).toHaveBeenCalledTimes(1)
     const query = new PgDialect().sqlToQuery(execute.mock.calls[0][0])
     expect(query.sql.includes('history_search_scope as materialized')).toBe(bounded)
+    expect(query.sql).not.toContain('unavailableSelectedIds')
     expect(query.sql).toContain('string_agg(md5(')
     expect(query.sql).toContain('as "wdiTotal"')
     if (bounded) {

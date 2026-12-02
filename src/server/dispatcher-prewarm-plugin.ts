@@ -8,8 +8,13 @@ export default definePlugin(() => {
   const stopSchedule = startDispatcherPrewarmSchedule(async () => {
     // No database initialization or calculation on plugin startup.
     const { prepareDispatcherCalculation } = await import('./dispatcher-prewarm')
-    const result = await prepareDispatcherCalculation()
-    console.info('[dispatcher-prewarm] Актуальный расчёт готов:', result.computedAt)
+    try {
+      const result = await prepareDispatcherCalculation()
+      console.info('[dispatcher-prewarm] Актуальный расчёт готов:', result.computedAt)
+    } finally {
+      const { refreshScheduledLineWeldingJournals } = await import('./line-welding-journals')
+      await refreshScheduledLineWeldingJournals()
+    }
   })
   const stop = () => {
     stopSchedule()

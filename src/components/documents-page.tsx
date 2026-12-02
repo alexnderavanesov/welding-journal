@@ -52,6 +52,7 @@ import {
 } from 'lucide-react'
 import { ContextActionMenu, type ContextActionMenuItem, type ContextActionMenuState } from '@/components/context-action-menu'
 import type { DocumentOperationRequest } from '@/lib/system-document-operation'
+import { LineWeldingJournalRefresh } from './line-welding-journal-refresh'
 import { DocumentsHistoryGrid } from '@/components/documents-history-grid'
 import { useDocumentGridController } from '@/lib/use-document-grid-controller'
 import { documentMethodCountQuery } from '@/lib/document-method-count-query'
@@ -196,8 +197,8 @@ const DOCUMENT_TYPE_OPTIONS: Array<{
   {
     type: 'weldingJournal',
     label: 'ЖСР',
-    title: 'Формирование ЖСР',
-    description: 'Выберите период и состав стыков, затем сформируйте актуальный ЖСР.',
+    title: 'ЖСР по линиям',
+    description: 'Журнал сварочных работ по каждой линии.',
   },
   {
     type: 'checklist',
@@ -385,9 +386,11 @@ export function DocumentsPage({
     useState<DocumentNavigationRequest | null>(navigationRequest ?? null)
   const fallbackType = useRef(navigationRequest ? getDocumentNavigationViewId(navigationRequest) : initialDocumentType ?? 'weldingJournal').current
   const [activeDocumentType] = useWorkspaceParam<DocumentsPageType>('type', [...documentTypeOptions.map(o=>o.type), ...SYSTEM_DOCUMENT_TYPE_OPTIONS.map(o=>o.id), ...LAYERED_CONTROL_DOCUMENT_VIEWS.map(o=>o.id)], fallbackType)
+  const isLineWeldingJournal = activeDocumentType === 'weldingJournal'
   useEffect(() => {
-    if (!params.has('type') && !navigationRequest) update({ type: activeDocumentType }, { replace: true })
-  }, [activeDocumentType, navigationRequest, params, update])
+    if (isLineWeldingJournal && params.get('tab') === 'generation') update({ type: activeDocumentType, tab: 'history' }, { replace: true })
+    else if (!params.has('type') && !navigationRequest) update({ type: activeDocumentType }, { replace: true })
+  }, [activeDocumentType, isLineWeldingJournal, navigationRequest, params, update])
 
   function setActiveDocumentType(type: DocumentsPageType) {
     if (type === activeDocumentType) return
@@ -396,7 +399,7 @@ export function DocumentsPage({
     const storageKey = system ? `system:${system.documentType}:${system.methodScope}` : `generated:${layered?.types.join('+') ?? type}`
     const saved = readStoredDocumentHistoryFilters('welding-journal:documents:filters:' + storageKey)
     update({
-      type, tab: isManualGeneratedDocumentType(type) ? activeWorkspaceTab : 'history',
+      type, tab: type !== 'weldingJournal' && isManualGeneratedDocumentType(type) ? activeWorkspaceTab : 'history',
       filters: Object.keys(saved).length ? JSON.stringify(saved) : null,
       profile: null, document: null, docView: null, role: null, focus: null, legacy: null, q: null,
     })
@@ -404,7 +407,7 @@ export function DocumentsPage({
   const [templateDocumentPreview, setTemplateDocumentPreview] = useState<DocumentTemplateWorkbookPreview | null>(null)
   const [templatePreviewError, setTemplatePreviewError] = useState<string | null>(null)
   const [isTemplatePreviewLoading, setIsTemplatePreviewLoading] = useState(false)
-  const [activeWorkspaceTab, setActiveWorkspaceTab] = useWorkspaceParam<'history' | 'generation'>('tab', mayGenerate ? ['history', 'generation'] : ['history'], 'history')
+  const [activeWorkspaceTab, setActiveWorkspaceTab] = useWorkspaceParam<'history' | 'generation'>('tab', mayGenerate && !isLineWeldingJournal ? ['history', 'generation'] : ['history'], 'history')
   const [isParametersCollapsed, setIsParametersCollapsed] = useState(false)
   const [isPreviewFullscreen, setIsPreviewFullscreen] = useState(false)
   const [previewScale, setPreviewScale] = useState(DOCUMENT_PREVIEW_SCALE)
@@ -436,7 +439,7 @@ export function DocumentsPage({
   )
   const isSystemDocument = Boolean(activeSystemDocumentOption)
   const isLayeredDocumentView = Boolean(activeLayeredDocumentView)
-  const isManualGeneratedDocumentView = !isSystemDocument && !isLayeredDocumentView
+  const isManualGeneratedDocumentView = !isLineWeldingJournal && !isSystemDocument && !isLayeredDocumentView
   useDocumentEscapeKey({
     enabled: isManualGeneratedDocumentView && activeWorkspaceTab === 'generation' && !isGenerating && !isPreviewFullscreen,
     hasFilters: Boolean(selectedProjects.length || selectedSubtitles.length || selectedLines.length),
@@ -445,13 +448,16 @@ export function DocumentsPage({
   const availableHistoryColumns = useMemo(
     () => {
       if (activeLayeredDocumentView) return [...LAYERED_GENERATED_DOCUMENT_HISTORY_COLUMNS, ...specialistHistoryColumns()]
+      if (isLineWeldingJournal) return GENERATED_DOCUMENT_HISTORY_COLUMNS.map(column =>
+        column.key === 'updatedAt' ? { ...column, label: 'Строка изменена' } : column,
+      )
       if (!activeSystemDocumentOption) return [...GENERATED_DOCUMENT_HISTORY_COLUMNS]
       const showMethodColumn = activeSystemDocumentOption.documentType.startsWith('lnk')
         && activeSystemDocumentOption.methodScope !== 'tvmt'
       return [...SYSTEM_DOCUMENT_HISTORY_COLUMNS.filter(
         (column) => showMethodColumn || column.key !== 'method',
       ), ...(activeSystemDocumentOption.documentType.endsWith('Conclusion') ? specialistHistoryColumns(activeSystemDocumentOption.documentType === 'pstoConclusion') : [])]
-    }, [activeLayeredDocumentView, activeSystemDocumentOption],
+    }, [activeLayeredDocumentView, activeSystemDocumentOption, isLineWeldingJournal],
   )
   const visibleHistoryColumns = useMemo(
     () => getVisibleDocumentHistoryColumns({
@@ -465,7 +471,7 @@ export function DocumentsPage({
     () => visibleHistoryColumns.map((column) => column.key),
     [visibleHistoryColumns],
   )
-  const availableSystemDocumentTemplates = useSystemDocumentTemplateAvailability()
+  const availableSystemDocumentTemplates = useSystemDocumentTemplateAvailability({ enabled: isSystemDocument })
   const activeGeneratedDocumentType: ManualGeneratedDocumentType = isManualGeneratedDocumentType(activeDocumentType)
     ? activeDocumentType
     : 'weldingJournal'
@@ -802,7 +808,7 @@ export function DocumentsPage({
         </div>
       </div>
 
-      {params.get('tab') === 'generation' && !mayGenerate && <p role="status">Доступ к формированию документов не предоставлен.</p>}
+      {isManualGeneratedDocumentView && params.get('tab') === 'generation' && !mayGenerate && <p role="status">Доступ к формированию документов не предоставлен.</p>}
       {isManualGeneratedDocumentView ? (
         <div
           className="flex min-w-0 items-center gap-1 rounded-md border border-[#c8dbe4] bg-[#eaf3f6] p-1"
@@ -1249,8 +1255,9 @@ export function DocumentsPage({
                 ? activeNavigationRequest
                 : null
             }
-            onCreate={mayGenerate ? () => setActiveWorkspaceTab('generation') : undefined}
-            onRepeat={!mayGenerate ? undefined : (documentRecord) => {
+            allowDelete={!isLineWeldingJournal}
+            onCreate={mayGenerate && !isLineWeldingJournal ? () => setActiveWorkspaceTab('generation') : undefined}
+            onRepeat={!mayGenerate || isLineWeldingJournal ? undefined : (documentRecord) => {
               setPeriodFrom(documentRecord.periodFrom || initialRange.from)
               setPeriodTo(documentRecord.periodTo || initialRange.to)
               setSelectedProjects(documentRecord.projects)
@@ -1461,6 +1468,7 @@ function GeneratedDocumentsPanel({
       columnFilters={columnFilters} onColumnFilterChange={changeColumnFilter}
       selectedDocuments={selectedDocuments} onSelectionChange={setSelectedDocuments} selectionDisabled={selectionPending || Boolean(selectionError)}
       onSelectionPendingChange={pending => { if (pending) setContextMenu(null) }} onTotalChange={setTotalDocuments} onSearchChange={setGridSearch}
+      beforeSearch={documentType === 'weldingJournal' ? <LineWeldingJournalRefresh /> : undefined}
       toolbarActions={<>
         {getSpecialistDocumentProfile(documentType) ? <Button variant="outline" size="sm" disabled={!selectedDocuments.length} onClick={() => { setSpecialistRole(undefined); void resolveDocuments().then(documents => { if (documents) setSpecialistDocuments(documents) }) }}><UsersRound className="mr-1 h-4 w-4" />Назначить специалистов ({selectedDocuments.length})</Button> : null}
         <Button variant="outline" size="sm" disabled={!can('documents.export') || !selectedDocuments.length || isDownloadingArchive} onClick={() => void downloadSelectedArchive()}><Archive className="mr-1 h-4 w-4" />{isDownloadingArchive ? 'Готовим архив…' : `Архив (${selectedDocuments.length})`}</Button>

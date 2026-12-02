@@ -13,6 +13,7 @@ import { naturalJointOrder } from '@/db/journal-order'
 import type { ReportOutputRequest, ReportOutputSnapshot } from './weld-contracts'
 import { buildCalculatedReportValueSql } from './report-calculated-values-sql'
 import { buildCalculatedFilterWhere, reportTextSql } from './report-filter-text-sql'
+import { buildLineWeldingJournalMembership, legacyWeldingJournalAssignments, lineWeldingJournalTitle } from './line-welding-journal-membership'
 // This module is intentionally domain-scoped. Keep cross-domain rules in weld-server-shared.
 
 import { requireDb } from '@/db'
@@ -1494,6 +1495,13 @@ export async function listGeneratedDocumentColumnFilterOptions(
     ? buildWhere(data)
     : and(buildReportKindWhere(data.report), buildReportSourceWhere(data, data.report))) ?? sql`true`,
 ) {
+  if (documentType === 'weldingJournal') {
+    const rows = await requireDb().select({ value: lineWeldingJournalTitle, count: count() })
+      .from(weldJoints).leftJoin(generatedDocuments, buildLineWeldingJournalMembership())
+      .leftJoin(legacyWeldingJournalAssignments(), sql`legacy_jsr.weld_joint_id = ${weldJoints.id}`)
+      .where(where).groupBy(sql`1`)
+    return sortColumnFilterOptions(rows.map(row => ({ ...row, label: row.value || '(пусто)' })))
+  }
   const documentTypes = Array.isArray(documentType) ? [...documentType] : [documentType]
   const typeWhere = documentTypes.length === 1
     ? eq(generatedDocuments.type, documentTypes[0])

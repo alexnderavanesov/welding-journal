@@ -22,6 +22,7 @@ export type DocumentsGridToolbarProps = {
   onDeleteView: (id: string) => void
   search: string
   onSearchChange: (value: string) => void
+  beforeSearch?: ReactNode
   groupingControls?: ReactNode
   actions?: ReactNode
   actionsDisabled?: boolean
@@ -84,6 +85,7 @@ export function DocumentsGridToolbar(props: DocumentsGridToolbarProps) {
     {props.hasFilters ? <button type="button" className="journal-button" onClick={props.onClearFilters} title="Сбросить все фильтры, включая поиск"><RotateCcw size={14} />Сбросить</button> : null}
     <div className="document-grid-toolbar-summary">
       <div className="document-grid-toolbar-grouping">{props.groupingControls}</div>
+      {props.beforeSearch}
       <label className="journal-search document-grid-registry-search"><Search size={14} /><input className="journal-input" aria-label="Поиск документов" placeholder="Поиск по всему реестру…" value={props.search} onChange={event => props.onSearchChange(event.target.value)} /></label>
     </div>
     <div ref={root} className="document-grid-settings-root">

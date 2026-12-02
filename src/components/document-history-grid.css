@@ -45,6 +45,8 @@
 .document-history-grid input[type=checkbox]:not(.ag-checkbox-input) { width: 15px; height: 15px; flex-shrink: 0; accent-color: #0284c7; }
 @media (max-width: 640px) { .document-grid-frame { min-height: 280px; } }
 
+[data-documents-navigation][data-scroll-with-page] { position: relative; }
+
 /* Toolbar and settings share the journal's presentation and visual scale. */
 .document-grid-toolbar {
   position: relative; z-index: 20; display: flex; align-items: center; gap: 8px;
@@ -58,6 +60,17 @@
 .document-grid-registry-search { width: clamp(130px, 18vw, 240px); min-width: 130px; flex-shrink: 1; margin-left: auto; }
 .document-grid-toolbar input.journal-input { height: 32px; min-height: 32px; padding: 0 8px; border-color: #e2e8f0; border-radius: 5px; font-size: 12px; }
 .document-grid-toolbar .journal-search input.journal-input { padding-left: 32px; }
+.line-welding-journal-refresh { display: flex; flex: 0 0 auto; align-items: center; gap: 8px; margin-left: auto; max-width: 100%; flex-wrap: wrap; }
+.line-welding-journal-updated {
+  box-sizing: border-box; display: grid; align-content: center; width: 144px; max-width: 100%; min-width: 0; min-height: 32px;
+  padding: 0 8px; border-radius: 5px; background: #f1f5f9; color: #475569;
+  font-size: 11px; line-height: 14px; font-variant-numeric: tabular-nums;
+}
+.line-welding-journal-updated > :first-child { color: #526379; font-size: 10px; line-height: 12px; }
+.line-welding-journal-refresh > [role=alert] { flex-basis: 100%; white-space: normal; }
+.line-welding-journal-refresh + .document-grid-registry-search { margin-left: 0; }
+.document-grid-toolbar:has(.line-welding-journal-refresh) { height: auto; min-height: 54px; flex-wrap: wrap; }
+.document-grid-toolbar-summary:has(.line-welding-journal-refresh) { flex-wrap: wrap; }
 .document-grid-registry-search input.journal-input { background: #f8fafc; }
 .document-grid-toolbar-actions { display: flex; align-items: center; gap: 6px; min-width: 0; flex-shrink: 0; border: 0; padding: 0; margin: 0; }
 .document-grid-toolbar-actions:disabled { opacity: .6; }

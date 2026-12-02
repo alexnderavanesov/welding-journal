@@ -1,5 +1,6 @@
 import { WorkflowManagerViews, WorkflowDocumentLink, useWorkflowManagerView } from './workflow-manager-views'
 import { useDocumentPositionChange } from '@/lib/use-document-position-change'
+import { useWorkflowPositionDraft } from '@/lib/use-workflow-position-draft'
 import { ConclusionPositionChangeHelp, ManagerEditPanel, ManagerEditSection, useDocumentJointCount } from './manager-edit-panel'
 import { DocumentConnectionsButton } from './document-connections-button'
 import { useCallback, useEffect, useMemo, useRef, useState, type MouseEvent } from 'react'
@@ -214,7 +215,10 @@ export function PreHeatTreatmentResultManagerDialog({
       ?? null,
     [filteredEntries, selectedRelationId],
   )
-  const [requestDraft, setRequestDraft] = useState(() => createRequestDraft(selectedEntry?.control))
+  const positionKey = selectedEntry ? String(selectedEntry.control.id) : ''
+  const version = String(selectedEntry?.row.rowVersion ?? '')
+  const requestEditor = useWorkflowPositionDraft(positionKey, version, createRequestDraft(selectedEntry?.control))
+  const requestDraft = requestEditor.value
   const editingRelationId = useRef<number | null>(null)
   const handleEditingChange = useCallback((open: boolean) => {
     editingRelationId.current = open ? selectedEntry?.control.id ?? null : null
@@ -222,21 +226,15 @@ export function PreHeatTreatmentResultManagerDialog({
   }, [selectedEntry?.control.id])
   // Requisites remain a dedicated operation. Keep unsaved text when moving
   // between cards; result selection itself belongs to the shared batch state.
-  const [resultDocumentDrafts, setResultDocumentDrafts] = useState<Record<string, { name: string; date: string }>>({})
+  const savedResult = createResultDraft(selectedEntry?.control)
+  const resultEditor = useWorkflowPositionDraft(positionKey, version, { name: savedResult.name, date: savedResult.date })
   const selectedPendingResult = selectedEntry ? pendingResultChanges[String(selectedEntry.control.id)] : undefined
   const resultDraft = {
-    ...createResultDraft(selectedEntry?.control),
-    ...(selectedEntry ? resultDocumentDrafts[String(selectedEntry.control.id)] : undefined),
+    ...resultEditor.value,
     result: selectedPendingResult?.result ?? text(selectedEntry?.control.result),
   }
-  const changeResultDocumentDraft = (patch: Partial<{ name: string; date: string }>) => {
-    if (!selectedEntry) return
-    const key = String(selectedEntry.control.id)
-    setResultDocumentDrafts(current => ({
-      ...current,
-      [key]: { name: resultDraft.name, date: resultDraft.date, ...patch },
-    }))
-  }
+  const changeResultDocumentDraft = resultEditor.change
+  const activeDocumentEditor = registryMode === 'request' ? requestEditor : resultEditor
   const metadataBlocked = pendingResultCount > 0 || isPending
   const processSettings = useControlProcessSettings()
   const systemIndexSettings = useSystemIndexSettings()
@@ -258,10 +256,6 @@ export function PreHeatTreatmentResultManagerDialog({
       setSelectedRelationId(selectedEntry.control.id)
     }
   }, [selectedEntry, selectedRelationId])
-  useEffect(() => {
-    setRequestDraft(createRequestDraft(selectedEntry?.control))
-  }, [selectedEntry?.control.id, selectedEntry?.control.updatedAt])
-
   const openContextMenu = (event: MouseEvent<HTMLElement>, entry: PreResultEntry) => {
     // The whole registry row is a button, not an embedded native control.
     if (event.target instanceof Element &&
@@ -635,6 +629,10 @@ export function PreHeatTreatmentResultManagerDialog({
                   {registryMode === 'request' ? text(selectedEntry.control.requestName) : text(selectedEntry.control.conclusionName)}
                   {' · '}{formatDisplayDate(registryMode === 'request' ? selectedEntry.control.requestDate : selectedEntry.control.conclusionDate) || 'Дата не указана'}
                 </p>}>
+                {activeDocumentEditor.stale ? <div role="alert" className="text-sm text-amber-800">
+                  Стык изменён другим пользователем. Ваши правки остались в форме.{' '}
+                  <Button variant="outline" size="sm" onClick={activeDocumentEditor.reset}>Загрузить текущие реквизиты</Button>
+                </div> : null}
                 {selectedDocumentReference ? <WorkflowDocumentLink reference={selectedDocumentReference}
                   onOpen={managerView.openDocument} onCompositionLoaded={onCompositionLoaded} focusDate={rootCauseTarget?.documentPart === (registryMode === 'request' ? 'request' : 'conclusion') && rootCauseTarget?.focus === 'date'} /> : null}
               {registryMode === 'request' ? (
@@ -651,7 +649,7 @@ export function PreHeatTreatmentResultManagerDialog({
                         value={requestDraft.date}
                         autoFocus={rootCauseTarget?.focus === 'date'}
                         disabled={isPending || readOnly}
-                        onChange={(event) => setRequestDraft((current) => ({ ...current, date: event.target.value }))}
+                        onChange={(event) => requestEditor.change({ date: event.target.value })}
                       />
                     </label>
                   ) : null}
@@ -660,7 +658,7 @@ export function PreHeatTreatmentResultManagerDialog({
                     <Input
                       value={requestDraft.name}
                       disabled={isPending || readOnly}
-                      onChange={(event) => setRequestDraft((current) => ({ ...current, name: event.target.value }))}
+                      onChange={(event) => requestEditor.change({ name: event.target.value })}
                     />
                   </label> : null}
                 </div>
@@ -684,13 +682,13 @@ export function PreHeatTreatmentResultManagerDialog({
                     </Button>
                     {canMovePosition ? <Button
                       type="button"
-                      disabled={isPending || readOnly || !hasRequestChanges || !requestDraft.date || !requestDraft.name}
+                      disabled={isPending || requestEditor.stale || readOnly || !hasRequestChanges || !requestDraft.date || !requestDraft.name}
                       onClick={() => void confirmPositionChange({
                         previousName: text(selectedEntry.control.requestName), nextName: requestDraft.name,
                         position: `${text(selectedEntry.row.line)} · ${text(selectedEntry.row.joint)} · ${selectedEntry.methodCode} до ТО`,
                         save: () => onCorrect({
                         relationId: selectedEntry.control.id,
-                        expectedVersion: String(selectedEntry.row.rowVersion ?? '').trim(),
+                        expectedVersion: requestEditor.version,
                         stage: 'request',
                         action: 'update',
                         requestDate: requestDraft.date,
@@ -758,12 +756,12 @@ export function PreHeatTreatmentResultManagerDialog({
                       </label>
                       {hasResultDocumentChanges && resultRequisiteErrors.length > 0 ? <p className="whitespace-pre-line text-xs text-rose-700" role="alert">{resultRequisiteErrors.join('\n')}</p> : null}
                       {pendingResultCount > 0 ? <p className="text-xs text-amber-700">Сначала сохраните или отмените изменения результатов, затем исправляйте реквизиты.</p> : null}
-                      <Button type="button" disabled={metadataBlocked || readOnly || !hasResultDocumentChanges || resultRequisiteErrors.length > 0}
+                      <Button type="button" disabled={metadataBlocked || resultEditor.stale || readOnly || !hasResultDocumentChanges || resultRequisiteErrors.length > 0}
                         onClick={() => void confirmPositionChange({
                           previousName: text(selectedEntry.control.conclusionName), nextName: resultDraft.name,
                           position: `${text(selectedEntry.row.line)} · ${text(selectedEntry.row.joint)} · ${selectedEntry.methodCode} до ТО`,
                           save: () => onCorrect({ relationId: selectedEntry.control.id,
-                            expectedVersion: String(selectedEntry.row.rowVersion ?? '').trim(), stage: 'result', action: 'update',
+                            expectedVersion: resultEditor.version, stage: 'result', action: 'update',
                             result: text(selectedEntry.control.result), conclusionDate: resultDraft.date, conclusionName: resultDraft.name,
                           }),
                         })}>Изменить заключение этого стыка</Button>

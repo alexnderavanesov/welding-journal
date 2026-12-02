@@ -14,7 +14,8 @@ test('переименование сохраняет историю и реше
   const result = JSON.parse(stdout.trim())
   expect(result).toMatchObject({ rows: [1, 2000], preservedHistory: true, conflictsAndStaleVersions: true })
   expect(result.queries[0]).toBe(result.queries[1])
-  expect(result.queries[0]).toBeLessThanOrEqual(15)
+  expect(result.journalQueries).toEqual([4, 4])
+  expect(result.queries[0] - result.journalQueries[0]).toBeLessThanOrEqual(15)
 })
 
 test('вся линия: редактирование трёх полей, отмена, сохранение, конфликт и устаревшее окно', async ({ page }) => {

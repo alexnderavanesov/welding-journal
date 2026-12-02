@@ -8,7 +8,8 @@ import {
   type SystemDocumentDateEditorProps,
 } from '@/components/system-document-date-editor'
 import type { WeldRow } from '@/lib/dispatcher-types'
-import { documentContextKey } from '@/lib/use-system-document-context'
+import { documentContextKey, sameDocumentMembers } from '@/lib/use-system-document-context'
+import type { SystemDocumentDateContext } from '@/lib/system-document-types'
 import * as documentPlans from '@/lib/system-document-date-change'
 import * as chronologyActions from '@/lib/workflow-root-cause-actions'
 import { useWorkspaceNavigation } from '@/lib/workspace-navigation'
@@ -188,6 +189,32 @@ describe('SystemDocumentDateEditor', () => {
     }) }))
   })
 
+  it('keeps entered requisites and requires a review when composition changes before saving', async () => {
+    const member = (id: number) => row(id, { vikRequest: DEFAULT_REFERENCE.title, vikRequestDate: DEFAULT_REFERENCE.date })
+    const before = { rows: [member(1)], sourcePositions: [] }
+    const after = { rows: [member(1), member(2)], sourcePositions: [] }
+    mocks.loadRows.mockResolvedValueOnce(before).mockResolvedValue(after)
+    mocks.changeDate.mockResolvedValue(null)
+    const client = new QueryClient({ defaultOptions: { queries: { retry: false } } })
+    render(<QueryClientProvider client={client}><SystemDocumentDateEditor reference={DEFAULT_REFERENCE} label="Дата" /></QueryClientProvider>)
+    const date = screen.getByLabelText('Дата')
+    await waitFor(() => expect(date).toBeEnabled())
+    fireEvent.change(date, { target: { value: '2026-08-10' } })
+    await act(async () => { client.setQueryData(documentContextKey(DEFAULT_REFERENCE), after) })
+    await screen.findByText(/Позиции документа изменились во время редактирования/)
+    const save = screen.getByRole('button', { name: 'Сохранить изменения документа' })
+    expect(save).toBeDisabled()
+    fireEvent.click(save)
+    expect(mocks.changeDate).not.toHaveBeenCalled()
+    expect(date).toHaveValue('2026-08-10')
+    fireEvent.click(screen.getByRole('button', { name: 'Повторить загрузку состава' }))
+    await waitFor(() => expect(save).toBeEnabled())
+    fireEvent.click(save)
+    await waitFor(() => expect(mocks.changeDate).toHaveBeenCalledWith({ data: expect.objectContaining({
+      expectedVersions: after.rows.map(row => ({ id: row.id, version: row.rowVersion })), nextDate: '2026-08-10',
+    }) }))
+  })
+
   it('allows retrying the same draft after cancelling specialist confirmation', async () => {
     mocks.loadRows.mockResolvedValue({ rows: [row(1, { vikRequest: DEFAULT_REFERENCE.title, vikRequestDate: DEFAULT_REFERENCE.date })], sourcePositions: [] })
     mocks.confirm.mockResolvedValueOnce(true).mockResolvedValueOnce(false)
@@ -203,6 +230,46 @@ describe('SystemDocumentDateEditor', () => {
     await waitFor(() => expect(save).toBeEnabled())
     fireEvent.click(save)
     await waitFor(() => expect(mocks.changeDate).toHaveBeenCalledTimes(2))
+  })
+
+  it('shows the specific date error after a rejected save reloads the same members in a compact projection', async () => {
+    const ref = { documentId: 675, type: 'lnkConclusion' as const, methodCode: 'ВИК', title: 'Общее', date: '2026-08-10' }
+    const rows = [1, 2, 3].map(id => row(id, { hasVik: 'да', vikRequest: 'Заявка',
+      vikRequestDate: id === 3 ? '2026-08-09' : '2026-08-02', vikResult: 'годен', vikConclusion: ref.title, vikConclusionDate: ref.date }))
+    const client = new QueryClient({ defaultOptions: { queries: { retry: false } } })
+    // The mutation puts its full rows (ordered by ID) into the same cache entry.
+    // A follow-up context read orders by joint and omits empty columns.
+    client.setQueryData(documentContextKey(ref), { rows: rows.map(row => ({ ...row, isometry: null })), sourcePositions: [] })
+    mocks.loadRows.mockResolvedValue({ rows: [...rows].reverse(), sourcePositions: [] })
+    mocks.changeDate.mockRejectedValue(new Error('Нет действующего удостоверения специалиста'))
+    render(<QueryClientProvider client={client}><SystemDocumentDateEditor reference={ref} label="Дата" /></QueryClientProvider>)
+    const date = screen.getByLabelText('Дата')
+    const save = screen.getByRole('button', { name: 'Сохранить изменения документа' })
+    fireEvent.change(date, { target: { value: '2026-08-11' } })
+    fireEvent.click(save)
+    expect(await screen.findByText(/Сохранение заблокировано:.*удостоверения/)).toBeVisible()
+    await waitFor(() => expect(client.getQueryData(documentContextKey(ref))).toEqual({ rows: [...rows].reverse(), sourcePositions: [] }))
+    fireEvent.change(date, { target: { value: '2026-08-08' } })
+    expect(screen.getByText(/Сохранение заблокировано/)).toHaveTextContent('F3')
+    expect(save).toBeDisabled()
+    fireEvent.change(date, { target: { value: '2026-08-12' } })
+    expect(save).toBeEnabled()
+    expect(mocks.changeDate).toHaveBeenCalledOnce()
+  })
+
+  it('distinguishes versions, membership and source positions even for the same document and welds', () => {
+    const snapshot: SystemDocumentDateContext = { rows: [row(1), row(2)], sourcePositions: [
+      { kind: 'pstoCycle', weldJointId: 1, relationId: 11, sequence: 2, methodCode: 'ТВМТ' },
+      { kind: 'pstoCycle', weldJointId: 2, relationId: 22, sequence: 3, methodCode: 'ТВМТ' },
+    ] }
+    expect(sameDocumentMembers(snapshot, { rows: [...snapshot.rows].reverse(), sourcePositions: [...snapshot.sourcePositions].reverse() })).toBe(true)
+    for (const rows of [[row(1), row(3)], [row(1), row(2, { rowVersion: 'newer' })], [row(1), row(2, { rowVersion: '' })], [row(1), row(1)]]) {
+      expect(sameDocumentMembers(snapshot, { ...snapshot, rows })).toBe(false)
+    }
+    for (const patch of [{ kind: 'beforeHeatTreatment' as const }, { weldJointId: 2 }, { relationId: 12 }, { sequence: 3 }, { methodCode: 'ВИК' }]) {
+      const sourcePositions = [{ ...snapshot.sourcePositions[0], ...patch }, snapshot.sourcePositions[1]]
+      expect(sameDocumentMembers(snapshot, { ...snapshot, sourcePositions })).toBe(false)
+    }
   })
 
   it('opens only one confirmation for repeated save clicks and keeps the fields locked until it closes', async () => {
@@ -264,6 +331,7 @@ describe('SystemDocumentDateEditor', () => {
     await waitFor(() => expect(screen.getByLabelText('Название')).toBeEnabled())
     view.rerender(editor({ ...reference, title: 'Второе', date: '2026-08-11' }))
     await waitFor(() => expect(mocks.loadRows).toHaveBeenCalledTimes(2))
+    await waitFor(() => expect(screen.getByLabelText('Название')).toBeEnabled())
     expect(screen.getByLabelText('Название')).toHaveValue('Второе')
     expect(screen.getByLabelText('Дата')).toHaveValue('2026-08-11')
     fireEvent.change(screen.getByLabelText('Название'), { target: { value: 'Третье' } })
@@ -319,6 +387,7 @@ describe('SystemDocumentDateEditor', () => {
 
     renderEditor({ onSaved, onMessage })
     const input = await screen.findByLabelText('Дата заявки ЛНК')
+    await waitFor(() => expect(input).toBeEnabled())
     expect(mocks.loadRows).toHaveBeenCalledTimes(1)
     fireEvent.change(input, { target: { value: '2026-08-10' } })
 
@@ -480,7 +549,9 @@ describe('SystemDocumentDateEditor', () => {
       </QueryClientProvider>,
     )
 
-    fireEvent.change(await screen.findByLabelText('Дата ПСТО'), {
+    const dateInput = await screen.findByLabelText('Дата ПСТО')
+    await waitFor(() => expect(dateInput).toBeEnabled())
+    fireEvent.change(dateInput, {
       target: { value: nextReference.date },
     })
     fireEvent.click(screen.getByRole('button', { name: 'Сохранить изменения документа' }))

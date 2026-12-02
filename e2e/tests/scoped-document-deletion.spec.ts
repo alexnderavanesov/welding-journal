@@ -21,11 +21,12 @@ for (const mode of ['single','bulk','replacement','replacement-without-deletion'
       const targets = (await db.query<{ id: number; version: string }>(`insert into weld_joints(project_title,subtitle_code,line,joint)
         values($1,'SCOPE','SCOPE','F1'),($1,'SCOPE','SCOPE','F2') returning id,xmin::text version`,[project])).rows
       const documents = (await db.query<{ id: number; title: string }>(`insert into generated_documents(type,title,file_name,mime_type,row_count)
-        select 'weldingJournal',$1||suffix,'history.xlsx','application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',1
-        from unnest(array[' target',' shared',' unrelated legacy']) suffix returning id,title`,[project])).rows
+        select case when suffix=' target' then 'checklist' else 'weldingJournal' end,
+          $1||suffix,'history.xlsx','application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',1
+        from unnest(array[' target',' archived journal',' shared',' unrelated legacy']) suffix returning id,title`,[project])).rows
       const id = (suffix: string) => documents.find(row => row.title === project + suffix)!.id
       await db.query(`insert into generated_document_weld_joints(document_id,weld_joint_id)
-        values($1,$3),($2,$3),($2,$4)`,[id(' target'),id(' shared'),targets[0].id,targets[1].id])
+        values($1,$3),($2,$3),($2,$4),($5,$3)`,[id(' target'),id(' shared'),targets[0].id,targets[1].id,id(' archived journal')])
       const unrelated = (await db.query('select *,xmin::text version from generated_documents where id=$1',[id(' unrelated legacy')])).rows[0]
       return { targets, documents, unrelated }
     })
@@ -40,7 +41,7 @@ for (const mode of ['single','bulk','replacement','replacement-without-deletion'
       const surviving = (await db.query<{title:string}>(`select title from generated_documents where id=any($1::int[]) order by title`,
         [fixture.documents.map(row=>row.id)])).rows.map(row=>row.title)
       expect(surviving).toEqual((mode==='replacement-without-deletion'
-        ? [' shared',' target',' unrelated legacy'] : [' shared',' unrelated legacy']).map(suffix=>project+suffix))
+        ? [' archived journal',' shared',' target',' unrelated legacy'] : [' archived journal',' shared',' unrelated legacy']).map(suffix=>project+suffix))
       expect((await db.query(`select weld_joint_id from generated_document_weld_joints where document_id=$1 order by weld_joint_id`,
         [fixture.documents.find(row=>row.title===project+' shared')!.id])).rows.map(row=>row.weld_joint_id))
         .toEqual(mode==='replacement-without-deletion' ? fixture.targets.map(row=>row.id) : [fixture.targets[1].id])
@@ -48,7 +49,7 @@ for (const mode of ['single','bulk','replacement','replacement-without-deletion'
   })
 }
 
-for (const type of ['weldingJournal', 'checklist', 'zni'] as const) {
+for (const type of ['checklist', 'zni'] as const) {
   for (const first of ['joint', 'document'] as const) {
     test(`${type}: concurrent joint/document deletion, ${first} takes the row lock first`, async ({ page }) => {
       const fixture = await withLineProgramFixture(async db => {
@@ -62,7 +63,7 @@ for (const type of ['weldingJournal', 'checklist', 'zni'] as const) {
         return { targets, document }
       })
       await page.goto('/documents')
-      await page.getByRole('button', { name: { weldingJournal: 'ЖСР', checklist: 'Чек-лист', zni: 'ЗНИ' }[type], exact: true }).click()
+      await page.getByRole('button', { name: { checklist: 'Чек-лист', zni: 'ЗНИ' }[type], exact: true }).click()
       const { actions } = await documentGridRow(page, project + ' concurrent membership')
       await actions.getByRole('button', { name: 'Удалить документ', exact: true }).click()
       const target = await withE2eDatabase(async db => (await db.query<{ id: number; version: string }>(
@@ -125,7 +126,7 @@ for (const type of ['weldingJournal', 'checklist', 'zni'] as const) {
   }
 }
 
-for (const type of ['weldingJournal', 'checklist', 'zni'] as const) {
+for (const type of ['checklist', 'zni'] as const) {
   for (const mode of ['single', 'bulk', 'replacement'] as const) {
     test(`${type} ${mode}: stale membership confirmation cannot delete a changed shared document`, async ({ page }) => {
       const fixture = await withLineProgramFixture(async db => {
@@ -139,7 +140,7 @@ for (const type of ['weldingJournal', 'checklist', 'zni'] as const) {
         return { targets, document }
       })
       await page.goto('/documents')
-      await page.getByRole('button', {name: {weldingJournal:'ЖСР',checklist:'Чек-лист',zni:'ЗНИ'}[type],exact:true}).click()
+      await page.getByRole('button', {name: {checklist:'Чек-лист',zni:'ЗНИ'}[type],exact:true}).click()
       const {actions:row} = await documentGridRow(page, project + ' stale membership')
       await row.getByRole('button', {name:'Удалить документ',exact:true}).click()
       if (mode === 'single') await deleteWeldJoint({data:fixture.targets[0]})

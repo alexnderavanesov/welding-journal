@@ -14,7 +14,6 @@ type CreateReportHeaderActionsPropsOptions = {
   onToggleWeldingJournalShowMenu: () => void
   isWeldingJournalGenerateMenuOpen: boolean
   onToggleWeldingJournalGenerateMenu: () => void
-  onGenerateWeldingJournalDocument: () => void
   onGenerateChecklistDocument: () => void
   onGenerateZniDocument: () => void
   onGenerateCustomDocument?: (type: CustomDocumentType) => void
@@ -86,7 +85,6 @@ export function createReportHeaderActionsProps({
   onToggleWeldingJournalShowMenu,
   isWeldingJournalGenerateMenuOpen,
   onToggleWeldingJournalGenerateMenu,
-  onGenerateWeldingJournalDocument,
   onGenerateChecklistDocument,
   onGenerateZniDocument,
   onGenerateCustomDocument,
@@ -157,7 +155,6 @@ export function createReportHeaderActionsProps({
     onToggleWeldingJournalShowMenu,
     isWeldingJournalGenerateMenuOpen,
     onToggleWeldingJournalGenerateMenu,
-    onGenerateWeldingJournalDocument,
     onGenerateChecklistDocument,
     onGenerateZniDocument,
     onGenerateCustomDocument,

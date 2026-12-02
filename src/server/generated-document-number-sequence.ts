@@ -1,4 +1,4 @@
-import { eq, max, sql } from 'drizzle-orm'
+import { and, eq, gte, max, sql } from 'drizzle-orm'
 
 import { requireDb } from '@/db'
 import { appSettings, generatedDocuments } from '@/db/schema'
@@ -18,13 +18,13 @@ export async function lockGeneratedDocumentNumberSequence(
   type: GeneratedDocumentType,
 ): Promise<GeneratedDocumentNumberSequence> {
   await lockGeneratedDocumentNumberCounter(tx, type)
-  let nextNumber = await readGeneratedDocumentNextNumber(tx, type)
+  let { nextNumber, reserved } = await readGeneratedDocumentNumberCursor(tx, type)
   let changed = false
 
   return {
     take: () => {
       const value = nextNumber
-      nextNumber += 1
+      do { nextNumber += 1 } while (reserved?.has(nextNumber))
       changed = true
       return value
     },
@@ -45,6 +45,13 @@ export async function readGeneratedDocumentNextNumber(
   db: Pick<ReturnType<typeof requireDb>, 'select'>,
   type: GeneratedDocumentType,
 ) {
+  return (await readGeneratedDocumentNumberCursor(db, type)).nextNumber
+}
+
+async function readGeneratedDocumentNumberCursor(
+  db: Pick<ReturnType<typeof requireDb>, 'select'>,
+  type: GeneratedDocumentType,
+): Promise<{ nextNumber: number; reserved?: Set<number | null> }> {
   const key = generatedDocumentCounterKey(type)
   const [setting] = await db
     .select({ value: appSettings.value })
@@ -52,13 +59,22 @@ export async function readGeneratedDocumentNextNumber(
     .where(eq(appSettings.key, key))
     .limit(1)
   const storedValue = parsePositiveIntegerSetting(setting?.value)
-  if (storedValue) return storedValue
+  if (storedValue) {
+    if (type !== 'weldingJournal') return { nextNumber: storedValue }
+    // A reset may point into previously issued numbers, including lines currently hidden.
+    const rows = await db.select({ number: generatedDocuments.documentNumber }).from(generatedDocuments)
+      .where(and(eq(generatedDocuments.type, type), gte(generatedDocuments.documentNumber, storedValue)))
+    const reserved = new Set(rows.map(row => row.number))
+    let nextNumber = storedValue
+    while (reserved.has(nextNumber)) nextNumber++
+    return { nextNumber, reserved }
+  }
 
   const [record] = await db
     .select({ value: max(generatedDocuments.documentNumber) })
     .from(generatedDocuments)
     .where(eq(generatedDocuments.type, type))
-  return Math.max(1, Number(record?.value ?? 0) + 1)
+  return { nextNumber: Math.max(1, Number(record?.value ?? 0) + 1) }
 }
 
 export async function writeGeneratedDocumentNextNumber(

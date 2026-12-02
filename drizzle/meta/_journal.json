@@ -554,6 +554,13 @@
       "when": 1796051629503,
       "tag": "0078_dispatcher_task_code_weld",
       "breakpoints": true
+    },
+    {
+      "idx": 79,
+      "version": "7",
+      "when": 1796117953368,
+      "tag": "0079_line_welding_journals",
+      "breakpoints": true
     }
   ]
 }

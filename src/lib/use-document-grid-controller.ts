@@ -13,6 +13,10 @@ function readSelection(viewId: string): Array<string | number> {
   try {
     const value: unknown = JSON.parse(userSessionStorage.getItem(`${STORAGE_PREFIX}${viewId}`) ?? '{}')
     if (!value || typeof value !== 'object' || !('selectedDocumentIds' in value) || !Array.isArray(value.selectedDocumentIds)) return []
+    if (viewId.startsWith('generated:')) {
+      const ids = value.selectedDocumentIds.map(id => typeof id === 'string' && /^[1-9]\d*$/.test(id) ? Number(id) : id)
+      return [...new Set(ids.filter((id): id is number => typeof id === 'number' && Number.isSafeInteger(id) && id > 0 && id <= 2_147_483_647))]
+    }
     return [...new Set(value.selectedDocumentIds.filter((id): id is string | number =>
       typeof id === 'string' ? id.length > 0 && id.length <= 500 : typeof id === 'number' && Number.isSafeInteger(id) && id > 0,
     ))]

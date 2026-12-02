@@ -55,7 +55,7 @@ test('мягкие кнопки: разделы, диалоги, клавиат�
 
   await page.goto('/welder-stamps')
   await expectSoftAction(page.getByRole('button', { name: 'Добавить клеймо', exact: true }))
-  await page.goto('/documents')
+  await page.goto('/documents?type=checklist')
   const generation = page.getByRole('tab', { name: 'Формирование', exact: true })
   await generation.click()
   await page.mouse.move(0, 0)

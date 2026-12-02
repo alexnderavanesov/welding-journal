@@ -59,6 +59,8 @@ import type {
   CorrectPstoTvmtAndRemoveLaterCyclesPayload,
 } from '@/server/psto-repeat-workflow'
 
+import { useWorkflowPositionDraft } from '@/lib/use-workflow-position-draft'
+
 type StageDraft = {
   date: string
   name: string
@@ -196,10 +198,10 @@ export function PstoResultManagerDialog({
     () => selectedRow ? buildPstoCycleTimeline(selectedRow, selectedRow.pstoRepeatCycles ?? []) : [],
     [selectedRow],
   )
-  const [selectedSequence, setSelectedSequence] = useState(
-    () => initialSequence ?? timeline.at(-1)?.sequence ?? 1,
-  )
-  const selectionBeforeRootCauseRef = useRef<{ rowId: number | null; sequence: number } | null>(null)
+  // With no explicit cycle, follow the newest one even if the full history
+  // arrives after the initial journal row. Stage editing pins its cycle.
+  const [selectedSequence, setSelectedSequence] = useState<number | null>(initialSequence ?? null)
+  const selectionBeforeRootCauseRef = useRef<{ rowId: number | null; sequence: number | null } | null>(null)
   const selectedCycle = timeline.find((cycle) => cycle.sequence === (urlCycle ?? selectedSequence))
     ?? (urlCycle ? null : timeline.at(-1))
     ?? null
@@ -213,9 +215,9 @@ export function PstoResultManagerDialog({
   useEffect(() => {
     if (!urlRow && selectedRow && selectedRow.id !== selectedRowId) {
       setSelectedRowId(selectedRow.id)
-      setSelectedSequence(timeline.at(-1)?.sequence ?? 1)
+      setSelectedSequence(null)
     }
-  }, [selectedRow, selectedRowId, timeline, urlRow])
+  }, [selectedRow, selectedRowId, urlRow])
   useEffect(() => {
     // Search/refetch can temporarily have no rows. Keep the user's cycle
     // until the next response instead of resetting it to the primary cycle.
@@ -224,9 +226,7 @@ export function PstoResultManagerDialog({
       if (initialRowId === selectedRow?.id && initialSequence && timeline.some((cycle) => cycle.sequence === initialSequence)) {
         return initialSequence
       }
-      return timeline.some((cycle) => cycle.sequence === current)
-        ? current
-        : timeline.at(-1)?.sequence ?? 1
+      return timeline.some((cycle) => cycle.sequence === current) ? current : null
     })
   }, [initialRowId, initialSequence, selectedRow?.id, timeline, urlRow])
   useEffect(() => {
@@ -453,16 +453,17 @@ export function PstoResultManagerDialog({
                     saveCheckSettings={saveCheckSettings}
                     isPending={isPending}
                     canOpenDocument={canOpenDocumentForStage(getStageDocumentField(stage))}
-                    onSave={(draft) => {
+                    onSave={(draft, expectedVersion) => {
                       if (onCorrectStage) {
                         onCorrectStage({
                           ...createPayload(selectedRow, selectedCycle, stage, 'update'),
+                          expectedVersion,
                           ...draft,
                         })
                         return
                       }
                       if (selectedCycle.source === 'primary' && stage === 'pstoResult') {
-                        onRenameDiagram(selectedRow, draft.name)
+                        onRenameDiagram({ ...selectedRow, rowVersion: expectedVersion }, draft.name)
                       }
                     }}
                     onDelete={() => runDeleteStage(selectedRow, selectedCycle, stage)}
@@ -474,9 +475,9 @@ export function PstoResultManagerDialog({
                       update({ cycle: String(sequence), rowId: String(selectedRow.id), stage: null })
                     }}
                     onCorrectTvmtAndRemoveLaterCycles={onCorrectTvmtAndRemoveLaterCycles
-                      ? (draft) => onCorrectTvmtAndRemoveLaterCycles(selectedRow, {
+                      ? (draft, expectedVersion) => onCorrectTvmtAndRemoveLaterCycles(selectedRow, {
                           rowId: selectedRow.id,
-                          expectedVersion: String(selectedRow.rowVersion ?? '').trim(),
+                          expectedVersion,
                           sequence: selectedCycle.sequence,
                           cycleId: selectedCycle.id,
                           date: draft.date,
@@ -538,11 +539,11 @@ function CycleStageEditor({
   saveCheckSettings: SaveCheckSettings
   isPending: boolean
   canOpenDocument: boolean
-  onSave: (draft: StageDraft) => void
+  onSave: (draft: StageDraft, expectedVersion: string) => void
   onDelete: () => void
   onOpenDocument: () => void
   onOpenCycle: (sequence: number) => void
-  onCorrectTvmtAndRemoveLaterCycles?: (draft: StageDraft) => void
+  onCorrectTvmtAndRemoveLaterCycles?: (draft: StageDraft, expectedVersion: string) => void
   onOpenContextMenu: (event: MouseEvent<HTMLElement>) => void
   dateEditorFocusKey?: number
   onStageEditingChange: (rowId: number, sequence: number, stage: PstoCycleStage, editing: boolean) => void
@@ -562,8 +563,8 @@ function CycleStageEditor({
   const { jointCount, onCompositionLoaded } = useDocumentJointCount(JSON.stringify(documentReference))
   const canMovePosition = !documentReference || (jointCount ?? 0) > 1
   const usesWholeDocumentDateEditor = Boolean(documentReference)
-  const [draft, setDraft] = useState<StageDraft>(stageData)
-  useEffect(() => setDraft(stageData), [stageData.date, stageData.name, stageData.result])
+  const editor = useWorkflowPositionDraft(stage, String(row.rowVersion ?? ''), stageData)
+  const draft = editor.value
   const deletePermissionReason = can('psto.delete') ? '' : 'Нет права удаления в ПСТО. Обратитесь к администратору.'
   const deleteReason = deletePermissionReason || getPstoCycleStageDeleteBlockReason(row, cycle.sequence, stage)
   const hasChanges = (
@@ -623,7 +624,7 @@ function CycleStageEditor({
               value={draft.result}
               autoFocus={rootCauseFocus === 'result'}
               disabled={isPending}
-              onChange={(event) => setDraft((current) => ({ ...current, result: event.target.value }))}
+              onChange={(event) => editor.change({ result: event.target.value })}
             >
               <option value="" disabled>не выбран</option>
               <option value="годен">годен</option>
@@ -641,7 +642,7 @@ function CycleStageEditor({
               value={draft.date}
               autoFocus={rootCauseFocus === 'date'}
               disabled={isPending}
-              onChange={(event) => setDraft((current) => ({ ...current, date: event.target.value }))}
+              onChange={(event) => editor.change({ date: event.target.value })}
             />
           </label>
         ) : null}
@@ -653,7 +654,7 @@ function CycleStageEditor({
             value={draft.name}
             autoFocus={rootCauseFocus === 'name'}
             disabled={isPending}
-            onChange={(event) => setDraft((current) => ({ ...current, name: event.target.value }))}
+            onChange={(event) => editor.change({ name: event.target.value })}
           />
         </label> : null}
       </div>
@@ -668,7 +669,8 @@ function CycleStageEditor({
           {saveBlockReason ? <p className="font-medium text-rose-700">Сохранение заблокировано: {saveBlockReason}</p> : null}
         </div>
         <div className="flex flex-wrap items-center justify-end gap-2">
-          <Button type="button" size="sm" variant="outline" disabled={isPending || !hasChanges} onClick={() => setDraft(stageData)}>
+          {editor.stale ? <p role="alert">Стык изменён другим пользователем. Ваш ввод сохранён в форме. Нажмите «Отменить изменения», чтобы увидеть текущие данные.</p> : null}
+          <Button type="button" size="sm" variant="outline" disabled={isPending || (!hasChanges && !editor.stale)} onClick={editor.reset}>
             Отменить изменения
           </Button>
           {blockingLaterCycleSequence ? (
@@ -689,11 +691,11 @@ function CycleStageEditor({
                   type="button"
                   size="sm"
                   variant="destructive"
-                  disabled={isPending || Boolean(deletePermissionReason)}
+                  disabled={isPending || editor.stale || Boolean(deletePermissionReason)}
                   title={deletePermissionReason || undefined}
                   onClick={() => void confirmPositionChange({ previousName: stageData.name, nextName: draft.name,
                     position: `${text(row.line)} · ${text(row.joint)} · ТВМТ`,
-                    save: () => onCorrectTvmtAndRemoveLaterCycles(draft) })}
+                    save: () => onCorrectTvmtAndRemoveLaterCycles(draft, editor.version) })}
                 >
                   <Trash2 className="mr-1.5 h-3.5 w-3.5" />
                   Удалить последующие циклы и сохранить
@@ -717,11 +719,11 @@ function CycleStageEditor({
               <Button
                 type="button"
                 size="sm"
-                disabled={isPending || !hasChanges || !draftComplete || Boolean(saveBlockReason)}
+                disabled={isPending || editor.stale || !hasChanges || !draftComplete || Boolean(saveBlockReason)}
                 title={saveBlockReason || undefined}
                 onClick={() => void confirmPositionChange({ previousName: stageData.name, nextName: draft.name,
                   position: `${text(row.line)} · ${text(row.joint)} · ${getPstoCycleStageLabel(stage)}`,
-                  save: () => onSave(draft) })}
+                  save: () => onSave(draft, editor.version) })}
               >
                 Сохранить изменения
               </Button>

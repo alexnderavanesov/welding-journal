@@ -95,7 +95,7 @@ export function useProjectSettingsSync() {
     const snapshot = settingsQuery.data
     if (!snapshot) return
     const settings = snapshot.values
-    revisionsRef.current = snapshot.updatedAt
+    revisionsRef.current = { ...snapshot.updatedAt }
 
     for (const entry of PROJECT_SETTING_SYNC_ENTRIES) {
       if (Object.prototype.hasOwnProperty.call(settings, entry.key)) {
@@ -110,16 +110,17 @@ export function useProjectSettingsSync() {
     const persistRemoteSetting = (event: Event) => {
       const { key, value, resolve, reject } = (event as CustomEvent<ProjectSettingRemotePersistDetail>).detail ?? {}
       if (!key) return
+      // Each queued payload belongs to the revision visible when its editor submitted it.
+      const expectedUpdatedAt = revisionsRef.current[key] ?? null
       void saveQueueRef.current.enqueue(key, async () => {
         try {
           const saved = await saveAppSetting({
             data: {
               key,
               value: value as AppSettingValue,
-              expectedUpdatedAt: revisionsRef.current[key] ?? null,
+              expectedUpdatedAt,
             },
           })
-          if (saved.updatedAt) revisionsRef.current[key] = saved.updatedAt
           const affectsDerivedCalculations = projectSettingAffectsDerivedCalculations(key)
           const affectsDispatcherIndex = projectSettingAffectsDispatcherIndex(key)
           const affectsDispatcherBackground = key === PROJECT_SETTING_KEYS.dispatcherBackground
@@ -148,6 +149,7 @@ export function useProjectSettingsSync() {
             invalidations.push(invalidateWeldPageQueries(queryClient))
           }
           await Promise.all(invalidations)
+          if (saved.updatedAt) revisionsRef.current[key] = saved.updatedAt
           resolve?.()
         } catch (error) {
           console.warn('Не удалось сохранить настройку проекта в БД', key, error)

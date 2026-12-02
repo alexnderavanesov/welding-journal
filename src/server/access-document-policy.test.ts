@@ -62,3 +62,16 @@ it.each(['archive', 'delete'])('technology-card %s uses the separate deletion pe
   const edits = getOperationPermissions(policy, { action: 'update' })
   expect(edits).toContain('references.edit')
 })
+
+it('separates viewing the journal timestamp from refreshing the published line set', async () => {
+  const file = 'line-welding-journals-api.ts'
+  expect(getOperationPolicy(file, 'getLineWeldingJournalRefreshState')).toBe('documents.view')
+  const policy = getOperationPolicy(file, 'refreshLineWeldingJournals')
+  const required = getOperationPermissions(policy, {})
+  expect(required).toEqual(['documents.view', 'documents.generate'])
+  await expect(extendOperationPermissions({ ...editor, permissions: ['documents.view', 'documents.generate'] },
+    'refreshLineWeldingJournals', policy, {}, required)).rejects.toThrow('Недостаточно прав')
+  await extendOperationPermissions({ ...editor, permissions: ['documents.view', 'documents.generate', 'welding.view', 'welding.generate'] },
+    'refreshLineWeldingJournals', policy, {}, required)
+  expect(required).toEqual(['documents.view', 'documents.generate', 'welding.generate'])
+})

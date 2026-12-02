@@ -1,4 +1,5 @@
 import { useState } from 'react'
+import type { WorkflowPositionDrafts } from './use-workflow-position-draft'
 import type { WeldFieldKey } from '@/lib/weld-fields'
 import {
   createDefaultLnkOfficialityDraft,
@@ -6,6 +7,8 @@ import {
   type LnkOfficialityDraftState,
   type LnkResultDraftState,
 } from '@/lib/report-draft-state'
+
+export type LnkConclusionDrafts = WorkflowPositionDrafts<{ name: string; date: string }>
 
 export type ManagedLnkResultChangeHintState = {
   changeKey: string
@@ -24,7 +27,7 @@ export function useLnkResultModalState() {
   )
   const [isLnkResultManagerOpen, setIsLnkResultManagerOpen] = useState(false)
   const [managedLnkResultMethodKey, setManagedLnkResultMethodKey] = useState<WeldFieldKey | ''>('')
-  const [managedLnkConclusionDrafts, setManagedLnkConclusionDrafts] = useState<Record<string, string>>({})
+  const [managedLnkConclusionDrafts, setManagedLnkConclusionDrafts] = useState<LnkConclusionDrafts>({})
   const [managedLnkResultOrderIds, setManagedLnkResultOrderIds] = useState<number[] | null>(null)
   const [managedLnkResultTargetKey, setManagedLnkResultTargetKey] = useState('')
   const [managedLnkResultChangeHint, setManagedLnkResultChangeHint] = useState<ManagedLnkResultChangeHintState>(null)

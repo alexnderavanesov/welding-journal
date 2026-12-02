@@ -119,6 +119,31 @@ describe('Workflow document tab', () => {
     expect(screen.queryByLabelText('Название документа')).not.toBeInTheDocument()
     expect(screen.getByRole('button', { name: 'Редактировать' })).toBeVisible()
   })
+
+  it('retains the edited date when another operator renames the open document', async () => {
+    const renamed = { ...reference, title: 'Переименовано другим оператором' }
+    mocks.list.mockResolvedValueOnce({ rows: [reference], total: 1 }).mockResolvedValue({ rows: [renamed], total: 1 })
+    mocks.context.mockImplementation(async (ref: SystemDocumentReference) => ({ rows: [{ id: 1, line: 'L', joint: 'F1',
+      rowVersion: ref.title === reference.title ? 'old' : 'new', vikConclusion: ref.title, vikConclusionDate: ref.date }], sourcePositions: [] }))
+    mount()
+    fireEvent.click(screen.getByRole('button', { name: 'К документу' }))
+    const date = await screen.findByLabelText('Дата документа')
+    await waitFor(() => expect(date).toBeEnabled())
+    fireEvent.change(date, { target: { value: '2026-08-11' } })
+    fireEvent.click(screen.getByRole('button', { name: 'Обновить список' }))
+    expect(await screen.findByRole('heading', { name: renamed.title })).toBeVisible()
+    await waitFor(() => expect(screen.getByLabelText('Дата документа')).toBeEnabled())
+    expect(screen.getByLabelText('Дата документа')).toHaveValue('2026-08-11')
+    expect(screen.getByLabelText('Название документа')).toHaveValue(renamed.title)
+    const save = screen.getByRole('button', { name: 'Сохранить изменения документа' })
+    expect(save).toBeDisabled()
+    fireEvent.click(screen.getByRole('button', { name: 'Повторить загрузку состава' }))
+    await waitFor(() => expect(save).toBeEnabled())
+    mocks.confirm.mockResolvedValue(false)
+    fireEvent.click(save)
+    await waitFor(() => expect(mocks.confirm).toHaveBeenCalledOnce())
+    expect(mocks.confirm.mock.calls[0][0].description).not.toContain('Название:')
+  })
   it('reopens the same requested editor after folding without resetting its draft', async () => {
     mount()
     fireEvent.click(screen.getByRole('button', { name: 'К документу' }))
@@ -131,6 +156,47 @@ describe('Workflow document tab', () => {
     expect(name).toBeVisible()
     expect(name).toHaveValue('Несохранённое имя')
     expect(mocks.context).toHaveBeenCalledTimes(1)
+  })
+  it.each(['registry', 'direct'])('preserves the %s editor workflow through cancellation, conflict and successful retry', async entry => {
+    const saved = { ...reference, title: 'Исправленное заключение' }
+    mocks.confirm.mockResolvedValueOnce(false).mockResolvedValue(true)
+    mocks.change.mockRejectedValueOnce(new Error('Документ изменён другим пользователем'))
+      .mockResolvedValue({ nextReference: saved, nextTitle: saved.title, nextDate: saved.date, rowCount: 1, positionCount: 1,
+        rows: [{ id: 1, vikConclusion: saved.title, vikConclusionDate: saved.date }] })
+    mount()
+    if (entry === 'direct') {
+      fireEvent.click(screen.getByRole('button', { name: 'К документу' }))
+    } else {
+      fireEvent.click(screen.getByRole('tab', { name: 'Документы' }))
+      const edit = await screen.findByRole('button', { name: 'Редактировать' })
+      await waitFor(() => expect(edit).toBeEnabled())
+      fireEvent.click(edit)
+    }
+    const name = await screen.findByLabelText('Название документа')
+    await waitFor(() => expect(name).toBeEnabled())
+    fireEvent.change(name, { target: { value: saved.title } })
+    const save = screen.getByRole('button', { name: 'Сохранить изменения документа' })
+    fireEvent.click(save)
+    await waitFor(() => expect(save).toBeEnabled())
+    expect(name).toBeVisible()
+    expect(name).toHaveValue(saved.title)
+    expect(mocks.change).not.toHaveBeenCalled()
+    fireEvent.click(save)
+    const retry = await screen.findByRole('button', { name: 'Повторить загрузку состава' })
+    expect(name).toBeVisible()
+    expect(name).toHaveValue(saved.title)
+    await waitFor(() => expect(retry).toBeEnabled())
+    fireEvent.click(retry)
+    await waitFor(() => expect(save).toBeEnabled())
+    fireEvent.click(save)
+    expect(await screen.findByRole('heading', { name: saved.title })).toBeVisible()
+    if (entry === 'registry') {
+      const edit = await screen.findByRole('button', { name: 'Редактировать' })
+      await waitFor(() => expect(edit).toBeEnabled())
+      fireEvent.click(edit)
+    }
+    expect(screen.getByLabelText('Название документа')).toBeVisible()
+    expect(screen.getByLabelText('Название документа')).toHaveValue(saved.title)
   })
   it('limits an explicit joint selection without querying unrelated documents', async () => {
     mount([reference, reference])

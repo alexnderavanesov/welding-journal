@@ -818,6 +818,10 @@ export const generatedDocuments = pgTable(
     rowCount: integer('row_count').notNull().default(0),
     wdiTotal: numericNumber('wdi_total'),
     documentNumber: integer('document_number'),
+    journalProject: text('journal_project'),
+    journalSubtitle: text('journal_subtitle'),
+    journalLine: text('journal_line'),
+    journalOptions: jsonb('journal_options').$type<{ officialOnly: boolean; actualOnly: boolean; goodOnly: boolean }>(),
     sourceMetadata: text('source_metadata'),
     specialists: jsonb('specialists').$type<DocumentSpecialists>(),
     specialistsRevision: integer('specialists_revision').default(0).notNull(),
@@ -827,6 +831,9 @@ export const generatedDocuments = pgTable(
   (table) => [
     index('generated_documents_type_created_at_idx').on(table.type, table.createdAt),
     index('generated_documents_type_period_title_idx').on(table.type, table.periodFrom, table.title),
+    uniqueIndex('generated_documents_journal_line_idx').on(
+      sql`lower(${table.journalProject})`, sql`lower(${table.journalSubtitle})`, sql`lower(${table.journalLine})`,
+    ).where(sql`${table.journalLine} is not null`),
   ],
 )
 

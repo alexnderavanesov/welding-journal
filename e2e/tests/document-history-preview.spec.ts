@@ -40,8 +40,8 @@ test.beforeEach(async () => {
   await store.set(fileKey, data)
   await withE2eDatabase(async db => {
     // Never overwrite another scenario's templates.
-    expect((await db.query("select id from document_templates where id in ('weldingJournal','lnkRequest','lnkConclusionVik','pstoRequest','pstoConclusion')")).rows).toHaveLength(0)
-    for (const id of ['weldingJournal', 'lnkRequest', 'lnkConclusionVik', 'pstoRequest', 'pstoConclusion']) await db.query(`insert into document_templates(id,blob_key,file_name,file_type,file_size,metadata,constructor_config)
+    expect((await db.query("select id from document_templates where id in ('weldingJournal','checklist','lnkRequest','lnkConclusionVik','pstoRequest','pstoConclusion')")).rows).toHaveLength(0)
+    for (const id of ['weldingJournal', 'checklist', 'lnkRequest', 'lnkConclusionVik', 'pstoRequest', 'pstoConclusion']) await db.query(`insert into document_templates(id,blob_key,file_name,file_type,file_size,metadata,constructor_config)
       values ($1,$2,'preview.xlsx','xlsx',$3,$4,$5)`, [id, fileKey, data.byteLength, JSON.stringify({ fields: [], markerCount: 0, locations: [], warnings: [] }), JSON.stringify({ version: 1, sheetName: 'Бланк', repeatRow: 3, bindings: [
         { cell: 'A3', mode: 'row', field: 'joint' }, { cell: 'B3', mode: 'row', field: 'line' }, { cell: 'C3', mode: 'row', field: 'projectTitle' },
       ] })])
@@ -194,7 +194,7 @@ test('navigation stays visible and clickable when scrolling history; Formation p
   const navigation = page.locator('[data-documents-navigation]')
   await expect.poll(() => navigation.evaluate(element => Math.round(element.getBoundingClientRect().top))).toBe(0)
   await expect(page.getByRole('button', { name: 'ЖСР', exact: true })).toBeInViewport()
-  await expect(page.getByRole('tab', { name: 'Формирование', exact: true })).toBeInViewport()
+  await expect(page.getByRole('tab', { name: 'Формирование', exact: true })).toHaveCount(0)
   const footer = page.locator('.document-grid-footer')
   const geometry = () => footer.evaluate(element => {
     const rect = element.getBoundingClientRect()
@@ -270,6 +270,7 @@ test('navigation stays visible and clickable when scrolling history; Formation p
     expect(strayPixels, `Table pixels below the footer after wheel ${delta}`).toBe(0)
   }
   await page.screenshot({ path: info.outputPath('sticky-documents.png') })
+  await page.getByRole('button', { name: 'Чек-лист', exact: true }).click()
   await page.getByRole('tab', { name: 'Формирование', exact: true }).click()
   // This fixture is historical; the app correctly defaults to today's month.
   await page.getByLabel('Период с', { exact: true }).fill('2026-10-01')

@@ -109,7 +109,7 @@ export function WorkflowDocumentsPanel({ target, openRequestId, choices, referen
       </div>
     </aside>
     <main className="min-w-0 shrink-0 p-4 sm:p-6 lg:overflow-auto">
-      {active ? <DocumentDetails key={JSON.stringify([getSystemDocumentId(active), active.title, active.date])} reference={active} editRequestToken={editRequestToken} {...callbacks}
+      {active ? <DocumentDetails key={getSystemDocumentId(active)} reference={active} editRequestToken={editRequestToken} {...callbacks}
         onSavedReference={reference => {
           setSelected(current => current && getSystemDocumentId(current) === getSystemDocumentId(active) ? reference : current)
           callbacks.onSaved?.(reference)
@@ -143,11 +143,14 @@ function DocumentDetails({ reference, editRequestToken, disabled, disabledReason
       <DocumentConnectionsButton reference={reference} />
     </header>
     <ManagerEditPanel title="Реквизиты документа" requestToken={editAllowed ? editRequestToken : undefined} disabled={disabled || !editAllowed || context.isPending || context.isError}>
-      <ManagerEditSection title="Редактирование документа" description="Дата и название меняются у всего документа. Проверяются все входящие в него стыки; при ошибке ни одна позиция не изменится.">
+      {fold => <ManagerEditSection title="Редактирование документа" description="Дата и название меняются у всего документа. Проверяются все входящие в него стыки; при ошибке ни одна позиция не изменится.">
         <SystemDocumentDateEditor reference={reference} autoFocus={Boolean(editRequestToken)} label="Дата документа" nameLabel="Название документа"
           nameReadOnlyReason={nameReadOnlyReason} disabled={disabled} disabledReason={disabledReason}
-          onMessage={onMessage} onSavingChange={onSavingChange} onRunRootCauseAction={onRunRootCauseAction} onSaved={result => onSavedReference(result.nextReference)} />
-      </ManagerEditSection>
+          onMessage={onMessage} onSavingChange={onSavingChange} onRunRootCauseAction={onRunRootCauseAction} onSaved={result => {
+            if (!editRequestToken) fold()
+            onSavedReference(result.nextReference)
+          }} />
+      </ManagerEditSection>}
     </ManagerEditPanel>
     {permissionReason ? <p className="text-xs text-slate-500">{permissionReason}</p> : null}
     {disabledReason ? <p className="text-xs text-amber-700">{disabledReason}</p> : null}

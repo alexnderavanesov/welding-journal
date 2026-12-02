@@ -166,6 +166,8 @@ export const OPERATION_POLICIES = {
   "generated-documents.ts#listRemoteGeneratedDocumentHistoryGrid": "documents.view",
   "generated-documents.ts#listRemoteGeneratedDocumentHistoryFilterOptions": "documents.view",
   "generated-documents.ts#getRemoteGeneratedDocument": "documents.export",
+  "line-welding-journals-api.ts#getLineWeldingJournalRefreshState": "documents.view",
+  "line-welding-journals-api.ts#refreshLineWeldingJournals": "documents.generate",
   "generated-documents.ts#saveDocumentGenerationSelection": "documents.generate",
   "generated-documents.ts#saveRemoteGeneratedDocuments": "documents.generate",
   "generated-documents.ts#getRemoteGeneratedDocumentSequence": "@documentSequenceRead",

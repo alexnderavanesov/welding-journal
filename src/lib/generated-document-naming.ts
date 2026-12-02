@@ -11,9 +11,9 @@ export function resolveGeneratedDocumentNamePattern(
     formedAt?: Date
   },
 ) {
-  return value
-    .replaceAll(DOCUMENT_FORMATION_DATE_TOKEN, formatFormationDate(formedAt))
-    .replaceAll(DOCUMENT_SEQUENCE_NUMBER_TOKEN, String(documentNumber))
+  const numbered = value.replaceAll(DOCUMENT_SEQUENCE_NUMBER_TOKEN, String(documentNumber))
+  return numbered.includes(DOCUMENT_FORMATION_DATE_TOKEN)
+    ? numbered.replaceAll(DOCUMENT_FORMATION_DATE_TOKEN, formatFormationDate(formedAt)) : numbered
 }
 
 export function previewGeneratedDocumentNamePattern(value: string, formedAt = new Date()) {

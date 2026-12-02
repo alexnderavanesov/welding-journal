@@ -10,7 +10,7 @@ import { isPreHeatTreatmentLnkAvailable } from '@/lib/lnk-control-stage'
 import { CHAIN_ACTUALITY_REASON } from '@/lib/dispatcher-check-reasons'
 import { CUSTOM_DOCUMENT_TYPES } from '@/lib/custom-document-types'
 import { useCustomDocumentNames } from '@/lib/custom-document-settings'
-import type { ManualGeneratedDocumentType } from '@/lib/generated-document-types'
+import type { DocumentGenerationRequest } from '@/lib/document-generation'
 import { isTConnectionType } from './connection-type'
 import { userStorage } from '@/lib/user-storage'
 import { useJournalServerQuery } from './use-journal-server-query'
@@ -1626,7 +1626,6 @@ export function useHomePageController(options: UseHomePageControllerOptions = {}
     forcedEntry: forcedLnkResultEntry,
   })
   const {
-    changeManagedLnkConclusionDraft,
     changeManagedLnkResultMethod,
     clearLnkResult,
     closeLnkResultManager,
@@ -1940,14 +1939,12 @@ export function useHomePageController(options: UseHomePageControllerOptions = {}
     [assertCurrentReportOutput, dispatcherTaskServerFilters, loadWeldingJournalPageRows],
   )
   const customDocumentNames = useCustomDocumentNames()
-  const generateWeldingJournalDocumentForRows = (documentRows: WeldRow[]) =>
-    generateDocumentForRows('weldingJournal', documentRows)
   const generateChecklistDocumentForRows = (documentRows: WeldRow[]) =>
     generateDocumentForRows('checklist', documentRows)
   const generateZniDocumentForRows = (documentRows: WeldRow[]) =>
     generateDocumentForRows('zni', documentRows)
   const generateDocumentFromCurrentFilter = async (
-    type: ManualGeneratedDocumentType, signal?: AbortSignal,
+    type: DocumentGenerationRequest['type'], signal?: AbortSignal,
   ) => {
     if (!reportGridQuery.rowsReady && !signal) {
       setMessage('Дождитесь загрузки строк текущей выборки.')
@@ -1966,7 +1963,6 @@ export function useHomePageController(options: UseHomePageControllerOptions = {}
       setMessage(error instanceof Error ? error.message : 'Не удалось загрузить стыки для формирования документа.')
     }
   }
-  const generateWeldingJournalDocument = () => void generateDocumentFromCurrentFilter('weldingJournal')
   const generateChecklistDocument = () => void generateDocumentFromCurrentFilter('checklist')
   const generateZniDocument = () => void generateDocumentFromCurrentFilter('zni')
   const loadLnkOutputRows = useCallback((kind: LnkOutputRowsKind, fields?: WeldField[], signal?: AbortSignal) => loadReportOutputSnapshot({
@@ -2024,12 +2020,10 @@ export function useHomePageController(options: UseHomePageControllerOptions = {}
     isPstoRequestModalOpen,
     isPstoResultModalOpen,
     lnkRows,
-    managedLnkResultEntries,
     managedLnkResultMethodKey,
     managedLnkResultMethods,
     pstoResultRequestOptions,
     setLnkResultDraft,
-    setManagedLnkConclusionDrafts,
     setManagedLnkResultMethodKey,
     setPstoResultDraft,
     setSelectedHeatTreatmentIds,
@@ -2859,12 +2853,6 @@ export function useHomePageController(options: UseHomePageControllerOptions = {}
           onSelect: () => undefined,
           children: [
             {
-              id: 'generate-selected-welding-journal',
-              label: 'ЖСР',
-              icon: FileSpreadsheet,
-              onSelect: () => generateWeldingJournalDocumentForRows(contextRows),
-            },
-            {
               id: 'generate-selected-checklist',
               label: 'Чек-лист',
               icon: FileSpreadsheet,
@@ -3597,7 +3585,6 @@ export function useHomePageController(options: UseHomePageControllerOptions = {}
     onToggleWeldingJournalShowMenu: () => setIsWeldingJournalShowMenuOpen((current) => !current),
     isWeldingJournalGenerateMenuOpen,
     onToggleWeldingJournalGenerateMenu: () => setIsWeldingJournalGenerateMenuOpen((current) => !current),
-    onGenerateWeldingJournalDocument: generateWeldingJournalDocument,
     onGenerateChecklistDocument: generateChecklistDocument,
     onGenerateZniDocument: generateZniDocument,
     onGenerateCustomDocument: (type) => { void generateDocumentFromCurrentFilter(type) },
@@ -5063,7 +5050,7 @@ export function useHomePageController(options: UseHomePageControllerOptions = {}
         return Boolean(templateId && availableSystemDocumentTypes.has(templateId))
       },
       onMethodChange: changeManagedLnkResultMethod,
-      onConclusionDraftChange: changeManagedLnkConclusionDraft,
+      setConclusionDrafts: setManagedLnkConclusionDrafts,
       onRenameConclusion: (row, methodKey, conclusionName, conclusionDate) =>
         runProtectedEdit(
           'переименование заключения ЛНК',
@@ -5383,7 +5370,7 @@ export function useHomePageController(options: UseHomePageControllerOptions = {}
         if (panel === 'import' && can('welding.import')) setIsImportDialogOpen(true)
         else if (panel === 'generate' && can('welding.generate') && can('documents.generate')) {
           const type = location.get('type')
-          if (isManualGeneratedDocumentType(type)) await generateDocumentFromCurrentFilter(type, signal)
+          if (isManualGeneratedDocumentType(type) && type !== 'weldingJournal') await generateDocumentFromCurrentFilter(type, signal)
           else unavailable()
         }
         return

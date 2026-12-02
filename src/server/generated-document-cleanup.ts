@@ -1,4 +1,4 @@
-import { and, eq, notExists, sql } from 'drizzle-orm'
+import { and, eq, ne, notExists, sql } from 'drizzle-orm'
 import { generatedDocuments, generatedDocumentWeldJoints } from '@/db/schema'
 import type { SystemDocumentSequenceTransaction } from './system-document-sequences'
 import { buildNumberArrayMatch } from './weld-request-utils'
@@ -25,6 +25,8 @@ export async function deleteEmptyGeneratedDocuments(
   if (documentIds.length === 0) return
   await tx.delete(generatedDocuments).where(and(
     buildNumberArrayMatch(generatedDocuments.id, documentIds),
+    // Historical manual journals retain their number and date when their last weld is removed.
+    ne(generatedDocuments.type, 'weldingJournal'),
     notExists(tx.select({ value: sql`1` }).from(generatedDocumentWeldJoints)
       .where(eq(generatedDocumentWeldJoints.documentId, generatedDocuments.id))),
   ))

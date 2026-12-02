@@ -22,7 +22,7 @@ for (const entry of ['history', 'generation'] as const) for (const action of ['c
   const expected = { id, line: 'OLD-LINE', jsrDocument: 'OLD-DOCUMENT',
     preHeatTreatmentControls: [expect.objectContaining({ conclusionName: 'OLD-VIK' })] }
   const read = () => entry === 'history' ? loadRemoteGeneratedDocumentRows(documentId)
-    : preview({ type: 'weldingJournal', documentLabel: 'ЖСР', projects: [project] }).then(result => result.rows)
+    : preview({ type: 'checklist', documentLabel: 'Чек-лист', projects: [project] }).then(result => result.rows)
   expect(await read()).toEqual([expect.objectContaining(expected)])
   const snapshot = await readAcrossCommittedWrite(read,
     sql => sql.includes(entry === 'history' ? 'from "generated_document_weld_joints"' : 'from "weld_joints"') && sql.includes('"connection_type"'),

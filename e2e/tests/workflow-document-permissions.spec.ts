@@ -176,24 +176,30 @@ for (const area of ['lnk', 'psto'] as const) test(`${area}: own-only editor read
   } finally { await cleanup(project, session) }
 })
 
+async function openDocumentEditor(session: Awaited<ReturnType<typeof login>>, document: Document) {
+  const { page } = session, { area } = document
+  await page.goto(`/${area}`)
+  await page.locator('header').getByRole('button', { name: 'Результат', exact: true }).click()
+  await page.getByRole('button', { name: area === 'lnk' ? 'Все результаты ЛНК' : 'История ПСТО и ТВМТ', exact: true }).click()
+  const dialog = page.getByRole('dialog').filter({ has: page.getByRole('tab', { name: 'Документы', exact: true }) })
+  await dialog.getByRole('tab', { name: 'Документы', exact: true }).click()
+  const pane = dialog.getByRole('tabpanel', { name: 'Документы', exact: true })
+  if (area === 'psto') await pane.getByRole('combobox', { name: 'Вид документа', exact: true }).selectOption('psto-results')
+  await pane.getByPlaceholder('Поиск документов').fill(document.reference.title)
+  await pane.getByRole('complementary').getByRole('button').filter({ hasText: document.reference.title }).click()
+  await expect(pane.getByRole('region', { name: 'Полный состав документа' })).toContainText('F3')
+  await expect(pane.getByRole('button', { name: 'Показать стык в журнале', exact: true })).toHaveCount(0)
+  await pane.getByRole('button', { name: 'Редактировать', exact: true }).click()
+  return pane
+}
+
 for (const area of ['lnk', 'psto'] as const) test(`${area}: own-only UI changes date and name without hidden-area false chronology or journal access`, async ({ browser, baseURL }) => {
   const project = `WORKFLOW-UI-${randomUUID()}`
   const documents = await seed(project), document = documents.find(doc => doc.key === area)!
   const session = await login(browser, baseURL!, area, 'edit')
   try {
     const { page } = session
-    await page.goto(`/${area}`)
-    await page.locator('header').getByRole('button', { name: 'Результат', exact: true }).click()
-    await page.getByRole('button', { name: area === 'lnk' ? 'Все результаты ЛНК' : 'История ПСТО и ТВМТ', exact: true }).click()
-    const dialog = page.getByRole('dialog').filter({ has: page.getByRole('tab', { name: 'Документы', exact: true }) })
-    await dialog.getByRole('tab', { name: 'Документы', exact: true }).click()
-    const pane = dialog.getByRole('tabpanel', { name: 'Документы', exact: true })
-    if (area === 'psto') await pane.getByRole('combobox', { name: 'Вид документа', exact: true }).selectOption('psto-results')
-    await pane.getByPlaceholder('Поиск документов').fill(document.reference.title)
-    await pane.getByRole('complementary').getByRole('button').filter({ hasText: document.reference.title }).click()
-    await expect(pane.getByRole('region', { name: 'Полный состав документа' })).toContainText('F3')
-    await expect(pane.getByRole('button', { name: 'Показать стык в журнале', exact: true })).toHaveCount(0)
-    await pane.getByRole('button', { name: 'Редактировать', exact: true }).click()
+    const pane = await openDocumentEditor(session, document)
     const nextDate = area === 'lnk' ? '2026-01-20' : '2026-01-11'
     await pane.getByLabel('Дата документа', { exact: true }).fill(nextDate)
     await pane.getByLabel('Название документа', { exact: true }).fill(`${document.reference.title}-UI`)
@@ -205,6 +211,42 @@ for (const area of ['lnk', 'psto'] as const) test(`${area}: own-only UI changes 
     expect(await withE2eDatabase(async db => (await db.query('select title,period_from::text from generated_documents where id=$1', [document.reference.documentId])).rows[0]))
       .toEqual({ title: `${document.reference.title}-UI`, period_from: nextDate })
   } finally { await cleanup(project, session) }
+})
+
+test('a document date draft survives a second operator renaming the same conclusion', async ({ browser, baseURL }) => {
+  const project = `WORKFLOW-SHARED-${randomUUID()}`
+  const documents = await seed(project), document = documents.find(doc => doc.key === 'lnk')!
+  const session = await login(browser, baseURL!, 'lnk', 'edit')
+  const peer = await login(browser, baseURL!, 'lnk', 'edit')
+  try {
+    const pane = await openDocumentEditor(session, document)
+    const date = pane.getByLabel('Дата документа', { exact: true })
+    const save = pane.getByRole('button', { name: 'Сохранить изменения документа', exact: true })
+    await date.fill('2026-01-20')
+    const context = await peer.call('getSystemDocumentDateContext', document.reference, 'GET')
+    expect(context.error).toBeUndefined()
+    const nextTitle = `${document.reference.title}-Проверено`
+    const renamed = await peer.call('changeSystemDocumentDate', {
+      reference: document.reference, nextDate: document.reference.date, nextTitle,
+      expectedVersions: context.result.rows.map((row: { id: number; rowVersion: string }) => ({ id: row.id, version: row.rowVersion })),
+    })
+    expect(renamed.error).toBeUndefined()
+    await pane.getByRole('button', { name: 'Обновить список', exact: true }).click()
+    await expect(pane.getByRole('heading', { name: nextTitle, exact: true })).toBeVisible()
+    await expect(date).toHaveValue('2026-01-20')
+    await expect(pane.getByLabel('Название документа', { exact: true })).toHaveValue(nextTitle)
+    await expect(save).toBeDisabled()
+    await pane.getByRole('button', { name: 'Повторить загрузку состава', exact: true }).click()
+    await save.click()
+    await session.page.getByRole('dialog', { name: 'Сохранить изменения документа', exact: true }).getByRole('button', { name: 'Сохранить изменения', exact: true }).click()
+    await expect.poll(() => withE2eDatabase(async db =>
+      (await db.query('select title,period_from::text from generated_documents where id=$1', [document.reference.documentId])).rows[0],
+    )).toEqual({ title: nextTitle, period_from: '2026-01-20' })
+  } finally {
+    await peer.context.close()
+    await withE2eDatabase(db => db.query('delete from auth_users where email=$1', [peer.email]))
+    await cleanup(project, session)
+  }
 })
 
 for (const action of ['view', 'delete'] as const) test(`${action}-only cannot use the working-document save API`, async ({ browser, baseURL }) => {

@@ -1,7 +1,7 @@
 // @vitest-environment node
 import { afterEach, beforeEach, expect, it, vi } from 'vitest'
 
-const mocks = vi.hoisted(() => ({ hook: vi.fn(), schedule: vi.fn(), stop: vi.fn(), prepare: vi.fn() }))
+const mocks = vi.hoisted(() => ({ hook: vi.fn(), schedule: vi.fn(), stop: vi.fn(), prepare: vi.fn(), journals: vi.fn() }))
 vi.mock('nitro', () => ({ definePlugin: (plugin: unknown) => plugin }))
 vi.mock('nitro/app', () => ({ useNitroHooks: () => ({ hook: mocks.hook }) }))
 vi.mock('./dispatcher-prewarm-schedule', () => ({
@@ -9,6 +9,7 @@ vi.mock('./dispatcher-prewarm-schedule', () => ({
   nextDispatcherPrewarmAt: () => new Date('2026-11-17T03:30:00Z'),
 }))
 vi.mock('./dispatcher-prewarm', () => ({ prepareDispatcherCalculation: mocks.prepare }))
+vi.mock('./line-welding-journals', () => ({ refreshScheduledLineWeldingJournals: mocks.journals }))
 import plugin from './dispatcher-prewarm-plugin'
 
 beforeEach(() => {
@@ -28,6 +29,7 @@ it.each([['development', '1'], ['test', '1'], ['production', undefined], ['produ
     plugin({} as Parameters<typeof plugin>[0])
     expect(mocks.schedule).not.toHaveBeenCalled()
     expect(mocks.prepare).not.toHaveBeenCalled()
+    expect(mocks.journals).not.toHaveBeenCalled()
     expect(mocks.hook).not.toHaveBeenCalled()
   },
 )
@@ -41,6 +43,7 @@ it('starts without database work or a maintenance token, then calls the protecte
   expect(mocks.prepare).not.toHaveBeenCalled()
   await mocks.schedule.mock.calls[0][0]()
   expect(mocks.prepare).toHaveBeenCalledExactlyOnceWith()
+  expect(mocks.journals).toHaveBeenCalledExactlyOnceWith()
   const close = mocks.hook.mock.calls.find(([name]) => name === 'close')![1]
   expect(process.once).toHaveBeenCalledWith('SIGTERM', close)
   expect(process.once).toHaveBeenCalledWith('SIGINT', close)
@@ -48,4 +51,13 @@ it('starts without database work or a maintenance token, then calls the protecte
   expect(mocks.stop).toHaveBeenCalledTimes(1)
   expect(process.off).toHaveBeenCalledWith('SIGTERM', close)
   expect(process.off).toHaveBeenCalledWith('SIGINT', close)
+})
+
+it('still reconciles journals when dispatcher preparation fails', async () => {
+  vi.stubEnv('NODE_ENV', 'production')
+  vi.stubEnv('DISPATCHER_PREWARM_ENABLED', '1')
+  mocks.prepare.mockRejectedValueOnce(new Error('dispatcher unavailable'))
+  plugin({} as Parameters<typeof plugin>[0])
+  await expect(mocks.schedule.mock.calls[0][0]()).rejects.toThrow('dispatcher unavailable')
+  expect(mocks.journals).toHaveBeenCalledOnce()
 })

@@ -53,7 +53,8 @@ export function makeUniqueDocumentNames(names: string[]) {
     if ((totals.get(key) ?? 0) < 2) return name
     if (hasDocumentSequenceNumberToken(name)) return name
 
-    const index = (indexes.get(key) ?? 0) + 1
+    let index = (indexes.get(key) ?? 0) + 1
+    while (totals.has(`${key} (${index})`)) index += 1
     indexes.set(key, index)
     return `${name} (${index})`
   })

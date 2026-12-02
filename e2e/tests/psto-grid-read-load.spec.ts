@@ -268,8 +268,15 @@ test('200k ПСТО: paged current-cycle filters and sorting retain raw facts an
     for (const read of metadataReads) {
       expect(read.sql).toMatch(/= any\(\$\d+::integer\[\]\)/)
       const arrays = read.parameters.filter(Array.isArray)
-      expect(arrays).toHaveLength(1)
-      expect([...(arrays[0] as number[])].sort((a, b) => a - b)).toEqual(ids)
+      // Stored document links and automatic line journals each limit their branch to this page.
+      if (read.table === 'generated_document_weld_joints') {
+        expect(read.sql).toMatch(/"generated_document_weld_joints"\."weld_joint_id" = any\(\$\d+::integer\[\]\)/)
+        expect(read.sql).toMatch(/"weld_joints"\."id" = any\(\$\d+::integer\[\]\)/)
+        expect(arrays).toHaveLength(2)
+      } else {
+        expect(arrays).toHaveLength(1)
+      }
+      for (const scope of arrays) expect([...(scope as number[])].sort((a, b) => a - b)).toEqual(ids)
     }
     const taskReads = statements.filter(statement => statement.table === 'dispatcher_row_tasks')
     expect(taskReads).toHaveLength(1)

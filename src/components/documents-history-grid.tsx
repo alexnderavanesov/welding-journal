@@ -64,6 +64,7 @@ export type DocumentsHistoryGridProps<T extends DocumentRow> = {
   onRowContextMenu: (document: T, position: Position) => void
   reportSource?: DocumentHistoryReportSource
   reportTitle?: string
+  beforeSearch?: ReactNode
   toolbarActions?: ReactNode
   sourceRevision?: string | number
   filterSourceRevision?: string | number
@@ -206,7 +207,11 @@ function DocumentGrid<T extends DocumentRow>(props: DocumentsHistoryGridProps<T>
     if (!navigation) return
     let previousHeight = 0
     const measure = () => {
-      const nextHeight = Math.ceil(navigation.getBoundingClientRect().height)
+      const height = Math.ceil(navigation.getBoundingClientRect().height)
+      // A navigation panel taller than the viewport must scroll away so the toolbar is reachable.
+      const oversized = height >= window.innerHeight
+      navigation.toggleAttribute('data-scroll-with-page', oversized)
+      const nextHeight = oversized ? 0 : height
       const frameTop = frame.current?.getBoundingClientRect().top
       if (previousHeight && frameTop != null && Math.abs(frameTop - previousHeight) <= 1 && previousHeight !== nextHeight) window.scrollBy({ top: previousHeight - nextHeight, behavior: 'instant' })
       previousHeight = nextHeight; setNavigationHeight(nextHeight)
@@ -214,13 +219,18 @@ function DocumentGrid<T extends DocumentRow>(props: DocumentsHistoryGridProps<T>
     measure()
     const observer = new ResizeObserver(measure); observer.observe(navigation)
     window.addEventListener('resize', measure)
-    return () => { observer.disconnect(); window.removeEventListener('resize', measure) }
+    return () => { observer.disconnect(); window.removeEventListener('resize', measure); navigation.removeAttribute('data-scroll-with-page') }
   }, [])
   const groupMotion = useJournalGroupMotion(frame, true, positionScope)
   const focus = useDocumentGridFocus(api, frame)
   const prepared = useRef<{ generation: number; request: DocumentHistoryGridRequest; result: DocumentHistoryGridResult<T> } | null>(null)
   const datasourceStarted = useRef(false)
   const requests = useRef(new Map<string, Promise<DocumentHistoryGridResult<T>>>())
+  const readBlock = useCallback((request: DocumentHistoryGridRequest) => {
+    const { viewId, selectedDocuments, loadRows } = current.current
+    return loadRows(viewId === 'generated:weldingJournal' && selectedDocuments.length && !request.startRow && !request.groupKeys.length
+      ? { ...request, selectedIds: selectedDocuments.map(doc => doc.id) } : request)
+  }, [])
   const fetchRows = useCallback((request: DocumentHistoryGridRequest) => {
     const generation = requestGeneration.current, key = JSON.stringify([generation, request.startRow, request.endRow, request.rowGroupCols, request.groupKeys, request.sortModel, request.search, request.selectedIds, request.revision])
     const existing = requests.current.get(key)
@@ -232,8 +242,14 @@ function DocumentGrid<T extends DocumentRow>(props: DocumentsHistoryGridProps<T>
     const preparedMatches = ready?.generation === generation && blockIdentity(ready.request) === blockIdentity(request)
       && (request.revision === undefined || request.revision === ready.result.revision)
     if (preparedMatches) prepared.current = null
-    const promise = (preparedMatches ? Promise.resolve(ready!.result) : current.current.loadRows(request)).then(result => {
+    const promise = (preparedMatches ? Promise.resolve(ready!.result) : readBlock(request)).then(result => {
       if (!mounted.current || generation !== requestGeneration.current) throw new Error('Stale grid request')
+      if (result.unavailableSelectedIds?.length) {
+        const unavailable = new Set<string | number>(result.unavailableSelectedIds)
+        const selected = current.current.selectedDocuments
+        const available = selected.filter(doc => !unavailable.has(doc.id))
+        if (available.length !== selected.length) current.current.onSelectionChange(available)
+      }
       fullQuery.accept(result, request.groupKeys)
       setResolvedIdentity(identityRef.current)
       setTotal(result.total); current.current.onTotalChange?.(result.total)
@@ -249,7 +265,7 @@ function DocumentGrid<T extends DocumentRow>(props: DocumentsHistoryGridProps<T>
     })
     requests.current.set(key, promise)
     return promise
-  }, [])
+  }, [readBlock])
   const rowId = useCallback((row: Row) => isGroup(row) ? row.id : `document:${current.current.getRowId?.(row) ?? row.id}`, [])
   const loadPositionBlock = useCallback(async (route: string[], startRow: number) => {
     const generation = requestGeneration.current
@@ -392,7 +408,7 @@ function DocumentGrid<T extends DocumentRow>(props: DocumentsHistoryGridProps<T>
     // Keep the current rows until the first replacement block is ready. The
     // old rows are inert while their filter identity differs from the toolbar.
     setLoading(true); setError('')
-    void current.current.loadRows(request).then(result => {
+    void readBlock(request).then(result => {
       if (!mounted.current || generation !== requestGeneration.current || api.isDestroyed()) return
       prepared.current = { generation, request, result }
       const currentSort = api.getColumnState().filter(column => column.sort).sort((a, b) => (a.sortIndex ?? 0) - (b.sortIndex ?? 0)).map(column => ({ colId: column.colId, sort: column.sort! }))
@@ -410,7 +426,7 @@ function DocumentGrid<T extends DocumentRow>(props: DocumentsHistoryGridProps<T>
     }).catch(failure => {
       if (mounted.current && generation === requestGeneration.current) { setError(documentGridErrorMessage(failure)); setLoading(false) }
     })
-  }, [api, identity, positionScope, filterModel, resultMotion.cancel])
+  }, [api, identity, positionScope, filterModel, resultMotion.cancel, readBlock])
 
   const defaultColDef = useMemo<ColDef<Row>>(() => ({ loadingCellRenderer: JournalLoadingCell, sortable: true, resizable: true, suppressHeaderMenuButton: true, suppressMovable: false, lockPinned: true, wrapHeaderText: true }), [])
   const columnDefs = useMemo<ColDef<Row>[]>(() => [
@@ -606,6 +622,7 @@ function DocumentGrid<T extends DocumentRow>(props: DocumentsHistoryGridProps<T>
           return true
         }}
         onApplyView={applyView} onDeleteView={id => saveSettings({ ...settingsRef.current, views: settingsRef.current.views.filter(item => item.id !== id) })}
+        beforeSearch={props.beforeSearch}
         search={searchText} onSearchChange={setSearchText}
         groupingControls={<JournalGroupingControls scope="documents" groups={groupings.map(group => ({ id: group.colId, label: props.columns.find(column => column.key === group.colId)?.label ?? group.colId }))}
           onChange={ids => api?.setRowGroupColumns(ids)} />}

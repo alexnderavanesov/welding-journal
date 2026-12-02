@@ -50,7 +50,8 @@ for (const edition of editions) {
     const documents = (await db.query(`select d.type,d.title,d.row_count,
       array_agg(r.weld_joint_id order by r.weld_joint_id) members from generated_documents d
       join generated_document_weld_joints r on r.document_id=d.id
-      where (d.type='weldingJournal' and (d.title like 'AGS-JSR2-9001%' or d.title like 'AGS-AUDIT-%'))
+      where (d.type='weldingJournal' and d.title like 'AGS-JSR2-9001%')
+        or (d.type='checklist' and d.title like 'AGS-AUDIT-%')
         or (d.type='system:lnkRequest' and d.title='AGS-NK-9001')
       group by d.id order by d.type,d.title`)).rows
     assert.equal(documents.filter(d=>d.title.startsWith('AGS-JSR2-9001')).length,11)

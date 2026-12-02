@@ -97,10 +97,6 @@ export function useManagedLnkResultActions({
     setManagedLnkResultChangeHint(null)
   }
 
-  function changeManagedLnkConclusionDraft(changeKey: string, value: string) {
-    setManagedLnkConclusionDrafts((current) => ({ ...current, [changeKey]: value }))
-  }
-
   function renameManagedLnkConclusionForRow(
     row: RowWithId,
     methodKey: WeldFieldKey,
@@ -187,7 +183,6 @@ export function useManagedLnkResultActions({
   return {
     allManagedLnkPendingResultRows,
     isConfirmingResultChanges,
-    changeManagedLnkConclusionDraft,
     changeManagedLnkResultMethod,
     clearLnkResult,
     closeLnkResultManager,

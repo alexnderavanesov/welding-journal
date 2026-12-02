@@ -178,8 +178,10 @@ test('200k: exact off-page IDs retain versions and relations with constant SQL a
         expect(reads[0]!.rows, `${table}: database rows, before application filtering`).toBe(expectedRows)
         expect(reads[0]!.sql).toMatch(/= any\(\$\d+::integer\[\]\)/)
         const arrays = reads[0]!.parameters.filter(Array.isArray)
-        expect(arrays).toHaveLength(1)
-        expect([...(arrays[0] as number[])].sort((a, b) => a - b)).toEqual([...ids].sort((a, b) => a - b))
+        // The two document sources must both use just the requested off-page joints.
+        expect(arrays).toHaveLength(table === 'generated_document_weld_joints' ? 2 : 1)
+        const expectedIds = [...ids].sort((a, b) => a - b)
+        for (const scope of arrays) expect([...(scope as number[])].sort((a, b) => a - b)).toEqual(expectedIds)
         expect(reads[0]!.parameters.length).toBeLessThanOrEqual(4)
       }
       // The one document covers 200k joints; its grouped query must carry only

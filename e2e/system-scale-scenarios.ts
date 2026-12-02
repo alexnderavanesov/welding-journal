@@ -86,7 +86,7 @@ export async function addSystemScaleScenarios(count: number, schemes: string) {
       diameter_from,diameter_to,thickness_from,thickness_to,psto) values('AGS ТК 108',array['РД'],'С17',array['М01'],50,300,1,20,'any') returning id,name`)).rows[0]
     await db.query('insert into technology_card_names(name,technology_card_id) values($1,$2)', [card.name,card.id])
     await db.query(`insert into document_templates(id,blob_key,file_name,file_type,file_size,metadata,constructor_config)
-      values('weldingJournal',$1,'AGS-500k.xlsx','xlsx',$2,$3,$4)`, [templateKey, xlsx.byteLength,
+      select id,$1,'AGS-500k.xlsx','xlsx',$2,$3,$4 from unnest(array['weldingJournal','checklist']) as id`, [templateKey, xlsx.byteLength,
       JSON.stringify({ sheetNames: ['Бланк'], fields: [], markerCount: 0, locations: [], warnings: [] }),
       JSON.stringify({ version: 1, sheetName: 'Бланк', repeatRow: 2,
         bindings: [{ cell: 'A2', mode: 'row', field: 'joint' }, { cell: 'B2', mode: 'row', field: 'line' }] })])
@@ -145,16 +145,16 @@ async function addScaleWorkflowCandidates(db: Client) {
   const rows = (await db.query(`select id,joint,line_program_id from weld_joints where project_title=$1 and line='AGS-L-00001' order by id limit 30`, [AG_GRID_SCALE_PROJECT])).rows
   assert.equal(rows.length,30)
   const forming = rows.slice(2,6)
-  // Both JSR documents retain their original row count, project, date range,
+  // The checklist retains its original row count, project, date range,
   // actual members and line. The replacements are welded on the same date
   // (the synthetic weld date has a 20-day period).
   for (const [index,row] of forming.entries()) {
     assert.equal((await db.query(`update generated_document_weld_joints r set weld_joint_id=$2 from generated_documents d
-      where r.document_id=d.id and d.type='weldingJournal' and r.weld_joint_id=$1`, [row.id,rows[22+index].id])).rowCount,2)
+      where r.document_id=d.id and d.type='checklist' and r.weld_joint_id=$1`, [row.id,rows[22+index].id])).rowCount,1)
   }
   const eligibleIds = forming.map(row=>row.id)
   assert.equal((await db.query(`select 1 from generated_document_weld_joints r join generated_documents d on d.id=r.document_id
-    where r.weld_joint_id=any($1::int[]) and d.type='weldingJournal'`, [eligibleIds])).rowCount,0)
+    where r.weld_joint_id=any($1::int[]) and d.type='checklist'`, [eligibleIds])).rowCount,0)
   // Extra assigned PVK with no result/requests leaves ordinary and pre-TO
   // selections meaningful without inventing historical document positions.
   assert.equal((await db.query(`update weld_joints set has_pvk='дополнительный',pvk_control_basis='ТР АГС'

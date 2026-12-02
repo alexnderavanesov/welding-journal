@@ -9,7 +9,7 @@ import { useConfirmAction } from '@/lib/confirm-action-context'
 import { useWorkflowFormGuard } from '@/lib/use-workflow-draft-navigation'
 import { formatCustomDocumentName } from '@/lib/report-request-naming'
 import { formatDisplayDate, getDateInputValidationReason } from '@/lib/date-format'
-import { documentContextKey, effectiveDocumentReference, useSystemDocumentContext } from '@/lib/use-system-document-context'
+import { documentContextKey, effectiveDocumentReference, sameDocumentMembers, useSystemDocumentContext } from '@/lib/use-system-document-context'
 import {
   buildSystemDocumentDateChangePlan,
 } from '@/lib/system-document-date-change'
@@ -84,23 +84,32 @@ export function SystemDocumentDateEditor({
   )
   const referenceKey = documentContextKey(effectiveReference)[1]
   const dateInputRef = useRef<HTMLInputElement>(null)
-  const [nextDate, setNextDate] = useState(effectiveReference.date)
-  const [nextTitle, setNextTitle] = useState(effectiveReference.title)
   const [serverError, setServerError] = useState<string | null>(null)
   const saveInProgress = useRef(false)
   const [saving, setSaving] = useState(false)
   const rowsQuery = useSystemDocumentContext(effectiveReference)
-
-  useEffect(() => {
-    setNextDate(effectiveReference.date)
-    setNextTitle(effectiveReference.title)
-    setServerError(null)
-  }, [effectiveReference.date, effectiveReference.title, referenceKey])
-
+  const [draft, setDraft] = useState<{
+    title?: string; date?: string; key: string; data: typeof rowsQuery.data
+  } | null>(null)
+  useEffect(() => { setServerError(null) }, [referenceKey])
+  const nextTitle = draft?.title ?? effectiveReference.title
+  const nextDate = draft?.date ?? effectiveReference.date
   const targetDate = nextDate
   const normalizedTitle = formatCustomDocumentName(nextTitle)
   const hasChanges = (normalizedTitle !== effectiveReference.title) ||
     (nextDate !== effectiveReference.date)
+  const originalContext = draft?.data
+  const membersChanged = useMemo(() => originalContext && rowsQuery.data && !sameDocumentMembers(originalContext, rowsQuery.data),
+    [originalContext, rowsQuery.data])
+  const contextChanged = hasChanges && draft && (draft.key !== referenceKey || !originalContext || membersChanged)
+  function editRequisite(field: 'title' | 'date', value: string) {
+    setServerError(null)
+    setDraft(current => {
+      const next = { ...(current ?? { key: referenceKey, data: rowsQuery.data }), [field]: value }
+      if (value === effectiveReference[field]) delete next[field]
+      return next.title === undefined && next.date === undefined ? null : next
+    })
+  }
   useWorkflowFormGuard(hasChanges, saving)
   const dateReason = getDateInputValidationReason(targetDate, label)
   const nameReason = !normalizedTitle ? 'Укажите наименование документа' : null
@@ -128,7 +137,9 @@ export function SystemDocumentDateEditor({
         settings: saveCheckSettings,
       })
     : { message: null, actions: [] }, [preview, rowsQuery.data, saveCheckSettings, effectiveReference.date])
-  const blockReason = permissionReason || dateReason || nameReason || chronology.message || preparation.error || serverError ||
+  const blockReason = permissionReason || dateReason || nameReason || serverError ||
+    (contextChanged ? 'Позиции документа изменились во время редактирования. Повторите загрузку состава и проверьте изменения.' : null) ||
+    chronology.message || preparation.error ||
     (rowsQuery.isError ? 'Не удалось загрузить полный состав документа. Повторите загрузку.' : null) ||
     (disabled ? disabledReason || 'Дождитесь завершения текущего действия.' : null)
 
@@ -146,8 +157,7 @@ export function SystemDocumentDateEditor({
     onSuccess: async (result, request) => {
       if (!result) return
       setServerError(null)
-      setNextDate(result.nextDate)
-      setNextTitle(result.nextTitle)
+      setDraft(null)
       scheduleWeldDataRefresh(
         queryClient,
         { upsertRows: result.rows },
@@ -231,16 +241,13 @@ export function SystemDocumentDateEditor({
             value={nextDate}
             autoFocus={autoFocus}
             disabled={disabled || !editAllowed || saving || rowsQuery.isLoading}
-            onChange={(event) => {
-              setNextDate(event.target.value)
-              setServerError(null)
-            }}
+            onChange={(event) => editRequisite('date', event.target.value)}
           />
         </label>
         <label className="min-w-44 flex-[2] space-y-1.5 text-xs font-medium text-slate-600">
           <span>{nameLabel}</span>
           <Input value={nextTitle} disabled={disabled || !editAllowed || saving || rowsQuery.isLoading || Boolean(nameReadOnlyReason)}
-            onChange={(event) => { setNextTitle(event.target.value); setServerError(null) }} />
+            onChange={(event) => editRequisite('title', event.target.value)} />
         </label>
       </div>
       {nameReadOnlyReason ? <p className="text-xs text-slate-500">{nameReadOnlyReason}</p> : null}
@@ -265,9 +272,15 @@ export function SystemDocumentDateEditor({
           Состав документа и результаты не изменятся.
         </p>
       ) : null}
-      {rowsQuery.isError || preparation.error || serverError ? <Button type="button" size="sm" variant="outline"
+      {rowsQuery.isError || preparation.error || serverError || contextChanged ? <Button type="button" size="sm" variant="outline"
         disabled={rowsQuery.isFetching || saving}
-        onClick={() => { setServerError(null); void rowsQuery.refetch() }}>Повторить загрузку состава</Button> : null}
+        onClick={async () => {
+          const result = await rowsQuery.refetch()
+          if (result.isSuccess) {
+            setServerError(null)
+            setDraft(current => current ? { ...current, key: referenceKey, data: result.data } : null)
+          }
+        }}>Повторить загрузку состава</Button> : null}
       {blockReason ? (
         <BlockedActionHint
           reason={`Сохранение заблокировано: ${blockReason}`}

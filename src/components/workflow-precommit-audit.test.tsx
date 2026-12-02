@@ -350,17 +350,18 @@ describe('staged result editor presentation', () => {
     domain: 'primary' | 'preTO'; onSave: () => void; onClose: () => void; onCorrect: (...args: unknown[]) => void
   }) {
     const [primary, setPrimary] = useState<Record<string, string | null>>({})
+    const [conclusions, setConclusions] = useState<Parameters<typeof LnkResultManagerDialog>[0]['conclusionDrafts']>({})
     const [pre, setPre] = useState<Record<string, PreHeatTreatmentResultEditDraft | null>>({})
     const [methodKey, setMethodKey] = useState<WeldFieldKey | ''>('')
     const entries = rows.map(row => ({ row, method, changeKey: `${row.id}:${method.requestKey}` }))
     const common = { rows, onClose, onOpenJournalRows: vi.fn(), onOpenDocument: vi.fn(), onCopyDocumentName: vi.fn(), canOpenDocument: () => true }
     return domain === 'primary' ? <LnkResultManagerDialog {...common}
       methods={[...LNK_METHODS]} entries={entries.filter(entry => !methodKey || entry.method.requestKey === methodKey)} pendingEntries={[]}
-      isContextReady methodKey={methodKey} initialEntryKey="1:vikRequest" conclusionDrafts={{}}
+      isContextReady methodKey={methodKey} initialEntryKey="1:vikRequest" conclusionDrafts={conclusions}
       pendingResultChanges={primary} changeHint={null}
       isResultReplacementPending={false} isConclusionCorrectionPending={false}
       onOpenAddResult={vi.fn()} onOpenRows={vi.fn()} onMethodChange={setMethodKey}
-      onConclusionDraftChange={vi.fn()} onRenameConclusion={onCorrect}
+      setConclusionDrafts={setConclusions} onRenameConclusion={onCorrect}
       onReplaceResult={(row, key, value) => setPrimary(current => ({ ...current, [`${row.id}:${key}`]: value }))}
       onClearResult={(row, key) => setPrimary(current => ({ ...current, [`${row.id}:${key}`]: null }))}
       onResetPendingChanges={() => setPrimary({})} onSaveChanges={onSave}

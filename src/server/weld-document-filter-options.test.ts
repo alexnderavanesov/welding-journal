@@ -55,6 +55,7 @@ describe('generated-document report filters', () => {
   })
 
   for (const fieldKey of Object.keys(GENERATED_DOCUMENT_FIELD_TYPES) as WeldFieldKey[]) {
+    if (fieldKey === 'jsrDocument') continue
     it(`${fieldKey}: uses SQL document relations for filtering, including empty and multiple choices`, () => {
       const columnFilters = { [fieldKey]: buildWeldColumnValueFilter(['Заключение №1', '']) }
       expect(canPaginateReportSource(columnFilters)).toBe(true)
@@ -92,4 +93,26 @@ describe('generated-document report filters', () => {
       })
     }
   }
+
+  it.each(['weldingJournal', 'lnk', 'heatTreatment'] as const)('%s counts the current ЖСР and empty values in one query', async report => {
+    mocks.query.mockResolvedValueOnce({ rows: [['Линия A', 3], ['', 7]] })
+    const options = await listColumnFilterOptions(normalizeWeldColumnFilterOptionsRequest({
+      report, fieldKey: 'jsrDocument', columnFilters: { projectTitle: '=Объект', jsrDocument: '=Исключить свой фильтр' },
+    }))
+    expect(options).toEqual([{ value: '', label: '(пусто)', count: 7 }, { value: 'Линия A', label: 'Линия A', count: 3 }])
+    expect(mocks.query).toHaveBeenCalledTimes(1)
+    const [config, params] = mocks.query.mock.calls[0]
+    expect(params).toContain('Объект')
+    expect(params).not.toContain('Исключить свой фильтр')
+    const filter = new PgDialect().sqlToQuery(buildReportSourceWhere({
+      columnFilters: { jsrDocument: buildWeldColumnValueFilter(['Линия A', '']) },
+    })!)
+    expect(filter.params).toContainEqual(['Линия A', ''])
+    for (const query of [filter.sql, config.text]) {
+      expect(query).toContain('"journal_line"')
+      expect(query).toContain('legacy_jsr.title')
+      expect(query).toContain('goodOnly')
+      expect(query).toContain('"duplicate_controls"')
+    }
+  })
 })

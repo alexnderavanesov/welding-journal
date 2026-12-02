@@ -76,10 +76,13 @@ export function normalizeDlsPermit(permit: Partial<WelderStampDlsPermit>): Welde
 }
 
 export function getAllWelderStampNaksPermits(record: WelderStampRecord): WelderStampNaksPermit[] {
-  const normalizedPermits = (record.naksPermits ?? []).map(normalizeNaksPermit).filter(hasMeaningfulNaksPermit)
+  const normalizedPermits = (record.naksPermits ?? []).map((permit, index) =>
+    normalizeNaksPermit(String(permit.id ?? '').trim() ? permit : { ...permit, id: `legacy-naks-${record.id}-${index}` }),
+  ).filter(hasMeaningfulNaksPermit)
   if (normalizedPermits.length > 0) return normalizedPermits
 
   const legacyPermit = normalizeNaksPermit({
+    id: `legacy-naks-${record.id}`,
     weldType: record.weldType,
     materialGroups: record.materialGroups,
     diameterFrom: record.diameterFrom,
@@ -105,7 +108,9 @@ export function getArchivedWelderStampNaksPermits(record: WelderStampRecord): We
 }
 
 export function getAllWelderStampDlsPermits(record: WelderStampRecord): WelderStampDlsPermit[] {
-  return (record.dlsPermits ?? []).map(normalizeDlsPermit).filter(hasMeaningfulDlsPermit)
+  return (record.dlsPermits ?? []).map((permit, index) =>
+    normalizeDlsPermit(String(permit.id ?? '').trim() ? permit : { ...permit, id: `legacy-dls-${record.id}-${index}` }),
+  ).filter(hasMeaningfulDlsPermit)
 }
 
 export function getWelderStampDlsPermits(record: WelderStampRecord): WelderStampDlsPermit[] {

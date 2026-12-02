@@ -10,13 +10,8 @@ import type {
 const WDI_DIAMETER = sql.raw('"current_wdi_dimensions"."diameter"')
 const WDI_THICKNESS = sql.raw('"current_wdi_dimensions"."thickness"')
 
-export function buildAcceptedWdiTotalQuery(
-  where: SQL | undefined,
-  settings: OtherSettings,
-) {
-  const acceptedWhere = sql`
-    (${where ?? sql`true`})
-    and lower(btrim(coalesce(${weldJoints.finalStatus}, ''))) = 'годен'
+export function buildGoodWeldWhere() {
+  return sql`lower(btrim(coalesce(${weldJoints.finalStatus}, ''))) = 'годен'
     and not exists (
       select 1
       from ${duplicateControls}
@@ -24,7 +19,13 @@ export function buildAcceptedWdiTotalQuery(
         and lower(btrim(coalesce(${duplicateControls.result}, ''))) in ('ремонт', 'вырез')
     )
   `
+}
 
+export function buildAcceptedWdiTotalQuery(
+  where: SQL | undefined,
+  settings: OtherSettings,
+) {
+  const acceptedWhere = sql`(${where ?? sql`true`}) and ${buildGoodWeldWhere()}`
   if (settings.wdiCalculationMode === 'manual' || !settings.wdiTable && settings.wdiCalculationMode === 'table') {
     return sql`
       select coalesce(sum(coalesce(${weldJoints.wdi}, 0)), 0)::text as "total"

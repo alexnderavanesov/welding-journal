@@ -1563,7 +1563,7 @@ function DataSettingsPanel({
     savingRef.current = true
     setSaving(true)
     try {
-      const saved = await runProtectedSettingsChange(() => saveDataListSettingsAndWait(next))
+      const saved = await runProtectedSettingsChange(() => saveDataListSettingsAndWait(next, settings))
       if (saved) setMessage(success)
       return saved
     } catch (error) {
@@ -2329,8 +2329,9 @@ function DocumentTemplatesSettings({ runProtectedSettingsChange }: { runProtecte
       title: 'Обнулить счетчик документов?',
       itemName: `${activeTemplate.label}${supportsDocumentNumberStages(activeTemplateId) ? ` · ${stage === 'main' ? 'Основной этап' : 'До ТО'}` : ''}`,
       description: 'Подбор номера следующего нового документа начнётся с 001. Другие счётчики не изменятся.',
-      warning:
-        isSystemDocument
+      warning: activeTemplateId === 'weldingJournal'
+        ? 'Новый ЖСР получит первый свободный номер начиная с 001. Номера существующих линий зарезервированы, в том числе у линий, временно скрытых из реестра.'
+        : isSystemDocument
           ? 'Имена уже созданных заявок и заключений не изменятся. Если сочетание системного имени и даты уже занято, система пропустит такой номер, чтобы не объединить разные документы.'
           : 'Номера уже сформированных документов не изменятся. Поэтому после обнуления в истории могут появиться документы с одинаковыми порядковыми номерами.',
       confirmLabel: 'Обнулить счетчик',
@@ -2725,6 +2726,7 @@ function DocumentTemplatesSettings({ runProtectedSettingsChange }: { runProtecte
                       <span className="font-semibold text-slate-800">{nextDocumentNumber ?? '…'}</span>.</>}
                       {isSystemDocumentTemplateId(activeTemplateId)
                         ? ' Пользовательское имя и изменение состава существующего документа счетчик не расходуют. При приведении пользовательского имени к системному выделяется следующий номер.'
+                        : activeTemplateId === 'weldingJournal' ? ' Номер сохраняется за линией, в том числе пока у неё нет подходящих стыков.'
                         : ' Повторное формирование существующего документа сохраняет его номер.'}
                     </p>
                   </div>
@@ -2753,6 +2755,7 @@ function DocumentTemplatesSettings({ runProtectedSettingsChange }: { runProtecte
             ) : null}
             {isManualGeneratedDocumentType(activeTemplateId) ? (
               <WeldingJournalTemplateOptionsPanel
+                showSplitMode={activeTemplateId !== 'weldingJournal'}
                 disabled={!activeUpload || !can('templates.edit') || savingOptions}
                 documentLabel={activeTemplate.label}
                 options={documentOptions}
@@ -3011,6 +3014,7 @@ function formatTemplateOffset(value: number) {
 }
 
 function WeldingJournalTemplateOptionsPanel({
+  showSplitMode,
   disabled,
   documentLabel,
   options,
@@ -3018,6 +3022,7 @@ function WeldingJournalTemplateOptionsPanel({
 }: {
   disabled: boolean
   documentLabel: string
+  showSplitMode: boolean
   options: WeldingJournalTemplateOptions
   onChange: (
     optionKey: keyof WeldingJournalTemplateOptions,
@@ -3053,7 +3058,7 @@ function WeldingJournalTemplateOptionsPanel({
           onChange={(checked) => onChange('actualOnly', checked)}
         />
       </div>
-      <div className={`mt-3 flex flex-col gap-3 rounded-md border px-3 py-3 sm:flex-row sm:items-center sm:justify-between ${
+      {showSplitMode ? <div className={`mt-3 flex flex-col gap-3 rounded-md border px-3 py-3 sm:flex-row sm:items-center sm:justify-between ${
         disabled ? 'border-slate-200 bg-slate-50' : 'border-sky-100 bg-sky-50/50'
       }`}>
         <div className="min-w-0">
@@ -3075,7 +3080,7 @@ function WeldingJournalTemplateOptionsPanel({
             ))}
           </Select>
         </label>
-      </div>
+      </div> : null}
       {disabled ? <div className="mt-2 text-xs text-slate-500">Загрузите шаблон, чтобы сохранить эти настройки.</div> : null}
     </div>
   )

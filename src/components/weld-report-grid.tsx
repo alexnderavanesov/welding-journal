@@ -717,7 +717,7 @@ function ReportGrid(props: WeldReportGridProps) {
         }}>
         <AgGridReact<WeldRow>
           {...(report === 'weldingJournal' ? { readOnlyEdit: true, stopEditingWhenCellsLoseFocus: true, suppressStartEditOnTab: true,
-            onCellEditRequest: inlineEdit.edit, onCellEditingStarted: inlineEdit.dismiss } : {})}
+            onCellEditRequest: inlineEdit.edit, onCellEditingStarted: inlineEdit.startEdit } : {})}
           initialState={groupSession.initialState}
           onGridPreDestroyed={event => groupSession.capture(event.api)}
           postProcessPopup={positionGridPopup}

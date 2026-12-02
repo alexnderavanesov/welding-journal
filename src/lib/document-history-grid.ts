@@ -35,6 +35,8 @@ export type DocumentHistoryGridResult<T> = {
   /** All documents matching the filters/search, independent of the expanded route. */
   total: number
   matchingSelectedIds?: Array<string | number>
+  /** Unavailable in the whole registry, including documents outside the active filters. */
+  unavailableSelectedIds?: number[]
   ids?: Array<string | number>
   selectedCount?: number
   revision?: string

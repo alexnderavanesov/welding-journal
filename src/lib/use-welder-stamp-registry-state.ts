@@ -1,3 +1,4 @@
+import { deepEqual } from '@tanstack/react-router'
 import { useMemo, useState, useEffect, useRef } from 'react'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import {
@@ -43,28 +44,24 @@ export function useWelderStampRegistryState({ enabled = true, setMessage }: Weld
   const queryClient = useQueryClient()
   const confirmAction = useConfirmAction()
   const saveCheckSettings = useSaveCheckSettings()
-  const [welderStamps, setWelderStamps] = useState<WelderStampRecord[]>([])
+  const [{ stamps: welderStamps, suspensions: welderStampSuspensions, revision }, setRegistry] =
+    useState<WelderStampRegistrySnapshot>({ stamps: [], suspensions: [], revision: '' })
   const [welderStampDraft, setWelderStampDraft] = useState<WelderStampRecord>(() => createEmptyWelderStampDraft())
-  const [editingWelderStampId, setEditingWelderStampId] = useState<number | null>(null)
+  const [stampDraftSource, setStampDraftSource] = useState<{ record?: WelderStampRecord; relatedNaks?: WelderStampRecord } | null>(null)
+  const editingWelderStampId = stampDraftSource?.record?.id ?? null
   const [welderStampSearch, setWelderStampSearch] = useState('')
   const [welderStampFilters, setWelderStampFilters] = useState<WelderStampFilters>(() => createEmptyWelderStampFilters())
-  const [welderStampSuspensions, setWelderStampSuspensions] = useState<WelderStampSuspensionRecord[]>([])
+  const [originalSuspension, setOriginalSuspension] = useState<WelderStampSuspensionRecord | null>(null)
   const [welderStampSuspensionDraft, setWelderStampSuspensionDraft] = useState<WelderStampSuspensionRecord>(() =>
     createEmptyWelderStampSuspensionDraft(),
   )
-  const registryRevisionRef = useRef('')
   const registrySavePendingRef = useRef(false)
+  const attemptedCreateIds = useRef<{ stamp?: number; suspension?: number }>({})
   const restoredRegistryRef = useRef<{ error: unknown; snapshot: WelderStampRegistrySnapshot } | null>(null)
 
   const applyRegistrySnapshot = (snapshot: WelderStampRegistrySnapshot) => {
-    const normalizedStamps = normalizeWelderStampRecordsForRegistry(snapshot.stamps)
-    setWelderStamps(normalizedStamps)
-    setWelderStampSuspensions(snapshot.suspensions)
-    registryRevisionRef.current = snapshot.revision
-    queryClient.setQueryData(WELDER_STAMP_REGISTRY_QUERY_KEY, {
-      ...snapshot,
-      stamps: normalizedStamps,
-    })
+    setRegistry({ ...snapshot, stamps: normalizeWelderStampRecordsForRegistry(snapshot.stamps) })
+    queryClient.setQueryData(WELDER_STAMP_REGISTRY_QUERY_KEY, snapshot)
   }
 
   const restoreCurrentRegistrySnapshot = async (error: unknown) => {
@@ -96,10 +93,8 @@ export function useWelderStampRegistryState({ enabled = true, setMessage }: Weld
   })
 
   const welderStampsMutation = useMutation({
-    mutationFn: async (records: WelderStampRecord[]) => {
-      const expectedRevision = requireLoadedRegistryRevision(registryRevisionRef.current)
-      return saveWelderStampRecords({ data: { records, expectedRevision } })
-    },
+    mutationFn: ({ records, expectedRevision }: { records: WelderStampRecord[]; expectedRevision: string }) =>
+      saveWelderStampRecords({ data: { records, expectedRevision: requireLoadedRegistryRevision(expectedRevision) } }),
     onSuccess: async (snapshot) => {
       applyRegistrySnapshot(snapshot)
       await Promise.all([
@@ -113,10 +108,8 @@ export function useWelderStampRegistryState({ enabled = true, setMessage }: Weld
   })
 
   const welderStampSuspensionsMutation = useMutation({
-    mutationFn: async (records: WelderStampSuspensionRecord[]) => {
-      const expectedRevision = requireLoadedRegistryRevision(registryRevisionRef.current)
-      return saveWelderStampSuspensionRecords({ data: { records, expectedRevision } })
-    },
+    mutationFn: ({ records, expectedRevision }: { records: WelderStampSuspensionRecord[]; expectedRevision: string }) =>
+      saveWelderStampSuspensionRecords({ data: { records, expectedRevision: requireLoadedRegistryRevision(expectedRevision) } }),
     onSuccess: async (snapshot) => {
       applyRegistrySnapshot(snapshot)
       await Promise.all([
@@ -155,69 +148,97 @@ export function useWelderStampRegistryState({ enabled = true, setMessage }: Weld
   const archivedWelderStamps = useMemo(() => filteredWelderStamps.filter((record) => record.archived), [filteredWelderStamps])
 
   function updateWelderStampDraft<K extends keyof WelderStampRecord>(field: K, value: WelderStampRecord[K]) {
-    setWelderStampDraft((current) => ({ ...current, [field]: field === 'naksStamp' ? normalizeNaksStamp(String(value ?? '')) : value }))
+    if (field === 'naksStamp') {
+      const naksStamp = normalizeNaksStamp(String(value ?? ''))
+      if (naksStamp !== welderStampDraft.naksStamp) {
+        const relatedNaks = welderStamps.find(record => record.naksStamp === naksStamp)
+        setStampDraftSource(current => ({ ...current, relatedNaks }))
+      }
+      setWelderStampDraft(current => ({ ...current, naksStamp }))
+    } else {
+      setWelderStampDraft(current => ({ ...current, [field]: value }))
+    }
   }
 
   function resetWelderStampForm() {
+    delete attemptedCreateIds.current.stamp
     setWelderStampDraft(createEmptyWelderStampDraft())
-    setEditingWelderStampId(null)
+    setStampDraftSource(null)
   }
 
-  function persistWelderStampRecords(nextRecords: WelderStampRecord[]) {
-    setWelderStamps(nextRecords)
-    welderStampsMutation.mutate(nextRecords)
-  }
-
-  function persistWelderStampSuspensionRecords(nextRecords: WelderStampSuspensionRecord[]) {
-    setWelderStampSuspensions(nextRecords)
-    welderStampSuspensionsMutation.mutate(nextRecords)
+  async function commitRegistryAction(save: () => Promise<unknown>, message: string,
+    wasSaved?: (snapshot: WelderStampRegistrySnapshot) => boolean) {
+    if (registrySavePendingRef.current) return false
+    registrySavePendingRef.current = true
+    try {
+      await save()
+      setMessage(message)
+      return true
+    } catch (error) {
+      // Reconcile only the fresh read started by this failed request.
+      const restored = restoredRegistryRef.current
+      if (restored && restored.error === error && wasSaved?.(restored.snapshot)) {
+        setMessage(`${message} — это подтверждено повторной проверкой.`)
+        return true
+      }
+      return false
+    } finally {
+      registrySavePendingRef.current = false
+    }
   }
 
   async function saveWelderStampRecord() {
     if (registrySavePendingRef.current) return false
+    const originalStamp = stampDraftSource?.record
+    if (attemptedCreateIds.current.stamp && welderStamps.some(record => record.id === attemptedCreateIds.current.stamp)) {
+      setMessage('После предыдущей попытки в реестре появилась карточка. Проверьте её перед повторным добавлением.')
+      return false
+    }
+    if (originalStamp && !deepEqual(originalStamp, welderStamps.find(record => record.id === originalStamp.id))) {
+      setMessage('Карточка клейма изменилась или удалена. Закройте форму и откройте актуальную карточку.')
+      return false
+    }
+    // Creating or renaming a card may synchronize another card with the same NAKS stamp.
+    const naksStamp = normalizeNaksStamp(welderStampDraft.naksStamp)
+    if (naksStamp && naksStamp !== originalStamp?.naksStamp &&
+      !deepEqual(stampDraftSource?.relatedNaks, welderStamps.find(record => record.naksStamp === naksStamp))) {
+      setMessage('Данные выбранного клейма НАКС изменились. Закройте форму и проверьте актуальную карточку.')
+      return false
+    }
     const preparedSave = prepareWelderStampSave(welderStamps, welderStampDraft, editingWelderStampId)
     if (!preparedSave.ok) {
       setMessage(preparedSave.message)
       return false
     }
 
-    registrySavePendingRef.current = true
-    try {
-      await welderStampsMutation.mutateAsync(preparedSave.nextRecords)
-      setMessage(preparedSave.message)
-      resetWelderStampForm()
-      return true
-    } catch {
-      // onError refreshes the registry and reports the cause; keep the user's draft.
-      return false
-    } finally {
-      registrySavePendingRef.current = false
-    }
+    const newCard = editingWelderStampId === null ? preparedSave.nextRecords[0] : undefined
+    if (newCard) attemptedCreateIds.current.stamp = newCard.id
+    const saved = await commitRegistryAction(
+      () => welderStampsMutation.mutateAsync({ records: preparedSave.nextRecords, expectedRevision: revision }),
+      preparedSave.message,
+      newCard ? snapshot => deepEqual(snapshot.stamps.find(record => record.id === newCard.id), newCard) : undefined,
+    )
+    if (saved) resetWelderStampForm()
+    return saved
   }
 
   function editWelderStampRecord(record: WelderStampRecord) {
-    setWelderStampDraft(createEmptyWelderStampDraft())
+    delete attemptedCreateIds.current.stamp
     setWelderStampDraft(record)
-    setEditingWelderStampId(record.id)
+    setStampDraftSource({ record })
   }
 
   async function archiveWelderStampRecord(id: number) {
-    if (registrySavePendingRef.current) return
-    registrySavePendingRef.current = true
-    try {
-      await welderStampsMutation.mutateAsync(setWelderStampRecordArchived(welderStamps, id, true))
-      if (editingWelderStampId === id) resetWelderStampForm()
-      setMessage('Клеймо добавлено в архив')
-    } catch {
-      // Keep the card active until the server has checked every dated use.
-    } finally {
-      registrySavePendingRef.current = false
-    }
+    const saved = await commitRegistryAction(() => welderStampsMutation.mutateAsync({
+      records: setWelderStampRecordArchived(welderStamps, id, true), expectedRevision: revision,
+    }), 'Клеймо добавлено в архив')
+    if (saved && editingWelderStampId === id) resetWelderStampForm()
   }
 
   function restoreWelderStampRecord(id: number) {
-    persistWelderStampRecords(setWelderStampRecordArchived(welderStamps, id, false))
-    setMessage('Клеймо возвращено в общий список')
+    return commitRegistryAction(() => welderStampsMutation.mutateAsync({
+      records: setWelderStampRecordArchived(welderStamps, id, false), expectedRevision: revision,
+    }), 'Клеймо возвращено в общий список')
   }
 
   function setWelderStampPermitArchived(recordId: number, permitKind: 'naks' | 'dls', permitId: string, archived: boolean) {
@@ -235,8 +256,10 @@ export function useWelderStampRegistryState({ enabled = true, setMessage }: Weld
       }
     })
 
-    persistWelderStampRecords(nextRecords)
-    setMessage(archived ? 'Допуск добавлен в архив' : 'Допуск возвращен из архива')
+    return commitRegistryAction(
+      () => welderStampsMutation.mutateAsync({ records: nextRecords, expectedRevision: revision }),
+      archived ? 'Допуск добавлен в архив' : 'Допуск возвращен из архива',
+    )
   }
 
   async function deleteWelderStampRecord(id: number) {
@@ -249,9 +272,10 @@ export function useWelderStampRegistryState({ enabled = true, setMessage }: Weld
       warning: 'Для использованного клейма выберите архив: так история сварки и допуска останется связанной.',
     })
     if (!confirmed) return
-    persistWelderStampRecords(removeWelderStampRecord(welderStamps, id))
-    if (editingWelderStampId === id) resetWelderStampForm()
-    setMessage('Клеймо удалено')
+    const saved = await commitRegistryAction(() => welderStampsMutation.mutateAsync({
+      records: removeWelderStampRecord(welderStamps, id), expectedRevision: revision,
+    }), 'Клеймо удалено')
+    if (saved && editingWelderStampId === id) resetWelderStampForm()
   }
 
   function updateWelderStampSuspensionDraft(field: keyof WelderStampSuspensionRecord, value: string) {
@@ -259,11 +283,21 @@ export function useWelderStampRegistryState({ enabled = true, setMessage }: Weld
   }
 
   function resetWelderStampSuspensionForm() {
+    delete attemptedCreateIds.current.suspension
     setWelderStampSuspensionDraft(createEmptyWelderStampSuspensionDraft())
+    setOriginalSuspension(null)
   }
 
   async function saveWelderStampSuspensionRecord() {
     if (registrySavePendingRef.current) return false
+    if (attemptedCreateIds.current.suspension && welderStampSuspensions.some(record => record.id === attemptedCreateIds.current.suspension)) {
+      setMessage('После предыдущей попытки в реестре появилась запись отстранения. Проверьте её перед повторным добавлением.')
+      return false
+    }
+    if (originalSuspension && !deepEqual(originalSuspension, welderStampSuspensions.find(record => record.id === originalSuspension.id))) {
+      setMessage('Запись отстранения изменилась или удалена. Закройте форму и откройте актуальную запись.')
+      return false
+    }
     const preparedSave = prepareWelderStampSuspensionSave(welderStampSuspensions, welderStampSuspensionDraft)
     if (!preparedSave.ok) {
       setMessage(preparedSave.message)
@@ -271,35 +305,20 @@ export function useWelderStampRegistryState({ enabled = true, setMessage }: Weld
     }
 
     const submitted = preparedSave.nextRecords.find(record => record.id === welderStampSuspensionDraft.id) ?? preparedSave.nextRecords[0]
-    registrySavePendingRef.current = true
-    restoredRegistryRef.current = null
-    try {
-      await welderStampSuspensionsMutation.mutateAsync(preparedSave.nextRecords)
-      setMessage(preparedSave.message)
-      resetWelderStampSuspensionForm()
-      return true
-    } catch (error) {
-      // A response can disappear after commit. The existing error recovery
-      // reads fresh server facts; only that matching read can confirm success.
-      // Never turn a retained new draft into a second suspension on retry.
-      const restored = restoredRegistryRef.current as { error: unknown; snapshot: WelderStampRegistrySnapshot } | null
-      const confirmed = restored && restored.error === error && restored.snapshot.suspensions.some(record =>
-        record.id === submitted.id && record.naksStamp === submitted.naksStamp
-        && record.suspendedFrom === submitted.suspendedFrom && record.suspendedTo === submitted.suspendedTo)
-      if (confirmed) {
-        setMessage('Запись отстранения сохранена — это подтверждено повторной проверкой.')
-        resetWelderStampSuspensionForm()
-        return true
-      }
-      // The refreshed registry must not replace the operator's unsaved dates.
-      return false
-    } finally {
-      registrySavePendingRef.current = false
-    }
+    if (!originalSuspension) attemptedCreateIds.current.suspension = submitted.id
+    const saved = await commitRegistryAction(
+      () => welderStampSuspensionsMutation.mutateAsync({ records: preparedSave.nextRecords, expectedRevision: revision }),
+      preparedSave.message,
+      snapshot => deepEqual(snapshot.suspensions.find(record => record.id === submitted.id), submitted),
+    )
+    if (saved) resetWelderStampSuspensionForm()
+    return saved
   }
 
   function editWelderStampSuspensionRecord(record: WelderStampSuspensionRecord) {
+    delete attemptedCreateIds.current.suspension
     setWelderStampSuspensionDraft(record)
+    setOriginalSuspension(record.id > 0 ? record : null)
   }
 
   async function deleteWelderStampSuspensionRecord(id: number) {
@@ -311,8 +330,9 @@ export function useWelderStampRegistryState({ enabled = true, setMessage }: Weld
       warning: 'Это действие нельзя отменить.',
     })
     if (!confirmed) return
-    persistWelderStampSuspensionRecords(removeWelderStampSuspensionRecord(welderStampSuspensions, id))
-    setMessage('Запись отстранения удалена')
+    await commitRegistryAction(() => welderStampSuspensionsMutation.mutateAsync({
+      records: removeWelderStampSuspensionRecord(welderStampSuspensions, id), expectedRevision: revision,
+    }), 'Запись отстранения удалена')
   }
 
   return {

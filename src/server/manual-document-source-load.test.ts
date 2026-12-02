@@ -1,5 +1,5 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest'
-import { appSettings, generatedDocumentWeldJoints, preHeatTreatmentControls, pstoRepeatCycles, weldJoints } from '@/db/schema'
+import { appSettings, generatedDocuments, generatedDocumentWeldJoints, preHeatTreatmentControls, pstoRepeatCycles, weldJoints } from '@/db/schema'
 import type { WeldRow } from '@/lib/dispatcher-types'
 import { MANUAL_GENERATED_DOCUMENT_TYPES } from '@/lib/generated-document-types'
 import { loadRemoteGeneratedDocumentRows } from './generated-documents'
@@ -16,9 +16,8 @@ function select(projection?: Record<string, unknown>, distinct = false) {
     state.tables.push(table)
     const rows = distinct || table === appSettings ? []
       : table === weldJoints ? projection?.pstoRequest ? state.rows.slice(0, 3) : state.rows
-      : table === generatedDocumentWeldJoints ? projection?.weld
-        ? state.rows.map(weld => ({ weld, type: state.type }))
-        : [{ documentId: 88, type: 'weldingJournal', title: 'JSR', weldJointIds: state.rows.map(row => row.id) }]
+      : projection?.weldJointIds ? [{ documentId: 88, type: 'weldingJournal', title: 'JSR', weldJointIds: state.rows.map(row => row.id) }]
+      : table === generatedDocumentWeldJoints && projection?.weld ? state.rows.map(weld => ({ weld, type: state.type }))
       : table === preHeatTreatmentControls ? [{ id: 1, weldJointId: state.cycleId, method: 'ВИК', result: 'годен' }]
       : table === pstoRepeatCycles ? [{ id: 2, weldJointId: state.cycleId, sequence: 2, pstoRequest: 'REPEAT' }]
       : []
@@ -52,7 +51,7 @@ describe('manual document sources use one bounded database snapshot', () => {
     state.cycleId = entry === 'history' ? count : Math.min(count, 3)
     state.rows = Array.from({ length: count }, (_, index) => ({ id: index + 1, joint: `F${index + 1}`,
       line: 'L', weldDate: '2026-09-01', pstoRequest: 'PRIMARY' })) as WeldRow[]
-    const generation = entry === 'generation' ? await previewDocumentGeneration({ type: 'weldingJournal', documentLabel: 'ЖСР' }) : null
+    const generation = entry === 'generation' ? await previewDocumentGeneration({ type: 'checklist', documentLabel: 'Чек-лист' }) : null
     if (generation) expect(generation.totalRows).toBe(count)
     const rows = generation?.rows ?? await loadRemoteGeneratedDocumentRows(88)
     expect(rows).toHaveLength(generation ? Math.min(count, 3) : count)
@@ -60,6 +59,7 @@ describe('manual document sources use one bounded database snapshot', () => {
       pstoRepeatCycles: [expect.objectContaining({ sequence: 2, pstoRequest: 'REPEAT' })] })
     expect(rows[0].jsrDocument).toBe('JSR')
     expect(state.rows.at(-1)).not.toHaveProperty('pstoRepeatCycles')
+    if (entry === 'history') expect(state.tables).not.toContain(generatedDocuments)
     expect(state.tables).toHaveLength(entry === 'history' ? 5 : 7)
     expect(state.tables.filter(table => table === pstoRepeatCycles)).toHaveLength(1)
     expect(state.transaction).toHaveBeenCalledExactlyOnceWith(expect.any(Function), {

@@ -38,9 +38,13 @@ export async function loadDocumentGenerationScopeOptions() {
   return { projects, subtitles, lines }
 }
 
-async function loadDetails(db: Reader, ids: number[], settings: Awaited<ReturnType<typeof loadServerOtherSettings>>, checkGoodOnly = false) {
+export async function loadGenerationDetails(db: Reader, ids: number[], settings: Awaited<ReturnType<typeof loadServerOtherSettings>>, checkGoodOnly = false) {
   if (!ids.length) return []
   const rows = await db.select(WELD_TABLE_SELECT).from(weldJoints).where(buildNumberArrayMatch(weldJoints.id, ids))
+  return prepareGenerationDetails(db, rows, settings, checkGoodOnly)
+}
+
+export async function prepareGenerationDetails(db: Reader, rows: WeldRow[], settings: Awaited<ReturnType<typeof loadServerOtherSettings>>, checkGoodOnly = false) {
   const withPre = await attachPreHeatTreatmentControlRelations(applyCurrentSystemWdi(rows, settings), db)
   const withCycles = await attachPstoRepeatCycleRelations(withPre, db)
   // A rejected duplicate affects eligibility. Manual template fields and
@@ -91,7 +95,7 @@ export async function readDocumentGenerationSelection(db: Reader, input: Documen
     rows = []
     for (let offset = 0; offset < candidates.length; offset += 1000) {
       const ids = candidates.slice(offset, offset + 1000).map(row => row.id)
-      const batch = prepare(project(await loadDetails(db, ids, settings, options.goodOnly)))
+      const batch = prepare(project(await loadGenerationDetails(db, ids, settings, options.goodOnly)))
       for (const row of batch) {
         const compact = { id: row.id, rowVersion: row.rowVersion, weldDate: row.weldDate, joint: row.joint,
           projectTitle: row.projectTitle, subtitleCode: row.subtitleCode, line: row.line, wdi: row.wdi }
@@ -110,7 +114,7 @@ export async function readDocumentGenerationSelection(db: Reader, input: Documen
     for (const row of group) hash.update(`/${row.id}:${row.rowVersion}:${row.wdi ?? ''}`)
   }
   const firstIds = preview ? rows.slice(0, 3).map(row => row.id) : []
-  const detailById = new Map(project(await loadDetails(db, firstIds, settings)).map(row => [row.id, row]))
+  const detailById = new Map(project(await loadGenerationDetails(db, firstIds, settings)).map(row => [row.id, row]))
   const result = { rows: firstIds.map(id => detailById.get(id)!), totalRows: rows.length, groupCount: plan.groups.length,
     wdiTotal: rows.reduce((sum, row) => sum + (Number(row.wdi) || 0), 0), firstTitle: plan.titles[0] ?? '', revision: hash.digest('hex') }
   return { plan, result, settings }

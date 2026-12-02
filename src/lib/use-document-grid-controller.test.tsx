@@ -24,6 +24,11 @@ describe('document identity selection and action hydration', () => {
     expect(result.current.selectedDocuments.map(row => row.id)).toEqual(ids)
     expect(load).not.toHaveBeenCalled()
   })
+  it('restores numeric generated IDs only once, including selections stored as strings', () => {
+    sessionStorage.setItem(storageKey, JSON.stringify({ selectedDocumentIds: [8, '8', '9', 'system-document:1', '0', 0] }))
+    const { result } = setup(vi.fn())
+    expect(result.current.selectedDocuments).toEqual([{ id: 8 }, { id: 9 }])
+  })
   it('keeps hidden selections on filter changes and invalidation, and reads current cards only on action', async () => {
     const load = vi.fn().mockResolvedValue(response([{ id: 5, title: 'After save' }]))
     const { result, rerender, client } = setup(load)

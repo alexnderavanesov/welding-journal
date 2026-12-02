@@ -1,4 +1,6 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest'
+import { drizzle } from 'drizzle-orm/node-postgres'
+import type { Client } from 'pg'
 
 const mocks = vi.hoisted(() => ({
   requireDb: vi.fn(),
@@ -21,6 +23,27 @@ import {
 describe('generated document row fields', () => {
   beforeEach(() => {
     vi.clearAllMocks()
+  })
+
+  it('prefers the current line journal and falls back to the latest linked legacy journal', () => {
+    const legacy = { weldJointId: 4, documentId: 29, type: 'weldingJournal', title: 'Сохранённый ЖСР' }
+    const automatic = { ...legacy, documentId: 10, title: 'Линия A', automaticJournal: true }
+    for (const assignments of [[legacy, automatic], [automatic, legacy]]) {
+      expect(applyGeneratedDocumentFields([{ id: 4 }], assignments)[0]).toMatchObject({ jsrDocumentId: 10, jsrDocument: 'Линия A' })
+    }
+    expect(applyGeneratedDocumentFields([{ id: 4 }], [legacy, { ...legacy, documentId: 18 }])[0].jsrDocumentId).toBe(29)
+  })
+
+  it('uses the bounded weld IDs in both membership sources within one statement', async () => {
+    const query = vi.fn(async (_config: { text: string }, _parameters: unknown[]) => ({ rows: [] }))
+    const db = drizzle({ query } as unknown as Client)
+    await loadGeneratedDocumentAssignments([{ id: 21 }, { id: 22 }], db)
+    expect(query).toHaveBeenCalledTimes(1)
+    const [config, parameters] = query.mock.calls[0]
+    expect(config.text).toContain('union all')
+    expect(config.text).toContain('"weld_joints"."id" = any(')
+    expect(config.text).toContain('"generated_document_weld_joints"."weld_joint_id" = any(')
+    expect(parameters).toEqual([[21, 22], [21, 22]])
   })
 
   it('attaches each document type independently to the same weld', () => {

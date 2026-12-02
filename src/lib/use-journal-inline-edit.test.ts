@@ -65,3 +65,15 @@ for (const operation of ['paste', 'clear'] as const) {
     view.unmount()
   })
 }
+
+it('keeps the original cell version if the grid refreshes the same row during input', async () => {
+  const { result, props } = setup()
+  const column = { getColId: () => 'weldingJournalNote' }
+  const row = { id: 21, rowVersion: '401', joint: 'S1', line: 'L' }
+  const started = { data: row, column } as import('ag-grid-community').CellEditingStartedEvent<WeldRow>
+  const finished = { data: { ...row, rowVersion: '402' }, column, oldValue: 'Чужая правка', newValue: 'Мой черновик' } as import('ag-grid-community').CellEditRequestEvent<WeldRow>
+  act(() => result.current.startEdit(started))
+  await act(async () => result.current.edit(finished))
+  expect(saveJournalCellEdits).not.toHaveBeenCalled()
+  expect(props.onError).toHaveBeenCalledWith(expect.stringContaining('Откройте ячейку заново'))
+})

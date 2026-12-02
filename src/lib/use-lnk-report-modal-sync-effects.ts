@@ -14,15 +14,6 @@ import type { ControlProcessSettings } from '@/lib/control-process-settings'
 
 type SetNumberSet = Dispatch<SetStateAction<Set<number>>>
 
-export type ManagedLnkResultEntry = {
-  row: WeldRow
-  method: {
-    requestKey: WeldFieldKey
-    conclusionKey: WeldFieldKey
-  }
-  changeKey: string
-}
-
 export type LnkReportModalSyncEffectsOptions = {
   availableLnkRequestRows: WeldRow[]
   controlProcessSettings: ControlProcessSettings
@@ -31,11 +22,9 @@ export type LnkReportModalSyncEffectsOptions = {
   isLnkResultManagerOpen: boolean
   isLnkResultModalOpen: boolean
   lnkRows: WeldRow[]
-  managedLnkResultEntries: ManagedLnkResultEntry[]
   managedLnkResultMethodKey: WeldFieldKey | ''
   managedLnkResultMethods: Array<{ requestKey: WeldFieldKey }>
   setLnkResultDraft: Dispatch<SetStateAction<LnkResultDraftState>>
-  setManagedLnkConclusionDrafts: Dispatch<SetStateAction<Record<string, string>>>
   setManagedLnkResultMethodKey: Dispatch<SetStateAction<WeldFieldKey | ''>>
   setSelectedLnkIds: SetNumberSet
 }
@@ -48,27 +37,12 @@ export function useLnkReportModalSyncEffects({
   isLnkResultManagerOpen,
   isLnkResultModalOpen,
   lnkRows,
-  managedLnkResultEntries,
   managedLnkResultMethodKey,
   managedLnkResultMethods,
   setLnkResultDraft,
-  setManagedLnkConclusionDrafts,
   setManagedLnkResultMethodKey,
   setSelectedLnkIds,
 }: LnkReportModalSyncEffectsOptions) {
-  useEffect(() => {
-    if (!isLnkResultManagerOpen || !isLnkRowsContextReady) return
-    setManagedLnkConclusionDrafts((current) => {
-      const next = Object.fromEntries(
-        managedLnkResultEntries.map(({ row, method, changeKey }) => [
-          changeKey,
-          current[changeKey] ?? String(row[method.conclusionKey] ?? '').trim(),
-        ]),
-      )
-      return areStringRecordsEqual(current, next) ? current : next
-    })
-  }, [isLnkResultManagerOpen, isLnkRowsContextReady, managedLnkResultEntries, setManagedLnkConclusionDrafts])
-
   useEffect(() => {
     if (!isLnkResultManagerOpen || !isLnkRowsContextReady) return
     if (managedLnkResultMethodKey && !managedLnkResultMethods.some((method) => method.requestKey === managedLnkResultMethodKey)) {

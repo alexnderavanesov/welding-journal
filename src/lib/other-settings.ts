@@ -140,8 +140,8 @@ export function saveOtherSettings(settings: OtherSettingsInput, options: { syncR
 export async function saveOtherSettingsAndWait(settings: OtherSettingsInput) {
   if (typeof window === 'undefined') return
   const normalizedSettings = normalizeOtherSettings(settings)
-  saveOtherSettings(normalizedSettings, { syncRemote: false })
   await persistProjectSettingToRemoteAndWait(PROJECT_SETTING_KEYS.other, normalizedSettings)
+  saveOtherSettings(normalizedSettings, { syncRemote: false })
 }
 
 export function applyRemoteOtherSettings(settings: unknown) {

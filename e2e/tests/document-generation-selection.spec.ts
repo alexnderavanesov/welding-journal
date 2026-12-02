@@ -4,13 +4,13 @@ import { readFile, writeFile } from 'node:fs/promises'
 import * as XLSX from 'xlsx'
 import { createDocumentTemplateFileStore, resolveDocumentTemplateStorageDirectory } from '../../src/server/document-template-files'
 import { withE2eDatabase } from '../database'
+import { withLineJournalRegistry } from '../line-journal-fixture'
 import { documentGridRow } from '../document-grid'
 import { cleanupLineProgramProjects, withLineProgramFixture } from '../line-program-fixtures'
-import { rpcName } from '../rpc'
+import { deserializeRpcResponse, rpcName, serializeRpcData, siblingRpcUrl } from '../rpc'
 import { auditSqlCount } from '../audit-sql'
 
 const types = [
-  ['weldingJournal', 'ЖСР'],
   ['checklist', 'Чек-лист'],
   ['zni', 'ЗНИ'],
 ] as const
@@ -26,11 +26,11 @@ let templateKey = ''
 function generationUrl() {
   return (
     '/documents?' +
-    new URLSearchParams({ type: 'weldingJournal', tab: 'generation', from: day, to: '2026-11-30', projects: JSON.stringify([project]) })
+    new URLSearchParams({ type: 'checklist', tab: 'generation', from: day, to: '2026-11-30', projects: JSON.stringify([project]) })
   )
 }
 
-async function seedSelection(unit: number, includeLabNote = false) {
+async function seedSelection(unit: number, includeLabNote = false, includeLineJournal = false) {
   expect(process.env.DOCUMENT_TEMPLATE_STORAGE_PATH).toContain('welding-e2e-templates-')
   const fields = includeLabNote ? [...spreadsheetFields, 'lnkNote'] : [...spreadsheetFields]
   const book = XLSX.utils.book_new()
@@ -39,7 +39,9 @@ async function seedSelection(unit: number, includeLabNote = false) {
   templateKey = 'selection/' + randomUUID() + '.xlsx'
   await store.set(templateKey, bytes)
   await withLineProgramFixture(async (db) => {
-    for (const [type] of types) {
+    const templateTypes: string[] = types.map(([type]) => type)
+    if (includeLineJournal) templateTypes.push('weldingJournal')
+    for (const type of templateTypes) {
       await db.query(
         `insert into document_templates(id,blob_key,file_name,file_type,file_size,metadata,options,constructor_config)
         values ($1,$2,'selection.xlsx','xlsx',$3,$4,$5,$6)`,
@@ -55,7 +57,7 @@ async function seedSelection(unit: number, includeLabNote = false) {
             repeatRow: 2,
             bindings: fields.map((field, index) => ({ cell: XLSX.utils.encode_cell({ c: index, r: 1 }), mode: 'row', field })),
             nameConfig: {
-              parts: [
+              parts: type === 'weldingJournal' ? [{ type: 'text', text: 'JSR-' }, { type: 'field', field: 'line' }] : [
                 { type: 'text', text: type + '-AUTO-' },
                 { type: 'field', field: '__documentNumber' },
               ],
@@ -89,7 +91,7 @@ test.afterEach(async ({ page }) => {
   }
 })
 
-test('all three operator documents preserve every filtered member in history and Excel beyond the preview', async ({ page }, info) => {
+test('both manually generated documents preserve every filtered member in history and Excel beyond the preview', async ({ page }, info) => {
   test.setTimeout(scale ? 900_000 : 120_000)
   const unit = scale ? 1000 : 1
   await seedSelection(unit)
@@ -189,9 +191,88 @@ test('all three operator documents preserve every filtered member in history and
   }
 })
 
+test('automatic line journals show the last registry update and download the current composition', async ({ page, baseURL }) => withLineJournalRegistry(async () => {
+  await seedSelection(1, false, true)
+  const calls: string[] = []
+  let registryRpc = ''
+  page.on('request', request => {
+    const name = rpcName(request.url())
+    if (name) calls.push(name)
+    if (name.startsWith('listRemoteGeneratedDocumentHistoryGrid_')) registryRpc = request.url()
+  })
+  await page.goto('/documents?type=weldingJournal&tab=generation')
+  await expect(page.getByRole('tab', { name: 'Формирование' })).toHaveCount(0)
+  const update = page.getByRole('button', { name: 'Обновить', exact: true })
+  const search = page.getByRole('textbox', { name: 'Поиск документов' })
+  const refresh = async () => {
+    const completed = page.waitForResponse(response => rpcName(response.url()).startsWith('refreshLineWeldingJournals_'))
+    await update.click()
+    expect((await completed).ok()).toBe(true)
+    await expect(update).toBeEnabled()
+    await expect(page.locator('.line-welding-journal-refresh time')).toHaveText(/\d{2}:\d{2}:\d{2}/)
+    await expect(page.locator('.line-welding-journal-refresh [role="status"]')).toContainText('МСК')
+  }
+  await expect(update).toBeVisible()
+  const box = await update.boundingBox(), searchBox = await search.boundingBox()
+  expect(box!.x + box!.width).toBeLessThanOrEqual(searchBox!.x)
+  expect(calls.filter(name => /^(refreshLineWeldingJournals|getDocumentGenerationData|getDocumentGenerationScopeOptions)_/.test(name))).toEqual([])
+  await refresh()
+  const title = 'JSR-' + narrowLine
+  const row = await documentGridRow(page, title)
+  await expect(row.actions.getByRole('button', { name: 'Удалить документ' })).toHaveCount(0)
+  await row.titleCell.click({ button: 'right' })
+  await expect(page.getByTestId('context-action-menu')).toBeVisible()
+  await expect(page.getByTestId('context-action-menu').getByText(/Удалить документ|Повторить с параметрами/)).toHaveCount(0)
+  await page.keyboard.press('Escape')
+
+  const { updated_at: updatedAt, ...copy } = await withE2eDatabase(async db => (await db.query(
+    "select id,document_number,updated_at from generated_documents where journal_project=$1 and journal_line=$2", [project, narrowLine])).rows[0])
+  // Even an owner using the deletion action of an older client cannot remove a published journal.
+  const rejected = await page.request.post(siblingRpcUrl(registryRpc, 'deleteRemoteGeneratedDocument_createServerFn_handler'), {
+    data: await serializeRpcData({ id: copy.id, expectedUpdatedAt: updatedAt.toISOString() }),
+    headers: { origin: baseURL!, 'sec-fetch-site': 'same-origin', 'content-type': 'application/json', 'x-tsr-serverFn': 'true' },
+  })
+  const reply = await deserializeRpcResponse(await rejected.text()) as { error?: Error }
+  expect(reply.error?.message).toContain('ЖСР ведётся автоматически')
+  // Edits after publication immediately affect opening the line. Registry titles change at refresh.
+  await withLineProgramFixture(async db => {
+    await db.query("update weld_joints set line='E2E-FORM-C' where project_title=$1 and joint='F000001'", [project])
+    await db.query("update weld_joints set isometry='ISO-CURRENT', weld_date='2026-08-01' where project_title=$1 and joint='F000002'", [project])
+  })
+  const download = page.waitForEvent('download')
+  await row.actions.getByTitle('Скачать Excel', { exact: true }).click()
+  const workbook = XLSX.read(await readFile((await (await download).path())!), { type: 'buffer' })
+  const written = XLSX.utils.sheet_to_json<string[]>(workbook.Sheets['Бланк'], { header: 1, blankrows: false }).slice(1)
+  expect(written.map(cells => cells[0])).toEqual(['F000002','F000003','F000004','F000005'])
+  expect(written[0].slice(2)).toEqual(['ISO-CURRENT', '01.08.2026'])
+  expect(calls.filter(name => name.startsWith('refreshLineWeldingJournals_'))).toHaveLength(1)
+
+  await page.goto('/settings?tab=templates&group=general&template=weldingJournal')
+  await expect(page.getByLabel('Разделять по')).toHaveCount(0)
+  await page.getByRole('checkbox', { name: /Учет официальных стыков/ }).uncheck()
+  await page.getByRole('button', { name: 'Сохранить параметры документа' }).click()
+  await expect(page.getByText('Параметры документа сохранены.')).toBeVisible()
+  await withE2eDatabase(db => db.query(
+    "update document_templates set constructor_config=jsonb_set(constructor_config::jsonb,'{nameConfig,parts,0,text}',to_jsonb('JSR2-'::text))::text where id='weldingJournal' and blob_key=$1", [templateKey]))
+  await page.goto('/documents?type=weldingJournal')
+  await refresh()
+  const refreshed = await documentGridRow(page, 'JSR2-' + narrowLine)
+  await expect(refreshed.center.locator('[col-id="period"]')).toHaveText('01.08.2026 - 04.08.2026')
+  expect(await withE2eDatabase(async db => (await db.query(
+    "select id,document_number,row_count from generated_documents where journal_project=$1 and journal_line=$2", [project,narrowLine])).rows[0]))
+    .toEqual({ ...copy, row_count: 4 })
+  expect(await withE2eDatabase(async db => (await db.query(
+    "select journal_line,row_count from generated_documents where journal_project=$1 and row_count>0 order by journal_line", [project])).rows))
+    .toEqual([{ journal_line: narrowLine, row_count: 4 }, { journal_line: otherLine, row_count: 14 }, { journal_line: 'E2E-FORM-C', row_count: 1 }])
+  await page.goto('/journal?panel=generate&type=weldingJournal')
+  await expect(page).toHaveURL(/\/documents\?type=weldingJournal&tab=history/)
+  await expect((await documentGridRow(page, 'JSR2-' + narrowLine)).titleCell).toBeVisible()
+  expect(calls.filter(name => /^(getDocumentGenerationData|getDocumentGenerationScopeOptions)_/.test(name))).toHaveLength(0)
+}))
+
 test('a template first published by another operator replaces the built-in preview before saving', async ({ page, context }) => {
   await seedSelection(1)
-  await withE2eDatabase(db => db.query("delete from document_templates where id='weldingJournal' and blob_key=$1", [templateKey]))
+  await withE2eDatabase(db => db.query("delete from document_templates where id='checklist' and blob_key=$1", [templateKey]))
   const settings = await context.newPage()
   const fileName = 'first-publication.xlsx'
   try {
@@ -200,7 +281,7 @@ test('a template first published by another operator replaces the built-in previ
     await expect(page.getByText('Системная форма', { exact: true })).toBeVisible()
     await page.getByLabel('Название документа').fill('FIRST-PUBLICATION')
 
-    await settings.goto('/settings')
+    await settings.goto('/settings?tab=templates&group=general&template=checklist')
     const chooser = settings.waitForEvent('filechooser')
     await settings.getByRole('button', { name: 'Загрузить первый шаблон' }).click()
     await (await chooser).setFiles({ name: fileName, mimeType: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
@@ -220,14 +301,14 @@ test('a template first published by another operator replaces the built-in previ
     await conflict.getByRole('button', { name: 'Повторить загрузку' }).click()
     await expect(page.getByText(/показаны первые 3 из 18$/)).toBeVisible()
     await page.getByRole('button', { name: 'Сформировать (2)' }).click()
-    await expect(page.getByText(/Сформировано документов «ЖСР»: 2/)).toBeVisible()
+    await expect(page.getByText(/Сформировано документов «Чек-лист»: 2/)).toBeVisible()
     const documents = await withE2eDatabase(db => db.query(
       "select title, row_count from generated_documents where title like 'FIRST-PUBLICATION%' order by title",
     ))
     expect(documents.rows).toEqual([{ title: 'FIRST-PUBLICATION (1)', row_count: 5 }, { title: 'FIRST-PUBLICATION (2)', row_count: 13 }])
   } finally {
     await settings.close()
-    const removed = await withE2eDatabase(db => db.query("delete from document_templates where id='weldingJournal' and file_name=$1 returning blob_key", [fileName]))
+    const removed = await withE2eDatabase(db => db.query("delete from document_templates where id='checklist' and file_name=$1 returning blob_key", [fileName]))
     for (const row of removed.rows) await store.delete(row.blob_key)
   }
 })
@@ -475,9 +556,9 @@ test('broad preview stays bounded on a 200000-joint background', async ({ page }
 test('template good-only spans batches, splits by line and keeps distinct names for both groups', async ({ page }) => {
   await seedSelection(61)
   await withLineProgramFixture(async (db) => {
-    await db.query("update document_templates set options=$1 where id='weldingJournal'", [
+    await db.query("update document_templates set options=$1 where id='checklist'", [
       JSON.stringify({
-        weldingJournal: { officialOnly: true, actualOnly: true, goodOnly: true, splitMode: 'line' },
+        checklist: { officialOnly: true, actualOnly: true, goodOnly: true, splitMode: 'line' },
       }),
     ])
     // Alternate completed and rejected VIK results across the batch boundary.
@@ -499,7 +580,7 @@ test('template good-only spans batches, splits by line and keeps distinct names 
   await expect(page.getByRole('cell').filter({ hasText: /^ISO-(1|3)$/ })).toHaveText(['ISO-1', 'ISO-3'])
   await page.getByLabel('Название документа').fill('FORM-GROUP')
   await page.getByRole('button', { name: 'Сформировать (2)', exact: true }).click()
-  await expect(page.getByText(/Сформировано документов «ЖСР»: 2/)).toBeVisible()
+  await expect(page.getByText(/Сформировано документов «Чек-лист»: 2/)).toBeVisible()
   const rows = await withE2eDatabase(
     async (db) =>
       (
@@ -523,12 +604,12 @@ test('two simultaneous kinds keep their independent assignments when one preview
   await seedSelection(7)
   const second = await context.newPage()
   const forms = [
-    { screen: page, type: 'weldingJournal' },
+    { screen: page, type: 'checklist' },
     { screen: second, type: 'zni' },
   ]
   await Promise.all(
     forms.map(async ({ screen, type }) => {
-      await screen.goto(generationUrl().replace('type=weldingJournal', 'type=' + type))
+      await screen.goto(generationUrl().replace('type=checklist', 'type=' + type))
       await expect(screen.getByText(/показаны первые 3 из 119$/)).toBeVisible()
       await screen.getByLabel('Название документа').fill('E2E-SIM-' + type)
     }),
@@ -557,7 +638,7 @@ test('two simultaneous kinds keep their independent assignments when one preview
   await second.close()
 })
 
-test('independent lines save on the first click while competing for the same JSR counter', async ({ page, context }) => {
+test('independent lines save on the first click while competing for the same checklist counter', async ({ page, context }) => {
   await seedSelection(1)
   const second = await context.newPage()
   const forms = [
@@ -574,7 +655,7 @@ test('independent lines save on the first click while competing for the same JSR
     await db.query('begin')
     try {
       // Release the real counter only after both transactions have already read their previews.
-      await db.query("select pg_advisory_xact_lock(hashtext('generated-document-next-number:weldingJournal'))")
+      await db.query("select pg_advisory_xact_lock(hashtext('generated-document-next-number:checklist'))")
       await Promise.all(forms.map(({ screen }) => screen.getByRole('button', { name: 'Сформировать', exact: true }).click()))
       await expect
         .poll(
@@ -597,7 +678,7 @@ test('independent lines save on the first click while competing for the same JSR
         await db.query(
           `select d.title,d.document_number,j.line,count(*)::int n from
     generated_documents d join generated_document_weld_joints r on r.document_id=d.id join weld_joints j on j.id=r.weld_joint_id
-    where d.type='weldingJournal' and j.project_title=$1 group by d.id,j.line order by j.line`,
+    where d.type='checklist' and j.project_title=$1 group by d.id,j.line order by j.line`,
           [project],
         )
       ).rows,
@@ -605,6 +686,6 @@ test('independent lines save on the first click while competing for the same JSR
   expect(records.map((r) => [r.line, r.n])).toEqual(forms.map((f) => [f.line, f.total]))
   const numbers = records.map((r) => r.document_number).sort((a, b) => a - b)
   expect(numbers[1]).toBe(numbers[0] + 1)
-  expect(records.every((r) => r.title === 'weldingJournal-AUTO-' + r.document_number)).toBe(true)
+  expect(records.every((r) => r.title === 'checklist-AUTO-' + r.document_number)).toBe(true)
   await second.close()
 })

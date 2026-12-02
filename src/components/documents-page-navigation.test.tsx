@@ -7,8 +7,9 @@ import { DocumentsPage } from '@/components/documents-page'
 import type { DocumentHistoryGridRequest, DocumentHistoryGridResult } from '@/lib/document-history-grid'
 import { buildWeldColumnValueFilter, parseWeldColumnChoiceFilter } from '@/lib/weld-table-filtering'
 
-const { getDocumentGenerationData, loadGeneratedDocumentHistoryGrid, loadSystemDocumentHistoryGrid,
+const { getRefreshState, refreshJournals, deniedRight, generationPassword, getDocumentGenerationData, loadGeneratedDocumentHistoryGrid, loadSystemDocumentHistoryGrid,
   loadGeneratedDocumentHistoryFilterOptions, loadSystemDocumentHistoryFilterOptions, downloadGeneratedDocument } = vi.hoisted(() => ({
+  getRefreshState: vi.fn(), refreshJournals: vi.fn(), deniedRight: vi.fn(), generationPassword: vi.fn(),
   getDocumentGenerationData: vi.fn(),
   loadGeneratedDocumentHistoryGrid: vi.fn(),
   loadSystemDocumentHistoryGrid: vi.fn(),
@@ -23,6 +24,7 @@ vi.mock('@/components/documents-history-grid', async () => {
   const { useEffect, useRef, useState } = await import('react')
   type Record = { id: string | number; title: string }
   type Props = {
+    beforeSearch?: ReactNode
     viewId: string
     sourceRevision: string | number
     columnFilters: { [key: string]: string }
@@ -50,6 +52,7 @@ vi.mock('@/components/documents-history-grid', async () => {
         return () => { disposed = true }
       }, [props.viewId, props.sourceRevision, filters])
       return <div data-testid="document-history-grid" aria-busy={!loaded}>
+        {props.beforeSearch}
         {['РК', 'рк', 'ВИК', 'ТВМТ', ''].map(method => <button key={method} onClick={() => props.onColumnFilterChange('method', method ? buildWeldColumnValueFilter([method]) : '')}>Метод столбца: {method || 'сброс'}</button>)}
         <button onClick={() => props.onColumnFilterChange('method', ' рк ')}>Метод столбца: текст</button>
         {rows.map(row => <div key={row.id}><span>{row.title}</span>{props.renderActions?.(row)}</div>)}
@@ -63,10 +66,12 @@ vi.mock('@/server/weld-read-api', () => ({
   getDocumentGenerationData,
 }))
 
-vi.mock('@/lib/security-context', () => ({ useAccess: () => ({ can: () => true }),
+vi.mock('@/server/line-welding-journals-api', () => ({ getLineWeldingJournalRefreshState: getRefreshState, refreshLineWeldingJournals: refreshJournals }))
+
+vi.mock('@/lib/security-context', () => ({ useAccess: () => ({ can: (right: string) => right !== deniedRight() }),
   useSecurityGuard: () => ({
     requireDeletePassword: vi.fn(async () => true),
-    requireDocumentGenerationPassword: vi.fn(async () => true),
+    requireDocumentGenerationPassword: generationPassword,
     requireEditPassword: vi.fn(async () => true),
   }),
 }))
@@ -99,6 +104,10 @@ vi.mock('@/lib/generated-document-storage', () => ({
 
 describe('DocumentsPage report navigation', () => {
   beforeEach(() => {
+    getRefreshState.mockReset().mockResolvedValue({ updatedAt: '2026-12-01T03:30:00Z' })
+    refreshJournals.mockReset()
+    deniedRight.mockReset()
+    generationPassword.mockReset().mockResolvedValue(true)
     window.localStorage.clear()
     window.sessionStorage.clear()
     getDocumentGenerationData.mockReset()
@@ -115,6 +124,55 @@ describe('DocumentsPage report navigation', () => {
     loadSystemDocumentHistoryFilterOptions.mockReset()
     loadSystemDocumentHistoryFilterOptions.mockResolvedValue({ options: [], hasMore: false })
     downloadGeneratedDocument.mockReset()
+  })
+
+  it('opens the automatic line registry from an old generation link without fetching candidates', async () => {
+    window.history.replaceState(null, '', '/documents?type=weldingJournal&tab=generation&q=L1')
+    try {
+      loadGeneratedDocumentHistoryGrid.mockResolvedValue({
+        rows: [{ id: 8, title: 'ЖСР L1', rowCount: 2 }], rowCount: 1, total: 1,
+      })
+      const client = new QueryClient()
+      render(<QueryClientProvider client={client}><DocumentsPage welderStamps={[]} /></QueryClientProvider>)
+      await screen.findByText('ЖСР L1')
+      expect(window.location.search).toContain('tab=history')
+      expect(window.location.search).toContain('q=L1')
+      expect(screen.queryByRole('tab', { name: 'Формирование' })).toBeNull()
+      expect(screen.queryByTitle('Удалить документ')).toBeNull()
+      expect(screen.queryByTitle('Повторить с параметрами')).toBeNull()
+      expect(screen.queryByText('Перейти к формированию')).toBeNull()
+      expect(getDocumentGenerationData).not.toHaveBeenCalled()
+      expect(refreshJournals).not.toHaveBeenCalled()
+      expect(loadGeneratedDocumentHistoryGrid).toHaveBeenCalledTimes(1)
+      expect(getRefreshState).toHaveBeenCalledTimes(1)
+    } finally { window.history.replaceState(null, '', '/') }
+  })
+
+  it('keeps the previous successful time on error and refreshes the same grid once on retry', async () => {
+    refreshJournals.mockRejectedValueOnce(new Error('Ошибка сверки')).mockResolvedValueOnce({ updatedAt: '2026-12-01T12:15:00Z' })
+    const client = new QueryClient()
+    render(<QueryClientProvider client={client}><DocumentsPage welderStamps={[]} /></QueryClientProvider>)
+    await screen.findByText(/06:30:00/)
+    expect(screen.getByText('Реестр проверен · МСК')).toBeVisible()
+    fireEvent.click(screen.getByRole('button', { name: 'Обновить' }))
+    await screen.findByRole('alert')
+    expect(screen.getByText(/06:30:00/)).toBeVisible()
+    expect(loadGeneratedDocumentHistoryGrid).toHaveBeenCalledTimes(1)
+    fireEvent.click(screen.getByRole('button', { name: 'Обновить' }))
+    await screen.findByText(/15:15:00/)
+    await waitFor(() => expect(loadGeneratedDocumentHistoryGrid).toHaveBeenCalledTimes(2))
+    expect(generationPassword).toHaveBeenCalledTimes(2)
+    expect(getRefreshState).toHaveBeenCalledTimes(1)
+    expect(getDocumentGenerationData).not.toHaveBeenCalled()
+  })
+
+  it.each(['documents.generate', 'welding.generate'])('shows the last refresh time without a mutation action when missing %s', async right => {
+    deniedRight.mockReturnValue(right)
+    render(<QueryClientProvider client={new QueryClient()}><DocumentsPage welderStamps={[]} /></QueryClientProvider>)
+    await screen.findByText(/06:30:00/)
+    expect(screen.getByText('Реестр проверен · МСК')).toBeVisible()
+    expect(screen.queryByRole('button', { name: 'Обновить' })).toBeNull()
+    expect(refreshJournals).not.toHaveBeenCalled()
   })
 
   it('displays a pending method count until its exact value arrives', async () => {
@@ -148,12 +206,12 @@ describe('DocumentsPage report navigation', () => {
   })
 
   it('uses the previous document title as the initial value when repeating with its parameters', async () => {
-    const title = 'ЖСР 37'
+    const title = 'Чек-лист 37'
     loadGeneratedDocumentHistoryGrid.mockResolvedValue({
       rows: [{ id: 8, title, rowCount: 2, projects: [], subtitleCodes: [], lines: [] }], rowCount: 1, total: 1,
     })
     const client = new QueryClient({ defaultOptions: { queries: { retry: false } } })
-    render(<QueryClientProvider client={client}><DocumentsPage welderStamps={[]} /></QueryClientProvider>)
+    render(<QueryClientProvider client={client}><DocumentsPage welderStamps={[]} initialDocumentType="checklist" /></QueryClientProvider>)
     fireEvent.click(await screen.findByTitle('Повторить с параметрами'))
     const field = await screen.findByRole('textbox', { name: 'Название документа' })
     const canUnload = () => window.dispatchEvent(new Event('beforeunload', { cancelable: true }))
@@ -189,7 +247,7 @@ describe('DocumentsPage report navigation', () => {
 
     render(
       <QueryClientProvider client={queryClient}>
-        <DocumentsPage welderStamps={[]} />
+        <DocumentsPage welderStamps={[]} initialDocumentType="checklist" />
       </QueryClientProvider>,
     )
 

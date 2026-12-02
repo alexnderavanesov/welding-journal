@@ -281,7 +281,7 @@ describe('PreHeatTreatmentResultManagerDialog', () => {
     expect(screen.getAllByText('Заявка до ТО-120').length).toBeGreaterThan(0)
   })
 
-  it('repairs a request with no document identity through the local date and name fields', () => {
+  it.each([false, true])('repairs a request with no document identity across concurrent updates (%s)', refreshed => {
     const onCorrect = vi.fn()
     const control = {
       id: 31,
@@ -303,10 +303,10 @@ describe('PreHeatTreatmentResultManagerDialog', () => {
       preHeatTreatmentControls: [control],
     } as WeldRow
 
-    render(
+    const dialog = (record: WeldRow) => (
       <PreHeatTreatmentResultManagerDialog
         {...resultEditProps()}
-        rows={[row]}
+        rows={[record]}
         registryMode="request"
         initialRelationId={control.id}
         rootCauseTarget={{
@@ -327,15 +327,28 @@ describe('PreHeatTreatmentResultManagerDialog', () => {
         onOpenJournalRows={vi.fn()}
         onCopyDocumentName={vi.fn()}
         canOpenDocument={() => true}
-      />,
+      />
     )
+    const { rerender } = render(dialog(row))
   openEditors()
 
     fireEvent.change(screen.getByLabelText('Дата заявки'), { target: { value: '2026-08-03' } })
     fireEvent.change(screen.getByLabelText('Заявка только этого стыка'), {
       target: { value: 'Заявка ВИК до ТО-009' },
     })
-    fireEvent.click(screen.getByRole('button', { name: 'Изменить заявку этого стыка' }))
+    const save = screen.getByRole('button', { name: 'Изменить заявку этого стыка' })
+    if (refreshed) {
+      rerender(dialog({ ...row, rowVersion: '110', preHeatTreatmentControls: [
+        { ...row.preHeatTreatmentControls![0], updatedAt: '2026-08-03T13:00:00Z' },
+      ] }))
+      expect(screen.getByLabelText('Заявка только этого стыка')).toHaveValue('Заявка ВИК до ТО-009')
+      expect(screen.getByLabelText('Дата заявки')).toHaveValue('2026-08-03')
+      expect(save).toBeDisabled()
+      fireEvent.click(save)
+      expect(onCorrect).not.toHaveBeenCalled()
+      return
+    }
+    fireEvent.click(save)
 
     expect(onCorrect).toHaveBeenCalledWith({
       relationId: 31,

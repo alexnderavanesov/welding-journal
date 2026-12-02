@@ -55,6 +55,7 @@ type WeldImportScopeRequest
 import { Column,and,asc,eq,exists,getTableColumns,ilike,inArray,notExists,or,sql,type SQL,type SQLWrapper } from 'drizzle-orm'
 import { buildNumberArrayMatch, getControlMethodFilterColumnKey } from '@/server/weld-request-utils'
 import { buildNormalizedControlAvailabilityWhere } from './control-availability-sql'
+import { buildLineWeldingJournalColumnWhere } from './line-welding-journal-membership'
 
 export const filterKeys = [
   'projectTitle',
@@ -278,6 +279,7 @@ export function buildGeneratedDocumentColumnWhere(
   documentType: string | readonly string[],
   fieldKey?: string,
 ) {
+  if (documentType === 'weldingJournal') return buildLineWeldingJournalColumnWhere(query)
   const documentTypes = Array.isArray(documentType) ? [...documentType] : [documentType]
   const typeWhere = documentTypes.length === 1
     ? eq(generatedDocuments.type, documentTypes[0])

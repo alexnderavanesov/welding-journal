@@ -1,6 +1,6 @@
 import type { Dispatch, SetStateAction } from 'react'
 import type { ManagedLnkPendingResultRow } from '@/lib/managed-lnk-result-utils'
-import type { ManagedLnkResultChangeHintState } from '@/lib/use-lnk-result-modal-state'
+import type { LnkConclusionDrafts, ManagedLnkResultChangeHintState } from '@/lib/use-lnk-result-modal-state'
 import type { WeldRow } from '@/lib/dispatcher-types'
 import type { WeldFieldKey } from '@/lib/weld-fields'
 
@@ -29,7 +29,7 @@ export type UseManagedLnkResultActionsOptions = {
   setIsLnkResultModalOpen: (value: boolean) => void
   setIsLnkResultManagerOpen: (value: boolean) => void
   setManagedLnkResultMethodKey: Dispatch<SetStateAction<WeldFieldKey | ''>>
-  setManagedLnkConclusionDrafts: Dispatch<SetStateAction<Record<string, string>>>
+  setManagedLnkConclusionDrafts: Dispatch<SetStateAction<LnkConclusionDrafts>>
   setManagedLnkResultOrderIds: Dispatch<SetStateAction<number[] | null>>
   setManagedLnkResultTargetKey: Dispatch<SetStateAction<string>>
   setManagedLnkResultChangeHint: Dispatch<SetStateAction<ManagedLnkResultChangeHintState>>

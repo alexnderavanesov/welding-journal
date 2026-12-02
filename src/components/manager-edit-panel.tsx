@@ -25,7 +25,7 @@ export function ManagerEditPanel({ title, requestToken, defaultOpen = false, dis
   disabled?: boolean
   summary?: ReactNode | ((editing: boolean) => ReactNode)
   onEditingChange?: (editing: boolean) => void
-  children: ReactNode
+  children: ReactNode | ((fold: () => void) => ReactNode)
 }) {
   const id = useId()
   const [opened, setOpened] = useState(Boolean(requestToken) || defaultOpen)
@@ -49,7 +49,7 @@ export function ManagerEditPanel({ title, requestToken, defaultOpen = false, dis
       </div>
       {typeof summary === 'function' ? summary(opened) : summary}
       {mounted ? <div id={id} hidden={!opened}>
-        <div className="space-y-4">{children}</div>
+        <div className="space-y-4">{typeof children === 'function' ? children(() => setOpened(false)) : children}</div>
       </div> : null}
     </section>
   )

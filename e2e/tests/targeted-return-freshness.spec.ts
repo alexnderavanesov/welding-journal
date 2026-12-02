@@ -211,12 +211,12 @@ test('five sections: automatic freshness and separate recovery after another cli
     await measureReturn('program', '/line-program', '[data-program-grid="lines"]', 'Программа линий', common, '1 / 80', programBefore,
       { id, line: 'SM-0001', field: 'hasUzk', value: 'да' })
 
-    await reader.goto('/documents')
+    await reader.goto('/documents?type=checklist')
     await expect(reader.getByText('Найдено: 100', { exact: true })).toBeVisible({ timeout: 60000 })
     const documentsBefore = await viewSnapshot(reader, '[data-document-history-grid]', '[data-document-history-grid] .document-grid-footer')
     await reader.getByRole('navigation', { name: 'Разделы программы' }).getByRole('button', { name: 'Сварочный журнал', exact: true }).click()
     await ready(reader)
-    await writer.bringToFront(); await writer.goto('/documents')
+    await writer.bringToFront(); await writer.goto('/documents?type=checklist')
     const title = await writer.locator('[data-document-history-grid] .ag-row [col-id="title"] button').first().textContent()
     const documentRow = await documentGridRow(writer, title!)
     await revealDocumentColumn(writer, '__actions')
@@ -224,7 +224,7 @@ test('five sections: automatic freshness and separate recovery after another cli
     const confirmation = writer.getByRole('dialog').filter({ has: writer.getByRole('heading', { name: 'Удалить документ', exact: true }) })
     await confirmation.getByRole('button', { name: 'Удалить', exact: true }).click()
     await expect(writer.getByText('Найдено: 99', { exact: true })).toBeVisible({ timeout: 60000 })
-    await measureReturn('documents', '/documents', '[data-document-history-grid]', 'Документы', '[data-document-history-grid] .document-grid-footer', 'Найдено: 99', documentsBefore,
+    await measureReturn('documents', '/documents', '[data-document-history-grid="generated:checklist"]', 'Документы', '[data-document-history-grid] .document-grid-footer', 'Найдено: 99', documentsBefore,
       { deletedDocumentId: documentRow.id, title })
   } finally {
     await writeFile(info.outputPath('return-freshness.json'), JSON.stringify({ protocol: 'automatic-return-acceptance-v2', browser: browser.browserType().name(), version: browser.version(), samples: output }, null, 2))

@@ -59,4 +59,10 @@ describe('welding journal document splitting', () => {
     const pattern = 'ЖСР №[[DOCUMENT_SEQUENCE_NUMBER]]'
     expect(makeUniqueDocumentNames([pattern, pattern])).toEqual([pattern, pattern])
   })
+
+  it('reserves line names that already contain a numeric suffix', () => {
+    expect(makeUniqueDocumentNames(['Линия А', 'линия а', 'Линия А (1)'])).toEqual([
+      'Линия А (2)', 'линия а (3)', 'Линия А (1)',
+    ])
+  })
 })

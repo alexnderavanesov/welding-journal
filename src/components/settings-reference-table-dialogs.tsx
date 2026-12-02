@@ -1,4 +1,5 @@
 import {useWorkspaceFormGuard} from '@/lib/use-workspace-form-navigation'
+import { deepEqual } from '@tanstack/react-router'
 import { Checkbox } from '@/components/ui/checkbox'
 import { type ClipboardEvent, useEffect, useMemo, useRef, useState } from 'react'
 import { ArrowDown, ArrowLeft, ArrowRight, ArrowUp, Plus, Save, Trash2, X } from 'lucide-react'
@@ -37,7 +38,9 @@ export function WdiTableEditorDialog({
   onSave: SaveHandler<WdiTableSettings>
 }) {
   const confirmAction = useConfirmAction()
-  const initialGrid = useMemo(() => getWdiEditorGrid(table), [table])
+  const [openedTable] = useState(table)
+  const stale = useMemo(() => !deepEqual(openedTable, table), [openedTable, table])
+  const initialGrid = useMemo(() => getWdiEditorGrid(openedTable), [openedTable])
   const [grid, setGrid] = useState<EditableGrid>(initialGrid)
   const [error, setError] = useState<string | null>(null)
   const [isSaving, setIsSaving] = useState(false)
@@ -111,6 +114,7 @@ export function WdiTableEditorDialog({
   }
 
   async function save() {
+    if (stale) return
     setError(null)
     try {
       const nextTable = buildWdiTableFromEditorGrid(grid, {
@@ -240,6 +244,7 @@ export function WdiTableEditorDialog({
 
       <DialogFooter
         error={error}
+        stale={stale}
         isSaving={isSaving}
         onCancel={() => void requestClose()}
         onSave={() => void save()} saveLabel={saveLabel}
@@ -266,7 +271,9 @@ export function RkExposureTableEditorDialog({
   onSave: SaveHandler<RkExposureTableSettings>
 }) {
   const confirmAction = useConfirmAction()
-  const initialGrid = useMemo(() => getRkExposureEditorGrid(table), [table])
+  const [openedTable] = useState(table)
+  const stale = useMemo(() => !deepEqual(openedTable, table), [openedTable, table])
+  const initialGrid = useMemo(() => getRkExposureEditorGrid(openedTable), [openedTable])
   const [grid, setGrid] = useState<EditableGrid>(initialGrid)
   const [error, setError] = useState<string | null>(null)
   const [isSaving, setIsSaving] = useState(false)
@@ -467,6 +474,7 @@ export function RkExposureTableEditorDialog({
   }
 
   async function save() {
+    if (stale) return
     setError(null)
     try {
       const nextTable = buildRkExposureTableFromEditorGrid(grid, {
@@ -640,6 +648,7 @@ export function RkExposureTableEditorDialog({
 
       <DialogFooter
         error={error}
+        stale={stale}
         isSaving={isSaving}
         onCancel={() => void requestClose()}
         onSave={() => void save()} saveLabel={saveLabel}
@@ -747,6 +756,7 @@ function replaceRkExposureRows(source: EditableGrid, rowIndexes: number[], repla
 
 function DialogFooter({
   error,
+  stale,
   isSaving,
   onCancel,
   onSave,
@@ -755,6 +765,7 @@ function DialogFooter({
 }: {
   saveLabel?: string
   error: string | null
+  stale: boolean
   isSaving: boolean
   onCancel: () => void
   onSave: () => void
@@ -763,10 +774,10 @@ function DialogFooter({
   return (
     <div className="flex shrink-0 flex-wrap items-center gap-3 border-t border-slate-200 bg-white px-5 py-3">
       {startActions ? <div className="flex flex-wrap items-center gap-2">{startActions}</div> : null}
-      <div className="min-w-0 flex-1 text-sm text-red-600">{error}</div>
+      <div className="min-w-0 flex-1 text-sm text-red-600">{stale ? 'Таблица изменилась. Закройте редактор и откройте актуальную таблицу.' : error}</div>
       <div className="flex shrink-0 gap-2">
         <Button type="button" variant="outline" onClick={onCancel}>Отмена</Button>
-        <Button type="button" onClick={onSave} disabled={isSaving}>
+        <Button type="button" onClick={onSave} disabled={isSaving || stale}>
           {isSaving ? null : <Save className="mr-2 h-4 w-4" />}
           {isSaving ? 'Сохраняем...' : saveLabel}
         </Button>

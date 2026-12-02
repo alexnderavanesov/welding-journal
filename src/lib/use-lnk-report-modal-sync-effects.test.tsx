@@ -14,8 +14,8 @@ it('keeps mixed selected requests, method and values when the candidate filter h
     useLnkReportModalSyncEffects({
       availableLnkRequestRows: [], controlProcessSettings: DEFAULT_CONTROL_PROCESS_SETTINGS,
       isLnkRowsContextReady: ready, isLnkRequestModalOpen: false, isLnkResultManagerOpen: false, isLnkResultModalOpen: true,
-      lnkRows: contextRows, managedLnkResultEntries: [], managedLnkResultMethodKey: '', managedLnkResultMethods: [],
-      setLnkResultDraft: setState, setManagedLnkConclusionDrafts: vi.fn(), setManagedLnkResultMethodKey: vi.fn(), setSelectedLnkIds: vi.fn(),
+      lnkRows: contextRows, managedLnkResultMethodKey: '', managedLnkResultMethods: [],
+      setLnkResultDraft: setState, setManagedLnkResultMethodKey: vi.fn(), setSelectedLnkIds: vi.fn(),
     })
     return state
   }, { initialProps: { contextRows: rows, ready: true } })

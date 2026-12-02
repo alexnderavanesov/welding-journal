@@ -1,5 +1,5 @@
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
-import { useEffect } from 'react'
+import { useEffect, useState } from 'react'
 import { fireEvent, render as baseRender, screen, waitFor, within } from '@testing-library/react'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 
@@ -16,6 +16,7 @@ beforeEach(() => { access.canDelete = true })
 
 const vikRow = {
   id: 1,
+  rowVersion: '71',
   projectTitle: 'Проект А',
   subtitleCode: 'Шифр-А',
   line: 'Линия-1',
@@ -50,8 +51,10 @@ function renderDialog(overrides: Partial<Parameters<typeof LnkResultManagerDialo
     { row: vikRow, method: vikMethod, changeKey: '1:vikRequest' },
     { row: rkRow, method: rkMethod, changeKey: '2:rkRequest' },
   ]
-  render(
-    <LnkResultManagerDialog
+  type Updates = Partial<Parameters<typeof LnkResultManagerDialog>[0]>
+  function Manager({ updates, editorKey }: { updates: Updates; editorKey?: string }) {
+    const [conclusionDrafts, setConclusionDrafts] = useState(overrides.conclusionDrafts ?? {})
+    return <LnkResultManagerDialog key={editorKey}
       rows={[vikRow, rkRow]}
       methods={[vikMethod, rkMethod]}
       entries={entries}
@@ -59,7 +62,6 @@ function renderDialog(overrides: Partial<Parameters<typeof LnkResultManagerDialo
       isContextReady
       methodKey=""
       initialEntryKey="1:vikRequest"
-      conclusionDrafts={{}}
       pendingResultChanges={{}}
       changeHint={null}
       isResultReplacementPending={false}
@@ -72,20 +74,50 @@ function renderDialog(overrides: Partial<Parameters<typeof LnkResultManagerDialo
       onCopyDocumentName={vi.fn()}
       canOpenDocument={() => true}
       onMethodChange={vi.fn()}
-      onConclusionDraftChange={vi.fn()}
       onRenameConclusion={vi.fn()}
       onReplaceResult={vi.fn()}
       onClearResult={vi.fn()}
       onResetPendingChanges={vi.fn()}
       onSaveChanges={vi.fn()}
       {...overrides}
-    />,
-  )
+      {...updates}
+      conclusionDrafts={conclusionDrafts}
+      setConclusionDrafts={setConclusionDrafts}
+    />
+  }
+  const { rerender } = render(<Manager updates={{}} />)
   if (edit) openEditors()
-  return { onOpenRows, onOpenDocument, onOpenJournalRows }
+  return { onOpenRows, onOpenDocument, onOpenJournalRows, update: (next: Updates, editorKey?: string) => rerender(<Manager updates={next} editorKey={editorKey} />) }
 }
 
 describe('LnkResultManagerDialog', () => {
+  it.each([false, true])('keeps an edited conclusion through a colleague change and a second refresh after reset (reopened %s)', reopened => {
+    const row = { ...vikRow, rowVersion: '71' }
+    const entries = [{ row, method: vikMethod, changeKey: '1:vikRequest' }]
+    const onRenameConclusion = vi.fn()
+    const { update } = renderDialog({ rows: [row], entries, onRenameConclusion })
+    const name = () => screen.getByPlaceholderText('Заключение только этого стыка')
+    fireEvent.change(name(), { target: { value: 'Моё заключение' } })
+    const remote = { ...row, vikConclusion: 'Заключение коллеги', rowVersion: '72' }
+    const editorKey = reopened ? 'return-from-root-cause' : undefined
+    update({ rows: [remote], entries: [{ ...entries[0], row: remote }] }, editorKey)
+    if (reopened) openEditors()
+    expect(name()).toHaveValue('Моё заключение')
+    const save = screen.getByRole('button', { name: 'Изменить заключение этого стыка', hidden: true })
+    expect(save).toBeDisabled()
+    fireEvent.click(save)
+    expect(onRenameConclusion).not.toHaveBeenCalled()
+    fireEvent.click(screen.getByRole('button', { name: 'Загрузить текущие реквизиты' }))
+    expect(name()).toHaveValue('Заключение коллеги')
+    const second = { ...remote, vikConclusion: 'Ещё одна правка коллеги', rowVersion: '73' }
+    update({ rows: [second], entries: [{ ...entries[0], row: second }] }, editorKey)
+    expect(name()).toHaveValue(second.vikConclusion)
+    expect(screen.getByRole('button', { name: 'Изменить заключение этого стыка', hidden: true })).toBeDisabled()
+    fireEvent.change(name(), { target: { value: 'Сверенное название' } })
+    fireEvent.click(screen.getByRole('button', { name: 'Изменить заключение этого стыка', hidden: true }))
+    expect(onRenameConclusion).toHaveBeenCalledOnce()
+    expect(onRenameConclusion).toHaveBeenCalledWith(second, 'vikRequest', 'Сверенное название')
+  })
   it('hides mutations initially and opens the same two scopes from button or context menu', () => {
     renderDialog({}, false)
     expect(screen.queryByRole('button', { name: 'Удалить результат' })).not.toBeInTheDocument()
@@ -163,7 +195,7 @@ describe('LnkResultManagerDialog', () => {
 
   it.each([
     { pendingResultChanges: { '2:rkRequest': 'годен' } },
-    { conclusionDrafts: { '1:pvkRequest': 'Новое имя' } },
+    { conclusionDrafts: { '1:pvkRequest': { version: '71', value: { name: 'Новое имя', date: '2026-08-15' } } } },
     { isResultReplacementPending: true },
     { isConclusionCorrectionPending: true },
     { isRequestCorrectionPending: true },

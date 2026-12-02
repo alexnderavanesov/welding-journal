@@ -13,6 +13,22 @@ function renderWithConfirmAction(children: ReactNode) {
 }
 
 describe('settings reference table dialogs', () => {
+  it.each(['WDI', 'РК'])('preserves the %s matrix draft and blocks applying it over a refreshed source table', (type) => {
+    const onSave = vi.fn()
+    const editor = (diameter: number) => type === 'WDI'
+      ? <WdiTableEditorDialog table={{ fileName: 'WDI', uploadedAt: '', diameters: [diameter], thicknesses: [3], values: [[1]] }} onSave={onSave} onClose={vi.fn()} />
+      : <RkExposureTableEditorDialog table={{ fileName: 'РК', uploadedAt: '', entries: [{ diameter, options: [{ label: '1', values: ['1'], isDefault: true, note: '' }] }] }} onSave={onSave} onClose={vi.fn()} />
+    const { rerender } = renderWithConfirmAction(editor(57))
+    const input = screen.getByLabelText(type === 'WDI' ? 'Диаметр 1' : 'Диаметр группы 1')
+    fireEvent.paste(input, { clipboardData: { getData: () => type === 'WDI' ? '60\t2' : '60\t1\t+\t' } })
+    rerender(<ConfirmActionProvider>{editor(89)}</ConfirmActionProvider>)
+    expect(screen.getByText('Таблица изменилась. Закройте редактор и откройте актуальную таблицу.')).toBeVisible()
+    const save = screen.getByRole('button', { name: 'Сохранить справочник' })
+    expect(save).toBeDisabled()
+    fireEvent.click(save)
+    expect(onSave).not.toHaveBeenCalled()
+  })
+
   it('pastes an Excel range into the WDI matrix and saves the edited table', async () => {
     const onSave = vi.fn().mockResolvedValue(true)
     const onClose = vi.fn()

@@ -3,7 +3,7 @@ import type { ManualGeneratedDocumentType } from '@/lib/generated-document-types
 
 export type DocumentGenerationRequest = {
   id: number
-  type: ManualGeneratedDocumentType
+  type: Exclude<ManualGeneratedDocumentType, 'weldingJournal'>
   rows: WeldRow[]
 }
 

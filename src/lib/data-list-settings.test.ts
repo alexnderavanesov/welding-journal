@@ -5,6 +5,7 @@ import {
   normalizeDataListSettings,
   isSystemDataListOption,
   saveDataListSettings,
+  saveDataListSettingsAndWait,
   loadDataListSettings,
   applyRemoteDataListSettings,
   prepareDataListSettingsChange,
@@ -16,6 +17,16 @@ describe('data list settings', () => {
       connectionTypesVersion: 1,
       weldingTypes: ['РАД', 'РД'], connectionTypes: ['С17', 'У19', 'Т', 'Т1', 'Т3', 'Т4Д'], materialGroups: ['М01', 'М05', 'М11'], testTypes: ['ГИ', 'ПИ'],
     })
+  })
+
+  it('checks the displayed reference lists again after the operator confirms the change', async () => {
+    const original = loadDataListSettings()
+    applyRemoteDataListSettings({ ...original, materialGroups: [...original.materialGroups, 'М88'] })
+    const next = { ...original, materialGroups: [...original.materialGroups, 'М99'] }
+    await expect(saveDataListSettingsAndWait(next, original)).rejects.toThrow('Справочники изменились')
+    expect(loadDataListSettings().materialGroups).toContain('М88')
+    expect(loadDataListSettings().materialGroups).not.toContain('М99')
+    applyRemoteDataListSettings(original)
   })
 
   it('keeps custom and legacy codes, deduplicates system codes and allows an empty test list', () => {

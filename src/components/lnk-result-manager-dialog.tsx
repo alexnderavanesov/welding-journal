@@ -2,9 +2,11 @@ import { ALL_LNK_FIELD_METHODS } from '@/lib/lnk-report-config'
 import { LNK_CONCLUSION_DOCUMENTS } from '@/lib/workflow-document-choices'
 import { WorkflowManagerViews, WorkflowDocumentLink, useWorkflowManagerView } from './workflow-manager-views'
 import { useDocumentPositionChange } from '@/lib/use-document-position-change'
+import { useControlledWorkflowPositionDraft, useWorkflowPositionDraft } from '@/lib/use-workflow-position-draft'
+import type { LnkConclusionDrafts } from '@/lib/use-lnk-result-modal-state'
 import { ConclusionPositionChangeHelp, ManagerEditPanel, ManagerEditSection, useDocumentJointCount } from './manager-edit-panel'
 import { DocumentConnectionsButton } from './document-connections-button'
-import { useCallback, useEffect, useMemo, useRef, useState, type MouseEvent } from 'react'
+import { useCallback, useEffect, useMemo, useRef, useState, type Dispatch, type MouseEvent, type SetStateAction } from 'react'
 import { FileSpreadsheet, Layers3, ListFilter, Pencil, Plus, Search, Trash2 } from 'lucide-react'
 
 import { DialogContextMenuLayer, type DialogContextMenuLayerHandle } from '@/components/dialog-context-menu-layer'
@@ -57,7 +59,7 @@ export type LnkResultManagerDialogProps = {
   isContextReady: boolean
   methodKey: WeldFieldKey | ''
   initialEntryKey: string
-  conclusionDrafts: Record<string, string>
+  conclusionDrafts: LnkConclusionDrafts
   pendingResultChanges: Record<string, string | null>
   changeHint: LnkResultChangeHintState
   isResultReplacementPending: boolean
@@ -76,7 +78,7 @@ export type LnkResultManagerDialogProps = {
   onCopyDocumentName: (documentName: string) => void
   canOpenDocument: (fieldKey: WeldFieldKey) => boolean
   onMethodChange: (methodKey: WeldFieldKey | '') => void
-  onConclusionDraftChange: (changeKey: string, value: string) => void
+  setConclusionDrafts: Dispatch<SetStateAction<LnkConclusionDrafts>>
   onRenameConclusion: (row: WeldRow, methodKey: WeldFieldKey, conclusionName: string, conclusionDate?: string) => void
   onRepairRequest?: (row: WeldRow, methodKey: WeldFieldKey, requestName: string, requestDate: string) => void
   onReplaceResult: (row: WeldRow, methodKey: WeldFieldKey, result: string) => void
@@ -122,7 +124,7 @@ export function LnkResultManagerDialog({
   onCopyDocumentName,
   canOpenDocument,
   onMethodChange,
-  onConclusionDraftChange,
+  setConclusionDrafts,
   onRenameConclusion,
   onRepairRequest,
   onReplaceResult,
@@ -226,41 +228,37 @@ export function LnkResultManagerDialog({
   const selectedRequest = selectedEntry
     ? String(selectedEntry.row[selectedEntry.method.requestKey] ?? '').trim()
     : ''
-  const [repairConclusionDates, setRepairConclusionDates] = useState<Record<string, string>>({})
-  const repairConclusionDate = repairConclusionDates[activeSelectedEntryKey] ?? parseDateLikeToIso(selectedConclusionDate) ?? ''
-  const setRepairConclusionDate = (date: string) => {
-    setRepairConclusionDates(current => ({ ...current, [activeSelectedEntryKey]: date }))
-  }
+  const version = String(selectedRow?.rowVersion ?? '')
+  const conclusionEditor = useControlledWorkflowPositionDraft(activeSelectedEntryKey, version, {
+    name: selectedConclusion, date: parseDateLikeToIso(selectedConclusionDate) ?? '',
+  }, conclusionDrafts, setConclusionDrafts)
+  const repairConclusionDate = conclusionEditor.value.date
+  const conclusionName = conclusionEditor.value.name
+  const setConclusionName = (name: string) => conclusionEditor.change({ name })
   const selectedRequestDate = selectedEntry
     ? String(selectedEntry.row[selectedEntry.method.requestDateKey] ?? '').trim()
     : ''
   const layeredRemovalBusy = isLayeredControlRemovalPending || isResultReplacementPending || isConclusionCorrectionPending || isRequestCorrectionPending
   const layeredRemovalDraftReason = Object.keys(pendingResultChanges).length > 0
     ? 'Сначала сохраните или отмените изменения результатов.'
-    : selectedEntry && formatCustomDocumentName(conclusionDrafts[selectedEntry.changeKey] ?? selectedConclusion) !== formatCustomDocumentName(selectedConclusion)
+    : selectedEntry && formatCustomDocumentName(conclusionName) !== formatCustomDocumentName(selectedConclusion)
       ? 'Сначала примените переименование или верните прежнее название заключения.'
       : null
   const selectedLayeredFeedback = selectedMethod?.requestKey === 'pvkRequest' && layeredControlRemovalFeedback?.rowId === selectedRow?.id &&
     (layeredControlRemovalFeedback?.tone !== 'success' || !selectedRow?.layeredControlAssigned)
     ? layeredControlRemovalFeedback
     : null
+  const requestEditor = useWorkflowPositionDraft(activeSelectedEntryKey, version, {
+    name: selectedRequest, date: parseDateLikeToIso(selectedRequestDate) ?? '',
+  })
+  const requestRepairDraft = requestEditor.value
   const isRequestIntegrityRepair = Boolean(
     selectedEntry &&
     rootCauseTarget?.documentPart === 'request' &&
     rootCauseTarget.rowId === selectedEntry.row.id &&
     rootCauseTarget.methodCode === selectedEntry.method.code &&
-    !selectedRequest,
+    (!selectedRequest || requestEditor.stale),
   )
-  const [requestRepairDraft, setRequestRepairDraft] = useState(() => ({
-    name: selectedRequest,
-    date: parseDateLikeToIso(selectedRequestDate) ?? '',
-  }))
-  useEffect(() => {
-    setRequestRepairDraft({
-      name: selectedRequest,
-      date: parseDateLikeToIso(selectedRequestDate) ?? '',
-    })
-  }, [activeSelectedEntryKey, selectedRequest, selectedRequestDate])
   const selectedDocumentReference = useMemo(
     () => selectedRow && selectedMethod
       ? getSystemDocumentReferenceForField(selectedRow, selectedMethod.conclusionKey)
@@ -544,10 +542,7 @@ export function LnkResultManagerDialog({
                         value={requestRepairDraft.date}
                         autoFocus={rootCauseTarget?.focus === 'date'}
                         disabled={metadataBlocked || isRequestCorrectionPending || isLayeredControlRemovalPending}
-                        onChange={(event) => setRequestRepairDraft((current) => ({
-                          ...current,
-                          date: event.target.value,
-                        }))}
+                        onChange={(event) => requestEditor.change({ date: event.target.value })}
                       />
                     </label>
                     <label className="space-y-1.5 text-xs font-medium text-slate-600">
@@ -556,10 +551,7 @@ export function LnkResultManagerDialog({
                         value={requestRepairDraft.name}
                         autoFocus={rootCauseTarget?.focus === 'name'}
                         disabled={metadataBlocked || isRequestCorrectionPending || isLayeredControlRemovalPending}
-                        onChange={(event) => setRequestRepairDraft((current) => ({
-                          ...current,
-                          name: event.target.value,
-                        }))}
+                        onChange={(event) => requestEditor.change({ name: event.target.value })}
                       />
                     </label>
                   </div>
@@ -568,14 +560,14 @@ export function LnkResultManagerDialog({
                       type="button"
                       size="sm"
                       disabled={
-                        metadataBlocked || isRequestCorrectionPending ||
+                        requestEditor.stale || metadataBlocked || isRequestCorrectionPending ||
                         isLayeredControlRemovalPending ||
                         !requestRepairDraft.name.trim() ||
                         !requestRepairDraft.date ||
                         !onRepairRequest
                       }
                       onClick={() => onRepairRequest?.(
-                        selectedEntry.row,
+                        { ...selectedEntry.row, rowVersion: requestEditor.version },
                         selectedEntry.method.requestKey,
                         requestRepairDraft.name.trim(),
                         requestRepairDraft.date,
@@ -590,6 +582,13 @@ export function LnkResultManagerDialog({
               <div onContextMenu={(event) => {
                 if (!isNativeContextMenuTarget(event.target)) openResultContextMenu(event, selectedEntry)
               }}>
+                {requestEditor.stale || conclusionEditor.stale ? <div role="alert" className="text-sm text-amber-800">
+                  Стык изменён другим пользователем. Ваши правки остались в форме.{' '}
+                  <Button variant="outline" size="sm" onClick={() => {
+                    if (requestEditor.stale) requestEditor.reset()
+                    if (conclusionEditor.stale) conclusionEditor.reset()
+                  }}>Загрузить текущие реквизиты</Button>
+                </div> : null}
                 <ManagerEditPanel key={selectedEntry.changeKey} title="Результат и заключение" onEditingChange={handleEditingChange}
                   defaultOpen={editingEntryKey.current === selectedEntry.changeKey}
                   requestToken={dateEditorTarget?.entryKey === selectedEntry.changeKey ? dateEditorTarget.token
@@ -632,39 +631,39 @@ export function LnkResultManagerDialog({
                       <section aria-label="Дозаполнение реквизитов результата" className="space-y-2">
                         <p className="text-xs text-slate-600">Сохраните название и дату вместе. Результат и история останутся без изменений.</p>
                         <label className="block text-xs">Наименование заключения
-                          <Input value={conclusionDrafts[selectedEntry.changeKey] ?? ''}
+                          <Input value={conclusionName}
                             disabled={metadataBlocked || isConclusionCorrectionPending}
-                            onChange={(event) => onConclusionDraftChange(selectedEntry.changeKey, event.target.value)} />
+                            onChange={(event) => setConclusionName(event.target.value)} />
                         </label>
                         <label className="block text-xs">Дата контроля
                           <Input type="date" value={repairConclusionDate} disabled={metadataBlocked || isConclusionCorrectionPending}
-                            onChange={(event) => setRepairConclusionDate(event.target.value)} />
+                            onChange={(event) => conclusionEditor.change({ date: event.target.value })} />
                         </label>
-                        <Button type="button" disabled={metadataBlocked || isConclusionCorrectionPending || getDocumentRequisiteErrors({
-                          name: conclusionDrafts[selectedEntry.changeKey], date: repairConclusionDate,
+                        <Button type="button" disabled={conclusionEditor.stale || metadataBlocked || isConclusionCorrectionPending || getDocumentRequisiteErrors({
+                          name: conclusionName, date: repairConclusionDate,
                         }).length > 0}
-                          onClick={() => onRenameConclusion(selectedRow, selectedMethod.requestKey,
-                            conclusionDrafts[selectedEntry.changeKey] ?? '', repairConclusionDate)}>
+                          onClick={() => onRenameConclusion({ ...selectedRow, rowVersion: conclusionEditor.version }, selectedMethod.requestKey,
+                            conclusionName, repairConclusionDate)}>
                           {isConclusionCorrectionPending ? 'Сохраняем…' : 'Дозаполнить реквизиты'}
                         </Button>
                       </section>
                     ) : <ResultManagerDocumentEditor
-                      value={conclusionDrafts[selectedEntry.changeKey] ?? selectedConclusion}
+                      value={conclusionName}
                       placeholder="Заключение только этого стыка"
                       actionLabel="Изменить заключение этого стыка"
                       hint={metadataBlocked ? 'Сначала сохраните или отмените изменения результатов.' : 'Другое название перенесёт только эту позицию в отдельное заключение или присоединит к существующему с той же датой. Остальные позиции останутся в прежнем документе.'}
                       disabled={metadataBlocked || isConclusionCorrectionPending || isLayeredControlRemovalPending}
                       canRename={Boolean(
-                        !isConclusionCorrectionPending &&
+                        !isConclusionCorrectionPending && !conclusionEditor.stale &&
                         !metadataBlocked &&
                         !isLayeredControlRemovalPending &&
-                        formatCustomDocumentName(conclusionDrafts[selectedEntry.changeKey] ?? selectedConclusion) &&
-                        formatCustomDocumentName(conclusionDrafts[selectedEntry.changeKey] ?? selectedConclusion) !== selectedConclusion
+                        formatCustomDocumentName(conclusionName) &&
+                        formatCustomDocumentName(conclusionName) !== selectedConclusion
                       )}
-                      onChange={(value) => onConclusionDraftChange(selectedEntry.changeKey, value)}
+                      onChange={setConclusionName}
                       onRename={(value) => void confirmPositionChange({ previousName: selectedConclusion, nextName: value,
                         position: `${selectedRow.line} · ${selectedRow.joint} · ${selectedMethod.code}`,
-                        save: () => onRenameConclusion(selectedRow, selectedMethod.requestKey, value) })}
+                        save: () => onRenameConclusion({ ...selectedRow, rowVersion: conclusionEditor.version }, selectedMethod.requestKey, value) })}
                     />}
                   </div>
                   </details> : null}

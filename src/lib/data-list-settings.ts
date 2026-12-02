@@ -83,7 +83,10 @@ export function saveDataListSettings(settings: DataListSettings, options: { sync
   if (options.syncRemote !== false) persistProjectSettingToRemote(PROJECT_SETTING_KEYS.dataList, normalizedSettings)
 }
 
-export async function saveDataListSettingsAndWait(settings: DataListSettings) {
+export async function saveDataListSettingsAndWait(settings: DataListSettings, original: DataListSettings) {
+  if (JSON.stringify(loadDataListSettings()) !== JSON.stringify(original)) {
+    throw new Error('Справочники изменились. Проверьте актуальные значения и повторите изменение.')
+  }
   const normalizedSettings = normalizeDataListSettings({ ...settings, connectionTypesVersion: 1 })
   await persistProjectSettingToRemoteAndWait(PROJECT_SETTING_KEYS.dataList, normalizedSettings)
   saveDataListSettings(normalizedSettings, { syncRemote: false })

@@ -20,7 +20,6 @@ type WeldingJournalHeaderActionsProps = {
   onToggleShowMenu: () => void
   isGenerateMenuOpen: boolean
   onToggleGenerateMenu: () => void
-  onGenerateWeldingJournalDocument: () => void
   onGenerateChecklistDocument: () => void
   onGenerateZniDocument: () => void
   onGenerateCustomDocument?: (type: CustomDocumentType) => void
@@ -41,7 +40,6 @@ export function WeldingJournalHeaderActions({
   onToggleShowMenu,
   isGenerateMenuOpen,
   onToggleGenerateMenu,
-  onGenerateWeldingJournalDocument,
   onGenerateChecklistDocument,
   onGenerateZniDocument,
   onGenerateCustomDocument,
@@ -83,7 +81,6 @@ export function WeldingJournalHeaderActions({
         onToggle={onToggleGenerateMenu}
         widthClassName="w-56"
         items={[
-          { label: 'ЖСР', onClick: onGenerateWeldingJournalDocument },
           { label: 'Чек-лист', onClick: onGenerateChecklistDocument },
           { label: 'ЗНИ', onClick: onGenerateZniDocument },
           ...CUSTOM_DOCUMENT_TYPES.map(type => ({ label: customNames[type], onClick: () => onGenerateCustomDocument?.(type), disabled: !onGenerateCustomDocument })),

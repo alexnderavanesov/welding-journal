@@ -30,7 +30,7 @@ const preStageFields: Record<string, Set<string>> = {
 const primaryEntities: Record<string, string[]> = {
   saveJointWorkClosures: ['work_closures'], saveBulkWorkClosures: ['work_closures'],
   saveDuplicateControl: ['duplicate_controls'], saveDuplicateControls: ['duplicate_controls'], deleteDuplicateControl: ['duplicate_controls'],
-  saveDocumentGenerationSelection: ['generated_documents'], saveRemoteGeneratedDocuments: ['generated_documents'], deleteRemoteGeneratedDocument: ['generated_documents'], applyDocumentOperation: ['generated_documents'],
+  refreshLineWeldingJournals: ['generated_documents'], saveDocumentGenerationSelection: ['generated_documents'], saveRemoteGeneratedDocuments: ['generated_documents'], deleteRemoteGeneratedDocument: ['generated_documents'], applyDocumentOperation: ['generated_documents'],
   saveRemoteDocumentTemplate: ['document_templates'], updateRemoteDocumentTemplate: ['document_templates'], deleteRemoteDocumentTemplate: ['document_templates'], cleanupRemoteDocumentTemplateFiles: ['document_templates'],
   saveSpecialist: ['specialists'], archiveSpecialist: ['specialists'],
   saveWelderStampRecords: ['welder_stamps'], saveWelderStampSuspensionRecords: ['welder_stamp_suspensions'],

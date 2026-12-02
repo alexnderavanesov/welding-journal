@@ -1,14 +1,15 @@
 import { CUSTOM_DOCUMENT_TYPES } from '@/lib/custom-document-types'
-import { and, eq, like, sql } from 'drizzle-orm'
+import { and, eq, getTableName, like, sql } from 'drizzle-orm'
 
 import { requireDb } from '@/db'
-import { generatedDocuments, generatedDocumentWeldJoints } from '@/db/schema'
+import { generatedDocuments, generatedDocumentWeldJoints, weldJoints } from '@/db/schema'
 import { ALL_LNK_FIELD_METHODS as LNK_METHODS } from '@/lib/lnk-report-config'
 import { PRE_HEAT_TREATMENT_REPORT_FIELDS } from '@/lib/pre-heat-treatment-report-fields'
 import { getSystemDocumentTemplateIdForField } from '@/lib/system-document-template-types'
 import { getCurrentPstoCycle } from '@/lib/tvmt-cycle'
 import type { WeldFieldKey, WeldInput } from '@/lib/weld-fields'
 import { buildNumberArrayMatch } from '@/server/weld-request-utils'
+import { buildLineWeldingJournalMembership } from './line-welding-journal-membership'
 
 export type GeneratedDocumentRowFields = {
   jsrDocument?: string | null
@@ -45,6 +46,7 @@ export type GeneratedDocumentRowAssignment = {
   title: string
   periodFrom?: string | null
   sourceMetadata?: string | null
+  automaticJournal?: boolean
 }
 
 type SystemDocumentFieldMatch = {
@@ -81,7 +83,12 @@ export function applyGeneratedDocumentFields<Row extends GeneratedDocumentCarrie
   return rows.map((row) => {
     const weldAssignments = assignmentsByWeldId.get(Number(row.id))
     if (!weldAssignments) return row as Row & GeneratedDocumentRowFields
-    const jsrAssignment = weldAssignments.find((assignment) => assignment.type === 'weldingJournal')
+    let jsrAssignment: GeneratedDocumentRowAssignment | undefined
+    for (const assignment of weldAssignments) {
+      if (assignment.type !== 'weldingJournal') continue
+      if (assignment.automaticJournal || !jsrAssignment || assignment.documentId > jsrAssignment.documentId) jsrAssignment = assignment
+      if (assignment.automaticJournal) break
+    }
     const checklistAssignment = weldAssignments.find((assignment) => assignment.type === 'checklist')
     const zniAssignment = weldAssignments.find((assignment) => assignment.type === 'zni')
     const layeredVikEdgesAssignment = weldAssignments.find(
@@ -298,6 +305,19 @@ export async function loadGeneratedDocumentAssignments<Row extends GeneratedDocu
   if (ids.length === 0) return []
 
   const database = db ?? requireDb()
+  // Both sources are narrowed to the requested weld IDs before grouping. Keeping
+  // this in one SQL statement avoids another round trip on every page and card.
+  // The unique line index yields at most one journal per weld. Start with the requested
+  // welds even just after initial publication, when PostgreSQL still estimates one journal.
+  const links = systemOnly ? generatedDocumentWeldJoints : sql`(
+    select ${generatedDocumentWeldJoints.documentId}, ${generatedDocumentWeldJoints.weldJointId}
+    from ${generatedDocumentWeldJoints} where ${buildNumberArrayMatch(generatedDocumentWeldJoints.weldJointId, ids)}
+    union all
+    select journal.id, ${weldJoints.id} from ${weldJoints}
+    cross join lateral (select ${generatedDocuments.id} from ${generatedDocuments}
+      where ${buildLineWeldingJournalMembership()} limit 1) journal
+    where ${buildNumberArrayMatch(weldJoints.id, ids)}
+  ) as ${sql.identifier(getTableName(generatedDocumentWeldJoints))}`
   // A shared document may contain hundreds of thousands of source positions.
   // Fetch it once, not once per weld of the visible page. Row links only need
   // the stage/cycle discriminator; the persisted metadata remains untouched.
@@ -309,17 +329,17 @@ export async function loadGeneratedDocumentAssignments<Row extends GeneratedDocu
       title: generatedDocuments.title,
       periodFrom: generatedDocuments.periodFrom,
       sourceMetadata: generatedDocuments.sourceMetadata,
+      automaticJournal: sql<boolean>`${generatedDocuments.journalProject} is not null`,
     })
-    .from(generatedDocumentWeldJoints)
+    .from(links)
     .innerJoin(generatedDocuments, eq(generatedDocuments.id, generatedDocumentWeldJoints.documentId))
-    .where(and(
-      buildNumberArrayMatch(generatedDocumentWeldJoints.weldJointId, ids),
-      systemOnly ? like(generatedDocuments.type, 'system:%') : undefined,
-    ))
+    .where(systemOnly ? and(buildNumberArrayMatch(generatedDocumentWeldJoints.weldJointId, ids),
+      like(generatedDocuments.type, 'system:%')) : undefined)
     .groupBy(generatedDocuments.id)
-  return documents.flatMap(({ weldJointIds, sourceMetadata, ...document }) => {
+  return documents.flatMap(({ weldJointIds, sourceMetadata, automaticJournal, ...document }) => {
     const compactMetadata = JSON.stringify(parseSystemDocumentSourceMetadata(sourceMetadata))
-    return weldJointIds.map(weldJointId => ({ ...document, weldJointId, sourceMetadata: compactMetadata }))
+    const assignment = automaticJournal ? { ...document, automaticJournal } : document
+    return weldJointIds.map(weldJointId => ({ ...assignment, weldJointId, sourceMetadata: compactMetadata }))
   })
 }
 

@@ -449,7 +449,8 @@ test('documents: registries, composition, links, formation and file', async ({ p
       await grid.getByRole('textbox',{name:'Поиск документов'}).fill('')
       await expect(found).toHaveText(unfiltered,{timeout:120000})
     }
-    await measure('docs:formation',async () => { await page.getByRole('tab',{name:'Формирование',exact:true}).click(); await visible(page.getByText('Формирование ЖСР',{exact:true})) })
+    await button(page,'Чек-лист').click()
+    await measure('docs:formation',async () => { await page.getByRole('tab',{name:'Формирование',exact:true}).click(); await visible(page.getByText('Формирование Чек-листа',{exact:true})) })
   })
 })
 
@@ -1045,7 +1046,7 @@ test('table: global prefix, selection, grouping, deep scroll and sorting', async
   })
 })
 
-test('document: source members, relationships, saved workbook and new JSR', async ({ page }, info) => {
+test('document: source members, relationships, saved workbook and new checklist', async ({ page }, info) => {
   await audit(page,info,async measure => {
     await page.goto('/documents')
     const grid = page.locator('[data-document-history-grid]')
@@ -1089,13 +1090,13 @@ test('document: source members, relationships, saved workbook and new JSR', asyn
       await visible(links.getByText(/AGS-VIK-9001|AGS-RK-9001/))
     })
     await page.keyboard.press('Escape')
-    await button(page,'ЖСР').click(); await page.getByRole('tab',{name:'Формирование'}).click()
+    await button(page,'Чек-лист').click(); await page.getByRole('tab',{name:'Формирование'}).click()
 
     // One new document per complete run. Each release clone starts with the same four distinct free joints.
     const { withE2eDatabase } = await import('../database')
     const [free] = await withE2eDatabase(async db => (await db.query(`select j.joint,j.weld_date::text as day from weld_joints j
       where j.line=$1 and j.joint in ('F000000018003','F000000018004','F000000018005','F000000018006')
-      and not exists(select 1 from generated_document_weld_joints r join generated_documents d on d.id=r.document_id where d.type='weldingJournal' and r.weld_joint_id=j.id)
+      and not exists(select 1 from generated_document_weld_joints r join generated_documents d on d.id=r.document_id where d.type='checklist' and r.weld_joint_id=j.id)
       order by j.id limit 1`,[line])).rows)
     expect(free).toBeTruthy()
     const scope = page.locator('details').filter({has:page.locator('summary').filter({hasText:'Линии'})})
@@ -1112,14 +1113,22 @@ test('document: source members, relationships, saved workbook and new JSR', asyn
     await page.getByLabel('Название документа').fill(formed)
     await measure('docs:generate',async () => {
       await button(page,'Сформировать').click()
-      await visible(page.getByText('ЖСР «' + formed + '» сформирован и добавлен в историю.',{exact:true}))
+      await visible(page.getByText('Чек-лист «' + formed + '» сформирован и добавлен в историю.',{exact:true}))
     })
     await page.getByRole('tab',{name:'История'}).click()
     await find.fill(formed)
-    await visible(button(grid,formed))
+    await expect(grid.getByText('Найдено: 1', { exact: true })).toBeVisible()
+    const savedDocument = await documentGridRow(page, formed)
+    const members = await withE2eDatabase(async db => (await db.query(
+      `select j.joint from generated_documents d
+       join generated_document_weld_joints m on m.document_id=d.id
+       join weld_joints j on j.id=m.weld_joint_id
+       where d.type='checklist' and d.title=$1 order by j.joint`, [formed],
+    )).rows.map(row => row.joint as string))
+    expect(members).toEqual(expected)
     let file = ''
     await measure('docs:generated-download',async () => {
-      file = await captureFinishedDownload(page, () => grid.getByTitle('Скачать Excel',{exact:true}).first().click())
+      file = await captureFinishedDownload(page, () => savedDocument.actions.getByTitle('Скачать Excel',{exact:true}).click())
     })
     const sheet = XLSX.read(await readFile(file),{type:'buffer'}).Sheets['Бланк']
     const saved = XLSX.utils.sheet_to_json<string[]>(sheet,{header:1}).slice(1).filter(row=>row[0])

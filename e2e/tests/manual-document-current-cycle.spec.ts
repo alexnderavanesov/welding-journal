@@ -4,6 +4,7 @@ import { readFile } from 'node:fs/promises'
 import * as XLSX from 'xlsx'
 import { withE2eDatabase } from '../database'
 import { cleanupLineProgramProjects, withLineProgramFixture } from '../line-program-fixtures'
+import { withLineJournalRegistry } from '../line-journal-fixture'
 import { documentGridRow } from '../document-grid'
 import { createDocumentTemplateFileStore, resolveDocumentTemplateStorageDirectory } from '../../src/server/document-template-files'
 
@@ -21,7 +22,7 @@ test.afterEach(async ({ page }) => {
   if (fileKey) await store.delete(fileKey)
 })
 
-test('Общие и пользовательские документы: формирование и свежий Excel используют текущий цикл, включая пустой повтор', async ({ page }) => {
+test('Общие и пользовательские документы: формирование и свежий Excel используют текущий цикл, включая пустой повтор', async ({ page }) => withLineJournalRegistry(async () => {
   test.setTimeout(120_000)
   expect(process.env.DOCUMENT_TEMPLATE_STORAGE_PATH).toContain('welding-e2e-templates-')
   const book = XLSX.utils.book_new()
@@ -35,6 +36,9 @@ test('Общие и пользовательские документы: фор�
       values($1,$2,'current-cycle.xlsx','xlsx',$3,$4,$5)`, [type, fileKey, data.byteLength,
       JSON.stringify({ fields: [], markerCount: 0, locations: [], warnings: [] }),
       JSON.stringify({ version: 1, sheetName: 'Бланк', repeatRow: 2,
+        nameConfig: { parts: type === 'weldingJournal'
+          ? [{ type: 'text', text: 'CYCLE-weldingJournal-' }, { type: 'field', field: 'line' }]
+          : [{ type: 'text', text: 'CYCLE-' + type }] },
         bindings: fields.map((field, column) => ({ cell: XLSX.utils.encode_cell({ r: 1, c: column }), mode: 'row', field })) })])
     const { rows: [row] } = await db.query(`insert into weld_joints(project_title,subtitle_code,line,joint,weld_date,
       connection_type,psto_required,psto_request,psto_request_date,psto_date,heat_treatment_diagram,psto_result,
@@ -55,17 +59,21 @@ test('Общие и пользовательские документы: фор�
   await page.goto('/documents')
   for (const [type, label] of types) {
     await page.getByRole('button', { name: label, exact: true }).click()
-    await page.getByRole('tab', { name: 'Формирование', exact: true }).click()
-    await page.getByLabel('Период с', { exact: true }).fill('2026-10-15')
-    await page.getByLabel('по', { exact: true }).fill('2026-10-15')
-    await expect(page.getByText('Лист «Бланк»: показаны первые 1 из 1', { exact: true })).toBeVisible()
-    await expect(page.getByText('DIAGRAM-2', { exact: true })).toBeVisible()
-    await expect(page.getByText('CONCLUSION-2', { exact: true })).toBeVisible()
-    await page.getByLabel('Название документа').fill(`CYCLE-${type}`)
-    await page.getByRole('button', { name: 'Сформировать', exact: true }).click()
-    await expect.poll(() => withE2eDatabase(async db => (await db.query('select count(*)::int n from generated_documents where title=$1', [`CYCLE-${type}`])).rows[0].n)).toBe(1)
-    await page.getByRole('tab', { name: 'История', exact: true }).click()
-    const row = await documentGridRow(page, `CYCLE-${type}`)
+    if (type === 'weldingJournal') {
+      await page.getByRole('button', { name: 'Обновить', exact: true }).click()
+    } else {
+      await page.getByRole('tab', { name: 'Формирование', exact: true }).click()
+      await page.getByLabel('Период с', { exact: true }).fill('2026-10-15')
+      await page.getByLabel('по', { exact: true }).fill('2026-10-15')
+      await expect(page.getByText('Лист «Бланк»: показаны первые 1 из 1', { exact: true })).toBeVisible()
+      await expect(page.getByText('DIAGRAM-2', { exact: true })).toBeVisible()
+      await expect(page.getByText('CONCLUSION-2', { exact: true })).toBeVisible()
+      await page.getByLabel('Название документа').fill(`CYCLE-${type}`)
+      await page.getByRole('button', { name: 'Сформировать', exact: true }).click()
+      await expect.poll(() => withE2eDatabase(async db => (await db.query('select count(*)::int n from generated_documents where title=$1', [`CYCLE-${type}`])).rows[0].n)).toBe(1)
+      await page.getByRole('tab', { name: 'История', exact: true }).click()
+    }
+    const row = await documentGridRow(page, type === 'weldingJournal' ? 'CYCLE-weldingJournal-CYCLE-L' : `CYCLE-${type}`)
     const pending = page.waitForEvent('download')
     await row.actions.getByTitle('Скачать Excel', { exact: true }).click()
     const file = await pending
@@ -84,8 +92,8 @@ test('Общие и пользовательские документы: фор�
   await page.reload()
   for (const [type, label] of types) {
     await page.getByRole('button', { name: label, exact: true }).click()
-    await page.getByRole('tab', { name: 'История', exact: true }).click()
-    const row = await documentGridRow(page, `CYCLE-${type}`)
+    if (type !== 'weldingJournal') await page.getByRole('tab', { name: 'История', exact: true }).click()
+    const row = await documentGridRow(page, type === 'weldingJournal' ? 'CYCLE-weldingJournal-CYCLE-L' : `CYCLE-${type}`)
     const pending = page.waitForEvent('download')
     await row.actions.getByTitle('Скачать Excel', { exact: true }).click()
     const file = await pending
@@ -97,4 +105,4 @@ test('Общие и пользовательские документы: фор�
   }
   expect(await facts()).toEqual(latestFacts)
   expect(errors).toEqual([])
-})
+}))

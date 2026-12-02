@@ -7,7 +7,7 @@ import { syncSystemDocumentsForWeldChangesInTransaction } from '@/server/system-
 import { syncPreHeatTreatmentDocumentsInTransaction } from '@/server/pre-heat-treatment-system-documents'
 import { updateWeldJoints as raw_updateWeldJoints } from '@/server/weld-mutations'
 import { withE2eDatabase } from '../database'
-import { cleanupLineProgramProjects } from '../line-program-fixtures'
+import { cleanupLineProgramProjects, withLineProgramFixture } from '../line-program-fixtures'
 import { lnkResultConfirmation, confirmLnkResultChanges } from '../lnk-result-confirmation'
 import { rpcName, serializeRpcData } from '../rpc'
 
@@ -63,7 +63,8 @@ async function seed(stage: Stage) {
     else await syncPreHeatTreatmentDocumentsInTransaction(tx, rows,
       await tx.select().from(preHeatTreatmentControls).where(inArray(preHeatTreatmentControls.weldJointId, ids)))
   })
-  await withE2eDatabase(db => db.query('update generated_documents set specialists=$1::jsonb where title=$2', [JSON.stringify(signers), title]))
+  // Publish the completed fixture through the same revision change as an operator save.
+  await withLineProgramFixture(db => db.query('update generated_documents set specialists=$1::jsonb where title=$2', [JSON.stringify(signers), title]))
   return ids
 }
 
@@ -114,6 +115,38 @@ async function prepare(manager: Locator) {
   await choose(manager, 'F982')
   await manager.getByRole('button', { name: 'Удалить результат', exact: true }).click()
 }
+
+test('multiuser documents: a refreshed LNK result editor keeps its draft and rejects the old version', async ({ page, browser, baseURL }) => {
+  await seed('primary')
+  const second = await browser.newContext({ baseURL, storageState: await page.context().storageState() })
+  try {
+    const colleague = await second.newPage()
+    const [manager, otherManager] = await Promise.all([openManager(page, 'primary'), openManager(colleague, 'primary')])
+    await choose(manager, 'F981')
+    await manager.getByText('Изменить заключение только этого стыка', { exact: true }).click()
+    const input = manager.getByPlaceholder('Заключение только этого стыка')
+    const draft = `${title}-ЧЕРНОВИК`
+    await input.fill(draft)
+
+    await choose(otherManager, 'F981')
+    await otherManager.getByRole('group', { name: 'Результат выбранного стыка' }).getByRole('button', { name: 'годен', exact: true }).click()
+    await otherManager.getByRole('button', { name: 'Сохранить изменения', exact: true }).click()
+    await confirmLnkResultChanges(colleague)
+    await expect.poll(async () => (await facts('primary'))[0].result).toBe('годен')
+
+    await manager.getByPlaceholder('Стык, линия, заявка или заключение').fill('F981')
+    await expect(manager.getByRole('alert').filter({ hasText: 'Ваши правки остались в форме' })).toBeVisible()
+    await choose(manager, 'F981')
+    if (!await input.isVisible()) await manager.getByText('Изменить заключение только этого стыка', { exact: true }).click()
+    await expect(input).toHaveValue(draft)
+    await expect(manager.getByRole('button', { name: 'Изменить заключение этого стыка' })).toBeDisabled()
+    await manager.getByRole('button', { name: 'Загрузить текущие реквизиты' }).click()
+    await expect(input).toHaveValue(title)
+    expect((await facts('primary'))[0]).toMatchObject({ conclusion: title, result: 'годен' })
+  } finally {
+    await second.close()
+  }
+})
 
 for (const stage of ['primary', 'beforeHeatTreatment'] as const) {
   test(`${stage}: смешанные изменения, отмена, закрытие, повтор и сохранность общего заключения`, async ({ page }, info) => {
