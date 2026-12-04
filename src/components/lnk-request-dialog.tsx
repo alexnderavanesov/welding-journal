@@ -85,6 +85,7 @@ export type LnkRequestDialogProps = {
   selectedIds: ReadonlySet<number>
   isPending: boolean
   isContextReady?: boolean
+  onRetryRows?: () => void
   saveCheckSettings: SaveCheckSettings
   controlProcessSettings: ControlProcessSettings
   onClose: () => void
@@ -135,6 +136,7 @@ export function LnkRequestDialog({
   selectedIds,
   isPending,
   isContextReady = true,
+  onRetryRows,
   saveCheckSettings,
   controlProcessSettings,
   onClose,
@@ -332,7 +334,9 @@ export function LnkRequestDialog({
     }
     onRunRootCauseAction?.(action)
   }
-  const createDisabledReason = !isContextReady ? 'Загрузка выбранных стыков…' : submitMode === 'create'
+  const createDisabledReason = !isContextReady
+    ? onRetryRows ? 'Не удалось загрузить доступные стыки.' : 'Загрузка выбранных стыков…'
+    : submitMode === 'create'
     ? getLnkRequestCreateDisabledReason({
         selectedRowsCount,
         selectedMethodKeysCount: selectedMethodKeys.length,
@@ -624,7 +628,9 @@ export function LnkRequestDialog({
         onDisabledReasonAction={submitMode === 'create' && creationPlan.error && workspaceTab !== 'documents'
           ? () => setWorkspaceTab('documents')
           : undefined}
-        disabledReasonActions={chronologyReason
+        disabledReasonActions={onRetryRows
+          ? [{ key: 'retry-rows', label: 'Повторить загрузку стыков', onAction: onRetryRows }]
+          : chronologyReason
           ? rootCauseActions.map((action) => ({
               key: action.key,
               label: action.label,

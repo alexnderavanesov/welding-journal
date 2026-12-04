@@ -31,12 +31,14 @@ const entry = (id = 1): CachedLineProgramOverview => ({
 const envelope = (value: CachedLineProgramOverview) => ({ namespace: LINE_PROGRAM_OVERVIEW_CACHE_PREFIX, ...value })
 const stored = (value: CachedLineProgramOverview) => ({ cacheKey: `${LINE_PROGRAM_OVERVIEW_CACHE_PREFIX}${value.lineId}`, payload: JSON.stringify(envelope(value)) })
 function reader(rows: Array<{ cacheKey: string; payload: string }>) {
-  const where = vi.fn(async (condition: SQL) => {
-    const keys = new Set(dialect.sqlToQuery(condition).params.slice(1))
-    return rows.filter(row => keys.has(row.cacheKey))
+  let keys = new Set<string>()
+  const where = vi.fn(async (_condition: SQL) => rows.filter(row => keys.has(row.cacheKey)))
+  const innerJoin = vi.fn((wanted: SQL) => {
+    keys = new Set(dialect.sqlToQuery(wanted).params[0] as string[])
+    return { leftJoin: () => ({ where }) }
   })
-  const select = vi.fn(() => ({ from: () => ({ where }) }))
-  return { tx: { select } as unknown as Parameters<typeof readLineProgramOverviewCache>[0], select, where }
+  const select = vi.fn(() => ({ from: () => ({ innerJoin }) }))
+  return { tx: { select } as unknown as Parameters<typeof readLineProgramOverviewCache>[0], select, where, innerJoin }
 }
 
 beforeEach(() => mocks.write.mockReset().mockResolvedValue(undefined))
@@ -52,8 +54,10 @@ describe('read-only complete-line overview cache', () => {
     const request = { ...line(), projectTitle: '  ПРОЕКТ ', subtitleCode: ' s ', line: ' l 1 ' }
     expect(await readLineProgramOverviewCache(db.tx, 17, [request])).toEqual(new Map([[1, entry()]]))
     const query = dialect.sqlToQuery(db.where.mock.calls[0][0])
-    expect(query.sql).toContain('"source_revision" =')
-    expect(query.params).toEqual([17, `${LINE_PROGRAM_OVERVIEW_CACHE_PREFIX}1`])
+    expect(query.sql).toContain('"source_revision" <=')
+    expect(query.sql).toContain('"source_revision" >= greatest(')
+    expect(query.params).toEqual([17, 17])
+    expect(dialect.sqlToQuery(db.innerJoin.mock.calls[0][0]).params).toEqual([[`${LINE_PROGRAM_OVERVIEW_CACHE_PREFIX}1`], [entry().identityKey]])
     expect(mocks.write).not.toHaveBeenCalled()
     expect(db.select).toHaveBeenCalledOnce()
   })
@@ -88,7 +92,7 @@ describe('read-only complete-line overview cache', () => {
     expect(hits.size).toBe(count)
     expect(hits.get(count)).toEqual(entry(count))
     expect(db.select).toHaveBeenCalledTimes(3)
-    expect(db.where.mock.calls.map(([condition]) => dialect.sqlToQuery(condition).params.length - 1)).toEqual([500, 500, 1])
+    expect(db.innerJoin.mock.calls.map(([wanted]) => (dialect.sqlToQuery(wanted).params[0] as string[]).length)).toEqual([500, 500, 1])
   })
 
   it('performs no read for an empty request or invalid revision', async () => {

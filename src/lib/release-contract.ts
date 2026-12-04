@@ -11,6 +11,19 @@ export const REQUIRED_SCHEMA_TIME = journal.entries.at(-1)!.when
 // credentials need access to app_settings, not to the administrator's schema.
 export const DATA_RELEASE_VALUE = JSON.stringify({ status: 'complete', schemaTime: REQUIRED_SCHEMA_TIME })
 
+// The first writer of DATA_RELEASE_KEY shipped with schema 0043. Unknown or
+// newer markers cannot authorize reapplying a legacy conversion.
+export function getPreparedReleaseMigration(value: string) {
+  try {
+    const marker = JSON.parse(value)
+    if (marker?.status === 'complete') {
+      const migration = journal.entries.find(entry => entry.when === marker.schemaTime)
+      if (migration && migration.idx >= 43) return migration.idx
+    }
+  } catch { /* Report the same operator error for all unsupported markers. */ }
+  throw new Error('Неизвестный маркер подготовленного выпуска. Проверьте версию базы перед повторной подготовкой.')
+}
+
 export function isCompletedTransition(value: string | null | undefined) {
   try { return JSON.parse(value ?? '').status === 'complete' } catch { return false }
 }

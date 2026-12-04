@@ -13,7 +13,7 @@ function choose(label = 'Сводка по линиям') {
   fireEvent.click(screen.getByRole('button', { name: 'Показать' }))
   fireEvent.click(screen.getByRole('button', { name: label }))
 }
-function mount() { return render(<LineProgramReports ids={[1, 2]} context="Отбор" disabled={false} />) }
+function mount() { return render(<LineProgramReports canExport ids={[1, 2]} context="Отбор" disabled={false} />) }
 
 it('uses the shared menu, dismisses it without loading and does not fetch on render, focus or reconnect', () => {
   mount()
@@ -107,7 +107,7 @@ it('keeps the preview open when printing fails and permits retry', async () => {
 
 it('retries the captured context-menu scope after props change and restores its trigger focus', async () => {
   const ref = createRef<LineProgramReportsHandle>()
-  const renderReports = (ids: number[]) => <><button>Клеймо A</button><LineProgramReports ref={ref} ids={ids} context="Текущий список" disabled={false} /></>
+  const renderReports = (ids: number[]) => <><button>Клеймо A</button><LineProgramReports canExport ref={ref} ids={ids} context="Текущий список" disabled={false} /></>
   const view = render(renderReports([1, 2]))
   const trigger = screen.getByRole('button', { name: 'Клеймо A' })
   trigger.focus()

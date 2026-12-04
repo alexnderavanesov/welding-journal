@@ -1,3 +1,4 @@
+import { DISPATCHER_CONTEXT_CHANGED_MESSAGE } from '@/lib/journal-read-error'
 import { createServerFn } from '@tanstack/react-start'
 import { eq, inArray, sql } from 'drizzle-orm'
 import { requireDb } from '@/db'
@@ -43,7 +44,7 @@ export async function loadDispatcherTaskContext(data: ReturnType<typeof normaliz
       const [state] = await tx.select({ source: dispatcherTaskIndexState.sourceRevision, computed: dispatcherTaskIndexState.computedRevision })
         .from(dispatcherTaskIndexState).where(eq(dispatcherTaskIndexState.id, DISPATCHER_INDEX_STATE_ID))
       if (!state || state.source !== state.computed || state.computed !== data.computedRevision) {
-        throw new Error('Расчёт диспетчера изменился. Обновите задачи и повторите загрузку.')
+        throw new Error(DISPATCHER_CONTEXT_CHANGED_MESSAGE)
       }
       const rows = await tx.select({ id: weldJoints.id, projectTitle: weldJoints.projectTitle,
         subtitleCode: weldJoints.subtitleCode, line: weldJoints.line, joint: weldJoints.joint })

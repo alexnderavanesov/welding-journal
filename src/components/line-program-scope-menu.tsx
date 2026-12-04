@@ -16,7 +16,7 @@ export type ProgramScopeMenuOptions = {
 type SectionFilter = 'all' | 'missing' | 'excess' | 'reduction' | 'additional' | 'configuration'
 
 /** One menu for the whole page; opening it does not fetch or expand anything. */
-export function useProgramScopeMenu(onReport: (request: ProgramReportRequest) => void) {
+export function useProgramScopeMenu(onReport?: (request: ProgramReportRequest) => void) {
   const [menu, setMenu] = useState<ContextActionMenuState>(null)
   const [pointerMenu, setPointerMenu] = useState(false)
   const trigger = useRef<HTMLElement | null>(null)
@@ -47,11 +47,11 @@ export function useProgramScopeMenu(onReport: (request: ProgramReportRequest) =>
       items: [
         { id: 'assignments', label: 'Назначения', icon: ClipboardList, disabled: !!issue, title: issue, onSelect: onAssignments },
         { id: 'calculation', label: 'Расчёт', icon: Calculator, disabled: !!issue || !!scope.unassigned, title: issue || (scope.unassigned ? 'Без клейма нет отдельной расчётной группы.' : undefined), onSelect: () => onCalculation(calculationScope, !!slice) },
-        { id: 'reports', label: 'Показать', icon: Printer, onSelect: () => {}, children: [
+        ...(onReport ? [{ id: 'reports', label: 'Показать', icon: Printer, onSelect: () => {}, children: [
           ...(scope.stamp && !issue ? [{ id: 'stamp-report', label: 'Сводка по этому клейму', description: `Клеймо ${scope.stamp} · эта линия`, onSelect: () => onReport({ ids: [line.id], mode: 'stamps', stamp: scope.stamp, context: `${context} · клеймо ${scope.stamp}` }) }] : []),
           { id: 'line-report', label: 'Сводка по этой линии', onSelect: () => onReport({ ids: [line.id], mode: 'lines', context }) },
           ...(!issue ? [{ id: 'line-stamps-report', label: 'Сводка по клеймам линии', onSelect: () => onReport({ ids: [line.id], mode: 'stamps', context }) }] : []),
-        ] },
+        ] }] : []),
         { id: 'joints', label: 'Показать стыки', icon: List, disabled: !!issue, title: issue, onSelect: () => {}, children: ([
           ['all', 'Все стыки'], ['missing', 'К назначению'], ['excess', 'Лишние'], ['reduction', 'Кандидаты на снятие'],
         ] as const).map(([slice, label]) => ({ id: slice, label, disabled: !!issue, title: issue, onSelect: () => onSelect({ ...scope, kind: undefined, slice }) })) },
@@ -69,7 +69,7 @@ export function useProgramScopeMenu(onReport: (request: ProgramReportRequest) =>
     const metric = element?.dataset.sectionMetric ?? element?.dataset.programSlice
     const selected = metric && Object.hasOwn(PROGRAM_SECTION_METRICS, metric) ? metric as ProgramSectionMetric : 'common'
     show(event, { heading: 'Программа линий', description: options.description, items: [
-      ...(options.report ? [{ id: 'reports', label: 'Показать', icon: Printer, onSelect: () => {}, children: [
+      ...(onReport && options.report ? [{ id: 'reports', label: 'Показать', icon: Printer, onSelect: () => {}, children: [
         { id: 'lines-report', label: 'Сводка по линиям', onSelect: () => onReport({ ...options.report!, mode: 'lines' }) },
         { id: 'stamps-report', label: 'Сводка по клеймам', onSelect: () => onReport({ ...options.report!, mode: 'stamps' }) },
       ] }] : []),

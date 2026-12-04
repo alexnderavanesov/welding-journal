@@ -81,6 +81,7 @@ export async function markDispatcherTaskIndexDirty(
   const fullRebuild = options.fullRebuild ?? (options.scopes ?? []).length === 0
   const scopes = normalizeDirtyScopes([...(options.scopes ?? []), ...(pendingScopes ?? [])])
   const serializedScopes = JSON.stringify(scopes)
+  const overviewScopes = fullRebuild ? null : overviewIdentityKeys(scopes)
   await executor.execute(sql`
     with "dispatcher_lock" as (
       select pg_advisory_xact_lock(${DISPATCHER_INDEX_LOCK_ID}) as "acquired"
@@ -111,16 +112,16 @@ export async function markDispatcherTaskIndexDirty(
       returning "id"
     ),
     "derived_state" as (
-      insert into "derived_calculation_state" ("id", "source_revision", "updated_at")
-      select ${DERIVED_CALCULATION_STATE_ID}, 1, now()
+      insert into "derived_calculation_state" ("id", "source_revision", "line_overview_tracked_revision", "line_overview_floor", "updated_at")
+      select ${DERIVED_CALCULATION_STATE_ID}, 1, 1, 1, now()
       from "dispatcher_state"
       on conflict ("id") do update
       set
-        "source_revision" = "derived_calculation_state"."source_revision" + 1,
+        ${advanceDerivedRevisions(overviewScopes === null)},
         "updated_at" = now()
       returning "source_revision"
     )
-    ${buildDerivedCacheRetention(fullRebuild ? null : scopes.map(getLineProgramIdentityKey))}
+    ${buildDerivedCacheRetention(overviewScopes)}
   `)
   if (additionalDirtyScopes.get(executor) === pendingScopes) additionalDirtyScopes.delete(executor)
 }
@@ -129,46 +130,60 @@ export async function invalidateDerivedCalculationCache(
   executor: SqlExecutor = requireDb(),
   options: { preserveLineOverviews?: boolean; workClosuresOnly?: boolean } = {},
 ) {
+  const overviewScopes = options.preserveLineOverviews || options.workClosuresOnly ? [] : null
   await executor.execute(sql`
     with "derived_state" as (
-      insert into "derived_calculation_state" ("id", "source_revision", "updated_at")
-      values (${DERIVED_CALCULATION_STATE_ID}, 1, now())
+      insert into "derived_calculation_state" ("id", "source_revision", "line_overview_tracked_revision", "line_overview_floor", "updated_at")
+      values (${DERIVED_CALCULATION_STATE_ID}, 1, 1, 1, now())
       on conflict ("id") do update
       set
-        "source_revision" = "derived_calculation_state"."source_revision" + 1,
+        ${advanceDerivedRevisions(overviewScopes === null)},
         "updated_at" = now()
       returning "source_revision"
     )
-    ${buildDerivedCacheRetention(options.preserveLineOverviews || options.workClosuresOnly ? [] : null, options.workClosuresOnly)}
+    ${buildDerivedCacheRetention(overviewScopes, options.workClosuresOnly)}
   `)
 }
 
-/** The derived_state upsert holds the same row lock as cache publication. Only
- * the immediately preceding revision may advance; pending old calculations and
- * already invalidated payloads must not be resurrected on a subsequent write.
- * null is a full clear, [] is an explicitly independent invalidation. */
-function buildDerivedCacheRetention(affectedIdentityKeys: readonly string[] | null, workClosuresOnly = false) {
-  if (affectedIdentityKeys === null) return sql`
-    delete from "derived_calculation_cache" where exists (select 1 from "derived_state")
-  `
-  return sql`, "retained_overviews" as (
-    update "derived_calculation_cache" as cache
-    set "source_revision" = state."source_revision"
-    from "derived_state" as state
-    where cache."source_revision" = state."source_revision" - 1
-      and ((cache."cache_key" like ${LINE_PROGRAM_OVERVIEW_CACHE_PREFIX + '%'}
-      and case when cache."payload" is json object then
-        (cache."payload"::jsonb ->> 'namespace') = ${LINE_PROGRAM_OVERVIEW_CACHE_PREFIX}
-        and jsonb_typeof(cache."payload"::jsonb -> 'identityKey') = 'string'
-        and not ((cache."payload"::jsonb ->> 'identityKey') = any(${sql.param([...new Set(affectedIdentityKeys)])}::text[]))
-      else false end)
-      ${workClosuresOnly ? sql`or starts_with(cache."cache_key", ${derivedCalculationCachePrefix(STATISTICS_CACHE_NAMESPACE)})` : sql``})
+function overviewIdentityKeys(scopes: DispatcherDirtyScope[]) {
+  const keys = [...new Set(scopes.map(getLineProgramIdentityKey))]
+  // PostgreSQL bounds the size of B-tree keys. Long names remain fully
+  // supported: use the global invalidation path for this mutation.
+  return keys.some(key => key.length > 500 && new TextEncoder().encode(key).length > 2000) ? null : keys
+}
+
+function advanceDerivedRevisions(full: boolean) {
+  return sql`
+    "source_revision" = "derived_calculation_state"."source_revision" + 1,
+    "line_overview_tracked_revision" = "derived_calculation_state"."source_revision" + 1,
+    "line_overview_floor" = case when ${full} then "derived_calculation_state"."source_revision" + 1
+      when "derived_calculation_state"."line_overview_tracked_revision" <> "derived_calculation_state"."source_revision"
+      then "derived_calculation_state"."source_revision"
+      else "derived_calculation_state"."line_overview_floor" end`
+}
+
+// Record dependencies even when a missing cache row is concurrently being
+// computed. A DELETE alone could miss a publication invisible in this SQL
+// statement's MVCC snapshot. Both the revision and scopes commit atomically.
+function buildDerivedCacheRetention(affected: string[] | null, workClosuresOnly = false) {
+  if (affected === null) return sql`, "cleared_scopes" as (
+    delete from "line_program_overview_revisions" where exists (select 1 from "derived_state")
+  ) delete from "derived_calculation_cache" where exists (select 1 from "derived_state")`
+  const changedScopes = affected.length ? sql`, "changed_overviews" as (
+    insert into "line_program_overview_revisions" ("identity_key", "source_revision")
+    select key, state."source_revision" from "derived_state" state, unnest(${sql.param(affected)}::text[]) as keys(key)
+    on conflict ("identity_key") do update set "source_revision" = excluded."source_revision"
+  )` : sql` `
+  const retainedStats = workClosuresOnly ? sql`, "retained_statistics" as (
+    update "derived_calculation_cache" as cache set "source_revision" = state."source_revision"
+    from "derived_state" as state where cache."source_revision" = state."source_revision" - 1
+    and starts_with(cache."cache_key", ${derivedCalculationCachePrefix(STATISTICS_CACHE_NAMESPACE)})
     returning cache."cache_key"
-  )
-  delete from "derived_calculation_cache"
-  where exists (select 1 from "derived_state")
-    and "cache_key" not in (select "cache_key" from "retained_overviews")
-  `
+  )` : sql` `
+  return sql`${changedScopes}${retainedStats}
+    delete from "derived_calculation_cache" where exists (select 1 from "derived_state")
+    and not starts_with("cache_key", ${LINE_PROGRAM_OVERVIEW_CACHE_PREFIX})
+    ${workClosuresOnly ? sql`and "cache_key" not in (select "cache_key" from "retained_statistics")` : sql` `}`
 }
 
 function normalizeDirtyScopes(scopes: DispatcherDirtyScope[]) {

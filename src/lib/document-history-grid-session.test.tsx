@@ -30,6 +30,25 @@ describe('document grid session', () => {
     expect(documentGridErrorMessage(new Error('Failed query: select password from private_table'))).not.toContain('private_table')
     expect(documentGridErrorMessage(new Error('Срок ожидания истёк. Повторите попытку.'))).toBe('Срок ожидания истёк. Повторите попытку.')
   })
+  it('captures the visible position for the new filter when the operator reloads before the next grid snapshot', () => {
+    const node = { id: 'document:388', rowIndex: 0, rowTop: 0, level: 0, parent: null, data: {} }
+    const { frame, viewport } = visibleFrame(node.id, 0)
+    const reference = { current: frame }
+    const api = { isDestroyed: () => false, getDisplayedRowAtIndex: () => node } as unknown as GridApi
+    const initial = { ...EMPTY_DOCUMENT_GRID_SESSION, scope: 'all', search: 'COMPOSITION-EXTRA-', left: 157 }
+    writeDocumentGridSession('requests', initial)
+    const hook = renderHook(({ scope }) => useDocumentGridSession(api, reference, 'requests', scope, initial.search, initial, false),
+      { initialProps: { scope: 'all' } })
+    hook.rerender({ scope: 'Z99 descending' })
+    viewport.scrollLeft = 157
+    expect(readDocumentGridSession('requests').scope).toBe('all')
+    act(() => { window.dispatchEvent(new Event('pagehide')) })
+    expect(readDocumentGridSession('requests')).toMatchObject({ scope: 'Z99 descending', search: initial.search, rowId: node.id, left: 157, top: 0 })
+    hook.unmount()
+    viewport.scrollLeft = 0
+    act(() => { window.dispatchEvent(new Event('pagehide')) })
+    expect(readDocumentGridSession('requests').left).toBe(157)
+  })
   it('waits for grouped child totals and restores only the target block rather than accepting a temporary root clamp', () => {
     let scheduled: FrameRequestCallback | undefined
     vi.stubGlobal('requestAnimationFrame', (callback: FrameRequestCallback) => { scheduled = callback; return 1 })

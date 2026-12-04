@@ -9,6 +9,9 @@ import { E2E_DATABASE_URL, dropE2eDatabase } from './database'
 // pools. Pin the verified disposable target before importing any setup code.
 process.env.DATABASE_URL = E2E_DATABASE_URL
 process.env.WELDING_ENV_LOADED = '1'
+// The scale workflow uses the audit server to verify the compiled app pool
+// against the disposable database created by this runner.
+if (process.env.MULTIUSER_SCALE === '1') process.env.AUDIT_SQL_COUNTS = '1'
 
 let exitCode = 1
 let templateDirectory: string | undefined

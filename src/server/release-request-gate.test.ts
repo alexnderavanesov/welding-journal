@@ -39,10 +39,20 @@ describe('release request gate', () => {
     expect(probe).toHaveBeenCalledTimes(3)
   })
 
-  it('does not disclose database errors or retry mutations automatically', async () => {
-    const gate = createReleaseRequestGate(() => { throw new Error('postgres://secret-password') })
+  it('blocks on an unavailable database, reports a retryable failure and recovers after a new successful probe', async () => {
+    let time = 0
+    const probe = vi.fn<() => Promise<boolean>>().mockRejectedValueOnce(new Error('postgres://secret-password')).mockResolvedValue(true)
+    const gate = createReleaseRequestGate(probe, () => time)
     const response = await gate(new Request('http://local/_serverFn/save', { method: 'POST' }))
     expect(response?.status).toBe(503)
-    expect(await response?.text()).not.toContain('secret-password')
+    expect(response?.headers.get('Retry-After')).toBe('5')
+    expect(await response?.json()).toEqual({ error: 'База данных временно недоступна. Запрос не выполнен. Повторите попытку через несколько секунд.' })
+    const page = await gate(new Request('http://local/lnk', { headers: { accept: 'text/html' } }))
+    expect(await page?.text()).toContain('<h1>База данных временно недоступна</h1>')
+    expect(await (await gate(new Request('http://local/health/ready')))?.json()).toEqual({ ready: false })
+    expect(probe).toHaveBeenCalledTimes(1)
+    time = 5_000
+    expect(await gate(new Request('http://local/lnk'))).toBeNull()
+    expect(probe).toHaveBeenCalledTimes(2)
   })
 })

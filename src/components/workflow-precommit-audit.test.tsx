@@ -220,7 +220,7 @@ describe('precommit workflow interaction audit', () => {
       onOpenRequestRegistry={onAlternative} requestPending={false}
       onAddResult={onPending} resultDisabled={false}
       onEditSelectedResults={onAlternative} editSelectedResultsDisabled={false}
-      onOpenResultRegistry={onAlternative} resultRegistryDisabled={false}
+      onOpenResultRegistry={onAlternative}
       onCreateTvmtRequest={onPending} createTvmtRequestDisabled={false}
       onAddTvmtResult={onPending} addTvmtResultDisabled={false} tvmtPending={false}
       isShowMenuOpen={false} onToggleShowMenu={onAlternative}

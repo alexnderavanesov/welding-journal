@@ -133,9 +133,19 @@ export async function seedAgGridScaleFixture(count: 20000 | 50000 | 250000 | 500
 
     await db.query(`create temporary table ag_scale_positions(storage text,title text,weld_id int,line text,subtitle text,
       kind text,relation_id int,sequence int,method text,event_date date) on commit drop`)
-    for (const [storage, prefix, size] of [['weldingJournal', 'JSR2', 2], ['weldingJournal', 'JSR10', 10], ['checklist', 'CL', 10], ['zni', 'ZNI', 10]] as const) {
+    const formSize = fullAudit ? 1 : 10
+    for (const [storage, prefix, size] of [['weldingJournal', 'JSR2', 2], ['weldingJournal', 'JSR10', 10], ['checklist', 'CL', formSize], ['zni', 'ZNI', formSize]] as const) {
       await db.query(`insert into ag_scale_positions
         select $1,$2||((ordinal-1)/$3::int+1),id,line,subtitle,null,null,null,null,weld_date from ag_scale_rows`, [storage, `${documentPrefix}${prefix}-`, size])
+    }
+    if (fullAudit) {
+      // Each ten-row group has a six-joint JSR and two two-joint custom documents.
+      // Their members remain on the same line and the total position count is preserved.
+      await db.query(`update ag_scale_positions p set
+        storage=case when (r.ordinal-1)%10<8 then 'custom1' else 'custom2' end,
+        title=case when (r.ordinal-1)%10<8 then 'AGS-CUSTOM1-' else 'AGS-CUSTOM2-' end||((r.ordinal-1)/10+1)
+        from ag_scale_rows r where p.weld_id=r.id and p.storage='weldingJournal'
+          and p.title like 'AGS-JSR10-%' and (r.ordinal-1)%10>=6`)
     }
     for (const [storage, field, method, dateField, cycle] of [
       ['lnkRequest', 'vik_request', 'ВИК', 'vik_request_date', false],
@@ -189,13 +199,14 @@ export async function seedAgGridScaleFixture(count: 20000 | 50000 | 250000 | 500
       (select sum(jsonb_array_length(source_metadata::jsonb->'sourcePositions'))::int from generated_documents) metadata_source_positions`, [AG_GRID_SCALE_PROJECT])
     const expected = { joints: count, database_joints: fullAudit ? count : count + 1, lines: lineCount, used_stamps: stampCount,
       joint_values: count, isometry_values: count, report_joints: count, supports: count / 5,
-      pre_controls: count * 2, repeat_cycles: count / 10, documents: count * 3, relations: count * 72 / 5,
+      pre_controls: count * 2, repeat_cycles: count / 10, documents: count * (fullAudit ? 5 : 3), relations: count * 72 / 5,
       positions: count * 82 / 5, stored_source_positions: count * 42 / 5,
       metadata_positions: count * 82 / 5, metadata_source_positions: count * 42 / 5 }
     for (const [key, value] of Object.entries(expected)) equalCount(counts[key], value, key)
     const storageCounts = Object.fromEntries((await db.query<{ type: string; count: number }>(
       'select type,count(*)::int count from generated_documents group by type order by type')).rows.map(row => [row.type, row.count]))
-    const expectedStorage = { weldingJournal: count * 3 / 5, checklist: count / 10, zni: count / 10,
+    const expectedStorage = { weldingJournal: count * 3 / 5, checklist: count / formSize, zni: count / formSize,
+      ...(fullAudit ? { custom1: count / 10, custom2: count / 10 } : {}),
       'system:lnkRequest': count * 3 / 5, 'system:lnkConclusionVik': count * 3 / 5,
       'system:lnkConclusionRk': count * 12 / 25, 'system:lnkConclusionUzk': count * 3 / 25,
       'system:pstoRequest': count / 10, 'system:pstoConclusion': count / 10,
@@ -231,7 +242,7 @@ export async function seedAgGridScaleFixture(count: 20000 | 50000 | 250000 | 500
         jointRemoteSearch: { match: 'F00000001', total: 8000, first: jointName(10001), last: jointName(19980) },
         exactJoint: jointName(count - 20), exactIsometry: isometryName(count - 20),
         heavyLine: heavyLines[0], nestedLine: heavyLines[1], skewedLine: heavyLines[2], nestedStamp: 'Q000',
-        documents: { jsrLast: `AGS-JSR2-${count / 2}`, checklistLast: `AGS-CL-${count / 10}`, zniLast: `AGS-ZNI-${count / 10}` } },
+        documents: { jsrLast: `AGS-JSR2-${count / 2}`, checklistLast: `AGS-CL-${count / formSize}`, zniLast: `AGS-ZNI-${count / formSize}` } },
       roles: { currentPrimaryJoints: count - repeatJoints, currentRepeatJoints: repeatJoints,
         priorFailedPrimaryAndRepeat2: repeatJoints, supports: count / 5, ordinaryJoints: count * 4 / 5,
         longJournalNotes: Math.floor(count / 7), longLnkNotes: Math.floor(count / 11) },
@@ -254,7 +265,8 @@ export async function persistAgGridScaleDocuments(db: Client) {
     select storage,title,'ag-grid-scale.xlsx','application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',min(event_date),max(event_date),count(distinct weld_id),
       jsonb_strip_nulls(jsonb_build_object('sourceKind',min(kind),'label',storage,
         'projects',jsonb_build_array($1::text),'subtitleCodes',jsonb_agg(distinct subtitle),'lines',jsonb_agg(distinct line),
-        'methodCode',case when storage in ('system:tvmtRequest','system:tvmtConclusion') then 'ТВМТ' end,
+        'methodCode',case when storage in ('system:lnkConclusionVik','system:lnkConclusionRk',
+          'system:lnkConclusionUzk','system:tvmtRequest','system:tvmtConclusion') then min(method) end,
         'positionCount',count(*),'methodCodes',coalesce(jsonb_agg(distinct method) filter(where method is not null),'[]'::jsonb),
         'cycleSequences',coalesce(jsonb_agg(distinct sequence) filter(where sequence is not null),'[]'::jsonb),
         'sourcePositions',coalesce(jsonb_agg(jsonb_strip_nulls(jsonb_build_object('kind',kind,'weldJointId',weld_id,

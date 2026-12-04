@@ -54,8 +54,9 @@ for (const scope of ['primary', 'beforeHeatTreatment', 'psto', 'tvmt'] as const)
   const dialog = page.getByRole('dialog').filter({ has: page.getByRole('heading', { name: title, exact: true }) })
   if (!specialty) {
     const method = dialog.getByRole('combobox', { name: 'Метод контроля', exact: true })
-    const expected = scope === 'primary' ? 'vikRequest' : 'ВИК'
-    if (await method.inputValue() !== expected) {
+    if (scope === 'beforeHeatTreatment') {
+      await expect(method).toHaveValue('ВИК')
+    } else if (await method.inputValue() !== 'vikRequest') {
       await method.click()
       await page.getByRole('listbox').getByRole('option', { name: 'ВИК', exact: true }).click()
     }

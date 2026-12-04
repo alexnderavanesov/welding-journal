@@ -19,6 +19,7 @@ const name = scale ? 'welding-scale-resource-500k' : 'welding-mixed-resource-202
 const label = scale ? 'scale-500k' : 'mixed-20261009'
 const image = scale ? 'node:22-bookworm-slim' : process.env.AUDIT_CONTAINER_IMAGE || 'welding-journal:mixed-audit-20261009'
 if (!scale) {
+  assert.match(process.env.E2E_EXPECTED_DB_OID ?? '', /^[1-9]\d*$/)
   assert(['welding-journal:mixed-audit-20261009', 'welding-journal:systemic-baseline-20261027', 'welding-journal:precommit-performance'].includes(image),
     'Only explicitly built local audit images are allowed')
 }
@@ -103,6 +104,7 @@ id = docker(['create', '--pull=never', '--name', name, '--label', `welding.local
   '--mount', `type=bind,source=${resolve('e2e/audit-server.mjs')},target=/app/audit-server.mjs,readonly`,
   '--mount', `type=bind,source=${directory},target=/audit-counts`,
   ...scaleArguments,
+  ...(!scale ? ['-e', 'AUDIT_MIXED_LOAD=1', '-e', 'E2E_EXPECTED_DB_OID'] : []),
   '-e', `DATABASE_URL=postgresql://welding:welding@host.docker.internal:5432/${databaseName}`,
   ...(performanceProfile ? ['-e', 'E2E_DATABASE_PROFILE=precommit-performance', '-e', 'LINE_SCHEME_STORAGE_DRIVER=local'] : []),
   '-e', 'WELDING_ENV_LOADED=1', '-e', 'NODE_ENV=production', '-e', 'HOST=0.0.0.0', '-e', 'PORT=3000',

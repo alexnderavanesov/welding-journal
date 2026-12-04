@@ -751,10 +751,20 @@ export type DispatcherBackgroundRowTask = typeof dispatcherBackgroundRowTasks.$i
 export const derivedCalculationState = pgTable('derived_calculation_state', {
   id: integer('id').primaryKey(),
   sourceRevision: integer('source_revision').default(0).notNull(),
+  // Source revision through which every writer recorded line dependencies.
+  lineOverviewTrackedRevision: integer('line_overview_tracked_revision').notNull().default(-1),
+  lineOverviewFloor: integer('line_overview_floor').notNull().default(-1),
   updatedAt: timestamp('updated_at', { withTimezone: true }).defaultNow().notNull(),
 })
 
 export type DerivedCalculationState = typeof derivedCalculationState.$inferSelect
+
+// A full invalidation clears these per-line watermarks. Repeated changes to
+// either line family update the same normalized identity, including on moves.
+export const lineProgramOverviewRevisions = pgTable('line_program_overview_revisions', {
+  identityKey: text('identity_key').primaryKey(),
+  sourceRevision: integer('source_revision').notNull(),
+})
 
 export const derivedCalculationCache = pgTable(
   'derived_calculation_cache',

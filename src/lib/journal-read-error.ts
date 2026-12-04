@@ -1,4 +1,6 @@
 export const JOURNAL_CHANGED_MESSAGE = 'Данные журнала изменились. Обновите таблицу и повторите действие.'
+export const DISPATCHER_CONTEXT_CHANGED_MESSAGE = 'Расчёт диспетчера изменился. Обновите задачи и повторите загрузку.'
+export const REPORT_STATUS_CHANGED_MESSAGE = 'Не удалось подтвердить актуальность итоговых статусов: данные менялись во время пересчёта. Повторите загрузку.'
 
 export function isJournalRevisionError(error: unknown) {
   return error instanceof Error && error.message === JOURNAL_CHANGED_MESSAGE

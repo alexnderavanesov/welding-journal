@@ -89,6 +89,21 @@ export function isSameRequestDocument(
   )
 }
 
+/** Only a settled full registry read can supply the membership and row versions for deletion. */
+export function getRequestCompositionNotice(
+  request: { scope: string; requestName?: string | null; requestDate?: string | null; rowIds?: number[] | null; limit?: number | null } | null,
+  query: { isContextReady: boolean; isError: boolean; isFetching: boolean },
+  name: string,
+  date: string,
+): string | null {
+  if (request?.scope === 'requestRegistry' && request.rowIds == null && request.limit == null &&
+    isSameRequestDocument(request.requestName, request.requestDate, { name, date })) {
+    if (query.isContextReady) return null
+    if (query.isError && !query.isFetching) return 'Не удалось загрузить состав заявки. Закройте реестр и откройте его снова.'
+  }
+  return 'Загружаем состав заявки…'
+}
+
 export function collectRequestDocumentIdentities(identities: RequestDocumentIdentity[]) {
   const unique = new Map(identities.map((identity) => [identity.key, identity]))
   return [...unique.values()].sort((left, right) => {

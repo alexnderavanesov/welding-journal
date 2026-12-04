@@ -54,11 +54,15 @@ export function useWeldReportContextQuery({
   })
 }
 
-export function useWeldFinalStatusContextQuery({ enabled }: { enabled: boolean }) {
+export function useWeldFinalStatusContextQuery({
+  enabled, deferRefresh = false,
+}: { enabled: boolean; deferRefresh?: boolean }) {
   return useQuery({
     queryKey: WELD_FINAL_STATUS_CONTEXT_QUERY_KEY,
     queryFn: () => listWeldFinalStatusContextKeys(),
-    enabled,
+    // A cold registry prepares its first joint card while Documents is visible.
+    // Once settled, hidden refreshes wait for Joints; failures can retry on return.
+    enabled: query => enabled && (!deferRefresh || query.state.status === 'pending'),
     staleTime: 60_000,
     gcTime: 15 * 60_000,
     retry: false,

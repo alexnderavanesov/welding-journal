@@ -62,6 +62,7 @@ export type LnkRequestManagerDialogProps = {
   requestOptionsHasMore?: boolean
   allRows: WeldRow[]
   requestRows: WeldRow[]
+  compositionNotice: string | null
   requestMethods: LnkRequestMethod[]
   isManagerPending: boolean
   isCorrectionPending: boolean
@@ -94,6 +95,7 @@ export function LnkRequestManagerDialog({
   requestOptionsHasMore = false,
   allRows,
   requestRows,
+  compositionNotice,
   requestMethods,
   isManagerPending,
   isCorrectionPending,
@@ -156,9 +158,9 @@ export function LnkRequestManagerDialog({
     )[0],
     [requestPositionEntries],
   )
-  const deleteBlockReason = completedPosition
+  const deleteBlockReason = compositionNotice ?? (completedPosition
     ? `Удаление недоступно: по стыку ${String(completedPosition.row.joint ?? '').trim() || `№${completedPosition.row.id}`}, ${completedPosition.method.code} уже внесен результат или заключение.`
-    : null
+    : positionCount === 0 ? 'В заявке больше нет позиций.' : null)
   const filteredOptions = useMemo(() => {
     const query = search.trim().toLocaleLowerCase('ru')
     return requestOptions.filter((request) => {
@@ -420,7 +422,7 @@ export function LnkRequestManagerDialog({
                     </div>
                     <h2 className="break-words text-xl font-semibold text-slate-950">{requestName}</h2>
                     <p className="mt-1 text-sm leading-5 text-slate-500">
-                      {selectedOption?.disabledReason ?? (
+                      {compositionNotice ?? selectedOption?.disabledReason ?? (
                         selectedOption
                           ? 'Можно добавить новые позиции, даже если по другим уже есть результаты. Прежние результаты и заключения сохраняются.'
                           : 'Загружаем актуальный состав и состояние заявки...'
@@ -459,9 +461,9 @@ export function LnkRequestManagerDialog({
                 </div>
 
                 <div className="mt-5 grid gap-2 sm:grid-cols-3">
-                  <RequestMetric label="Стыков" value={requestRows.length} />
-                  <RequestMetric label="Позиций НК" value={positionCount} />
-                  <RequestMetric label="Видов контроля" value={requestMethods.length} />
+                  <RequestMetric label="Стыков" value={compositionNotice ? '—' : requestRows.length} />
+                  <RequestMetric label="Позиций НК" value={compositionNotice ? '—' : positionCount} />
+                  <RequestMetric label="Видов контроля" value={compositionNotice ? '—' : requestMethods.length} />
                 </div>
                 <div className="mt-3 flex flex-wrap gap-2">
                   {requestMethods.map((method) => (
@@ -486,7 +488,7 @@ export function LnkRequestManagerDialog({
                   : rootCauseTarget?.stage === 'primary' && rootCauseTarget.documentPart === 'request'
                     ? `${rootCauseTarget.rowId}:${rootCauseTarget.focus}` : undefined}
                 summary={(editing) => !editing ? <RequestPositionPanel title="Состав заявки" description="Выберите «Редактировать», чтобы изменить заявку или исключить отдельную позицию."
-                  hasRows={requestRows.length > 0} emptyText="В заявке больше нет позиций." virtualized>
+                  hasRows={requestRows.length > 0} emptyText={compositionNotice ?? 'В заявке больше нет позиций.'} virtualized>
                   <DialogVirtualizedRows items={requestPositionEntries} estimateRowHeight={66} getItemKey={({ row }) => row.id}
                     renderItem={({ row, methods }) => <LnkRequestManagerPosition row={row} methods={methods} readOnly
                       isCorrectionPending={isCorrectionPending} onClearPosition={stableOnClearPosition} />} footer={null} />
@@ -504,7 +506,7 @@ export function LnkRequestManagerDialog({
                 title="Состав заявки"
                 description="Кнопка вида НК исключает только эту позицию стыка. Другие виды НК и остальные стыки заявки не меняются; выполненный контроль исключить нельзя."
                 hasRows={Boolean(requestName && requestRows.length > 0)}
-                emptyText="В заявке больше нет позиций."
+                emptyText={compositionNotice ?? 'В заявке больше нет позиций.'}
                 virtualized
               >
                 <DialogVirtualizedRows
@@ -557,7 +559,7 @@ function RequestStatusBadge({ isFixed, compact = false }: { isFixed: boolean | n
   )
 }
 
-function RequestMetric({ label, value }: { label: string; value: number }) {
+function RequestMetric({ label, value }: { label: string; value: number | string }) {
   return (
     <div className="flex min-h-14 items-center justify-between rounded-md border border-slate-200 bg-slate-50 px-3 py-2">
       <span className="text-xs font-medium text-slate-500">{label}</span>

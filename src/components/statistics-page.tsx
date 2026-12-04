@@ -5,7 +5,7 @@ import { overflowTitle } from '@/lib/overflow-title'
 import { SupportStatisticsPanel } from './support-statistics-panel'
 import { buildSupportStatisticsReport, emptySupportStatistics, type SupportStatisticsSummary, type SupportWelderStatisticsRow } from '@/lib/support-statistics'
 import { useAccess } from '@/lib/security-context'
-import { useCallback, useEffect, useId, useMemo, useRef, useState, type CSSProperties, type ReactNode } from 'react'
+import { createContext, useCallback, useContext, useEffect, useId, useLayoutEffect, useMemo, useRef, useState, type CSSProperties, type ReactNode } from 'react'
 import {
   Activity,
   ArrowUpRight,
@@ -363,7 +363,7 @@ function StatisticsReports({
   }
   const periodFrom = allPeriod ? '' : period.from
   const periodTo = allPeriod ? '' : period.to
-  const statisticsQuery = useStatisticsServerQuery({
+  const statisticsRequest = {
     tab: activeTab,
     projectFilter: selectedProjects,
     selectedSubtitles: activeTab === 'lineSummary' ? [] : selectedSubtitles,
@@ -373,7 +373,8 @@ function StatisticsReports({
     jointFilter,
     controlDynamicsScale: controlDynamicsScaleSetting,
     weldingDynamicsScale: activeTab === 'general' ? weldingDynamicsScaleSetting : 'auto',
-  })
+  } as const
+  const statisticsQuery = useStatisticsServerQuery(statisticsRequest)
   const calculationStatusId = useId()
   // A successful placeholder belongs to the PREVIOUS query key, not the labels
   // currently selected above. Cached results for this key are usable when idle.
@@ -733,6 +734,7 @@ function StatisticsReports({
 
       {/* Keep local chart/table controls mounted, but never expose previous-key
           values (or a failed refresh) under the selected parameters. */}
+      <TimelineReportContext.Provider value={hasMatchingResult ? JSON.stringify(statisticsRequest) : null}>
       <div hidden={!hasMatchingResult}>
       {activeMetricKey && reportReady ? <div className="flex items-center gap-3 rounded border border-sky-200 bg-sky-50 p-3 text-sm" data-testid="statistics-linked-metric">
         {activeMetric ? <><span>{activeMetric.label} · стыков: {activeMetric.rows.length}</span><Button size="sm" variant="outline"
@@ -874,6 +876,7 @@ function StatisticsReports({
         <LineSummaryPanel onOpenRows={onOpenWeldRowIds} sourceRows={lineSummary.rows} summary={visibleLineSummary} onRowsChange={onLineRowsChange} unit={lineSummaryUnit} />
       )}
       </div>
+      </TimelineReportContext.Provider>
     </section>
   )
 }
@@ -986,6 +989,18 @@ function Panel({
       {children}
     </section>
   )
+}
+
+const TimelineReportContext = createContext<string | null>(null)
+
+function StatisticsTimeline({ children, className, label }: { children: ReactNode; className: string; label: string }) {
+  const report = useContext(TimelineReportContext)
+  const viewport = useRef<HTMLDivElement>(null)
+  useLayoutEffect(() => {
+    const element = viewport.current
+    if (report !== null && element) element.scrollLeft = element.scrollWidth
+  }, [report])
+  return <div ref={viewport} role="region" aria-label={label} className={cn('overflow-x-auto', className)}>{children}</div>
 }
 
 function WeldingDynamicsPanel({
@@ -1164,7 +1179,7 @@ function WeldingDynamicsPanel({
               </div>
             </div>
             <div className="relative">
-            <div className="overflow-x-auto pb-3">
+            <StatisticsTimeline label="Динамика сварки" className="pb-3">
               <div
                 className="relative grid items-end gap-2 pt-1"
                 style={{ gridTemplateColumns: `repeat(${summary.buckets.length}, minmax(44px, 1fr))`, minWidth: chartMinWidth }}
@@ -1312,7 +1327,7 @@ function WeldingDynamicsPanel({
                   )
                 })}
               </div>
-            </div>
+            </StatisticsTimeline>
             </div>
             {detailsOpen ? (
               <div className="mt-3 overflow-hidden rounded-md border border-slate-200 bg-white">
@@ -1993,7 +2008,7 @@ function ControlDynamicsPanel({
       )}
     >
       {visibleBuckets.length > 0 ? (
-        <div className="overflow-x-auto pb-1">
+        <StatisticsTimeline label={`Динамика заявок и заключений ${isLnk ? 'ЛНК' : 'ПСТО'}`} className="pb-1">
           <div className="grid gap-x-2 gap-y-2" style={{ gridTemplateColumns: `repeat(${visibleBuckets.length}, minmax(80px, 1fr))`, minWidth }}>
             {visibleBuckets.map((bucket) => <div key={bucket.date} className="text-center text-xs font-semibold tabular-nums text-slate-500">{formatControlDynamicsBucketLabel(bucket, scale)}</div>)}
             {visibleBuckets.map((bucket) => (
@@ -2010,7 +2025,7 @@ function ControlDynamicsPanel({
               />
             ))}
           </div>
-        </div>
+        </StatisticsTimeline>
       ) : (
         <div className="flex min-h-[200px] items-center justify-center rounded-md border border-dashed border-slate-200 bg-slate-50 px-4 py-6 text-center text-sm text-slate-500">
           В выбранном периоде нет датированных заявок и заключений {isLnk ? 'ЛНК' : 'ПСТО'}.
@@ -2430,6 +2445,14 @@ function mergeStatisticRowIds(groups: number[][]) {
   return Array.from(new Set(groups.flat())).sort((left, right) => left - right)
 }
 
+function statisticGroupAction(open: StatisticsRowsOpenHandler | undefined, groups: number[][], message: string, metric: string) {
+  if (!open || !groups.some(ids => ids.length > 0)) return undefined
+  return () => {
+    const ids = mergeStatisticRowIds(groups)
+    open(ids, `${message}: ${ids.length}.`, metric)
+  }
+}
+
 const WELDER_GROUP_BREAKDOWN_TOOLTIP =
   'Разбивка по группам материалов показывает расчетную долю работы этого фактического клейма в выбранной единице отчета. Одно уникальное фактическое клеймо получает 100% объёма, два разных — по 50%. Повтор одного клейма не удваивает объём. Правило действует и для прошлых периодов; без фактического клейма объём не распределяется по сварщикам.'
 
@@ -2459,9 +2482,9 @@ function WeldersStatisticsPanel({
   const [expandedStamps, setExpandedStamps] = useState<Set<string>>(() => new Set())
   const welderShiftCount = summary.rows.reduce((total, row) => total + row.daily.length, 0)
   const averagePerWelderShift = welderShiftCount > 0 ? summary.total / welderShiftCount : 0
-  const allRowIds = mergeStatisticRowIds(summary.rows.map((row) => row.rowIds))
-  const controlledRowIds = mergeStatisticRowIds(summary.rows.flatMap((row) => [row.goodRowIds, row.rejectedRowIds]))
-  const rejectedRowIds = mergeStatisticRowIds(summary.rows.map((row) => row.rejectedRowIds))
+  const allGroups = summary.rows.map((row) => row.rowIds)
+  const controlledGroups = summary.rows.flatMap((row) => [row.goodRowIds, row.rejectedRowIds])
+  const rejectedGroups = summary.rows.map((row) => row.rejectedRowIds)
   const filteredRows = useMemo(() => {
     const query = stampSearch.trim().toLowerCase()
     return sourceSummary.rows
@@ -2520,7 +2543,7 @@ function WeldersStatisticsPanel({
           detail={unit === 'joints' ? 'Расчетный вклад в стыках' : 'Расчетный вклад в WDI'}
           accent="blue"
           actionTitle="Открыть стыки сварщиков в журнале"
-          onClick={onOpenRows && allRowIds.length > 0 ? () => onOpenRows(allRowIds, `Показаны стыки сварщиков: ${allRowIds.length}.`, 'welders-all') : undefined}
+          onClick={statisticGroupAction(onOpenRows, allGroups, 'Показаны стыки сварщиков', 'welders-all')}
         />
         <MetricCard
           compact
@@ -2542,7 +2565,7 @@ function WeldersStatisticsPanel({
           detail={`${formatWelderStatisticValue(summary.good, unit)} годен · ${formatWelderStatisticValue(summary.rejected, unit)} не годен`}
           accent="green"
           actionTitle="Открыть проконтролированные стыки"
-          onClick={onOpenRows && controlledRowIds.length > 0 ? () => onOpenRows(controlledRowIds, `Показаны проконтролированные стыки сварщиков: ${controlledRowIds.length}.`, 'welders-controlled') : undefined}
+          onClick={statisticGroupAction(onOpenRows, controlledGroups, 'Показаны проконтролированные стыки сварщиков', 'welders-controlled')}
         />
         <MetricCard
           compact
@@ -2554,7 +2577,7 @@ function WeldersStatisticsPanel({
           detail={`${formatWelderStatisticValue(summary.rejected, unit)} не годен из ${formatWelderStatisticValue(controlled, unit)} проконтролированных`}
           accent="amber"
           actionTitle="Открыть негодные стыки"
-          onClick={onOpenRows && rejectedRowIds.length > 0 ? () => onOpenRows(rejectedRowIds, `Показаны негодные стыки сварщиков: ${rejectedRowIds.length}.`, 'welders-rejected') : undefined}
+          onClick={statisticGroupAction(onOpenRows, rejectedGroups, 'Показаны негодные стыки сварщиков', 'welders-rejected')}
         />
       </div>
 
@@ -2754,7 +2777,7 @@ function WelderStatisticsDetails({ jointFilter, onOpenRows, row, unit }: { joint
           <span className="rounded-md border border-sky-100 bg-white px-2 py-1 text-xs font-medium text-sky-800">{formatWelderStatisticValue(row.total, unit)} {unitLabel}</span>
         </div>
         {row.daily.length > 0 ? (
-          <div className="overflow-x-auto pb-1">
+          <StatisticsTimeline label={`Динамика сварщика ${row.stamp} по дням`} className="pb-1">
             <div className="flex min-w-max items-end gap-2 rounded-md border border-slate-100 bg-white/80 px-3 py-3">
               {row.daily.map((bucket) => {
                 const height = Math.max(12, (bucket.total / maxDaily) * 92)
@@ -2765,7 +2788,7 @@ function WelderStatisticsDetails({ jointFilter, onOpenRows, row, unit }: { joint
                 ) : <div key={bucket.date} className="grid w-12 justify-items-center gap-1" title={title}>{content}</div>
               })}
             </div>
-          </div>
+          </StatisticsTimeline>
         ) : <div className="rounded-md border border-dashed border-slate-200 bg-slate-50 p-4 text-sm text-slate-500">По дням нет данных для выбранного периода.</div>}
       </div>
     </div>
@@ -2917,9 +2940,9 @@ function LineSummaryPanel({
   const coverage = summarizeLineCoverage(summary.rows)
   const completedLines = summary.rows.filter((row) => coverage.completedLineKeys.has(row.lineKey))
   const remainingLines = summary.rows.filter((row) => !coverage.completedLineKeys.has(row.lineKey))
-  const completedLineRowIds = mergeStatisticRowIds(completedLines.map((row) => row.rowIds))
-  const remainingRowIds = mergeStatisticRowIds(remainingLines.map((row) => row.remainingRowIds))
-  const completedRowIds = mergeStatisticRowIds(summary.rows.map((row) => row.completedRowIds))
+  const completedLineGroups = completedLines.map((row) => row.rowIds)
+  const remainingGroups = remainingLines.map((row) => row.remainingRowIds)
+  const completedGroups = summary.rows.map((row) => row.completedRowIds)
 
   return (
     <div className="space-y-4">
@@ -2944,7 +2967,7 @@ function LineSummaryPanel({
           detail="По датам сварки, без оценки годности НК"
           accent="green"
           actionTitle="Открыть стыки сваренных линий"
-          onClick={onOpenRows && completedLineRowIds.length > 0 ? () => onOpenRows(completedLineRowIds, `Показаны стыки полностью сваренных линий: ${completedLineRowIds.length}.`, 'lines-complete') : undefined}
+          onClick={statisticGroupAction(onOpenRows, completedLineGroups, 'Показаны стыки полностью сваренных линий', 'lines-complete')}
         />
         <MetricCard
           compact
@@ -2956,7 +2979,7 @@ function LineSummaryPanel({
           detail="Требуют завершения сварки"
           accent="amber"
           actionTitle="Открыть незаваренные стыки этих линий"
-          onClick={onOpenRows && remainingRowIds.length > 0 ? () => onOpenRows(remainingRowIds, `Показан текущий остаток по линиям: ${remainingRowIds.length}.`, 'lines-remaining') : undefined}
+          onClick={statisticGroupAction(onOpenRows, remainingGroups, 'Показан текущий остаток по линиям', 'lines-remaining')}
         />
         <MetricCard
           compact
@@ -2968,7 +2991,7 @@ function LineSummaryPanel({
           detail={`Из общего объема ${formatStatisticValue(summary.total, unit)}`}
           accent="amber"
           actionTitle="Открыть текущий остаток"
-          onClick={onOpenRows && remainingRowIds.length > 0 ? () => onOpenRows(remainingRowIds, `Показан текущий остаток по линиям: ${remainingRowIds.length}.`, 'lines-remaining') : undefined}
+          onClick={statisticGroupAction(onOpenRows, remainingGroups, 'Показан текущий остаток по линиям', 'lines-remaining')}
         />
         <MetricCard
           compact
@@ -2980,7 +3003,7 @@ function LineSummaryPanel({
           detail={`${formatStatisticValue(summary.completed, unit)} из ${formatStatisticValue(summary.total, unit)}`}
           accent="blue"
           actionTitle="Открыть выполненные стыки"
-          onClick={onOpenRows && completedRowIds.length > 0 ? () => onOpenRows(completedRowIds, `Показаны выполненные стыки по линиям: ${completedRowIds.length}.`, 'lines-welded') : undefined}
+          onClick={statisticGroupAction(onOpenRows, completedGroups, 'Показаны выполненные стыки по линиям', 'lines-welded')}
         />
         <MetricCard compact wrapDetail wrapLabel icon={FileText} label="Линий с PDF"
           value={coverage.lines ? formatSchemeCoveragePercent(coverage.pdfLines / coverage.lines * 100) : '—'}

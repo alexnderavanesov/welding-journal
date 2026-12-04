@@ -1,5 +1,5 @@
 import { CUSTOM_DOCUMENT_TYPES } from '@/lib/custom-document-types'
-import { and, eq, getTableName, like, sql } from 'drizzle-orm'
+import { like, sql } from 'drizzle-orm'
 
 import { requireDb } from '@/db'
 import { generatedDocuments, generatedDocumentWeldJoints, weldJoints } from '@/db/schema'
@@ -305,25 +305,28 @@ export async function loadGeneratedDocumentAssignments<Row extends GeneratedDocu
   if (ids.length === 0) return []
 
   const database = db ?? requireDb()
-  // Both sources are narrowed to the requested weld IDs before grouping. Keeping
-  // this in one SQL statement avoids another round trip on every page and card.
-  // The unique line index yields at most one journal per weld. Start with the requested
-  // welds even just after initial publication, when PostgreSQL still estimates one journal.
-  const links = systemOnly ? generatedDocumentWeldJoints : sql`(
+  const storedLinks = sql`
     select ${generatedDocumentWeldJoints.documentId}, ${generatedDocumentWeldJoints.weldJointId}
     from ${generatedDocumentWeldJoints} where ${buildNumberArrayMatch(generatedDocumentWeldJoints.weldJointId, ids)}
+  `
+  // Start with the requested welds even just after the first journal publication.
+  const links = systemOnly ? storedLinks : sql`
+    ${storedLinks}
     union all
     select journal.id, ${weldJoints.id} from ${weldJoints}
     cross join lateral (select ${generatedDocuments.id} from ${generatedDocuments}
       where ${buildLineWeldingJournalMembership()} limit 1) journal
     where ${buildNumberArrayMatch(weldJoints.id, ids)}
-  ) as ${sql.identifier(getTableName(generatedDocumentWeldJoints))}`
-  // A shared document may contain hundreds of thousands of source positions.
-  // Fetch it once, not once per weld of the visible page. Row links only need
-  // the stage/cycle discriminator; the persisted metadata remains untouched.
+  `
+  // Group the narrow IDs first so title and source metadata are fetched once
+  // per document and never carried through a sort of all its weld links.
+  const groupedLinks = sql`(
+    select links.document_id, array_agg(links.weld_joint_id) as weld_ids
+    from (${links}) links group by links.document_id
+  ) as document_links`
   const documents = await database
     .select({
-      weldJointIds: sql<number[]>`array_agg(${generatedDocumentWeldJoints.weldJointId})`,
+      weldJointIds: sql<number[]>`document_links.weld_ids`,
       documentId: generatedDocuments.id,
       type: generatedDocuments.type,
       title: generatedDocuments.title,
@@ -331,11 +334,9 @@ export async function loadGeneratedDocumentAssignments<Row extends GeneratedDocu
       sourceMetadata: generatedDocuments.sourceMetadata,
       automaticJournal: sql<boolean>`${generatedDocuments.journalProject} is not null`,
     })
-    .from(links)
-    .innerJoin(generatedDocuments, eq(generatedDocuments.id, generatedDocumentWeldJoints.documentId))
-    .where(systemOnly ? and(buildNumberArrayMatch(generatedDocumentWeldJoints.weldJointId, ids),
-      like(generatedDocuments.type, 'system:%')) : undefined)
-    .groupBy(generatedDocuments.id)
+    .from(groupedLinks)
+    .innerJoin(generatedDocuments, sql`${generatedDocuments.id} = document_links.document_id`)
+    .where(systemOnly ? like(generatedDocuments.type, 'system:%') : undefined)
   return documents.flatMap(({ weldJointIds, sourceMetadata, automaticJournal, ...document }) => {
     const compactMetadata = JSON.stringify(parseSystemDocumentSourceMetadata(sourceMetadata))
     const assignment = automaticJournal ? { ...document, automaticJournal } : document

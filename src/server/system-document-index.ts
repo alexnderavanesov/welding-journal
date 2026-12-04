@@ -115,13 +115,28 @@ const PSTO_CONCLUSION_HISTORY_SELECT = {
   pstoDate: weldJoints.pstoDate,
 }
 
-export async function loadSystemDocumentSummaries(type: SystemDocumentType) {
+/** Read the readiness marker, documents and memberships from one committed
+ * snapshot. A legacy index is initialized in a fresh READ COMMITTED transaction
+ * so a reader that waited for another initializer sees its committed marker. */
+async function readSystemDocumentIndex<T>(
+  type: SystemDocumentType,
+  read: (tx: SystemDocumentSequenceTransaction) => Promise<T>,
+): Promise<T> {
   const db = requireDb()
-  return db.transaction(async (tx) => {
+  const missing = Symbol('uninitialized system document index')
+  const result = await db.transaction(async tx =>
+    await isSystemDocumentIndexInitialized(tx, type) ? read(tx) : missing,
+  { isolationLevel: 'repeatable read', accessMode: 'read only' })
+  if (result !== missing) return result
+  return db.transaction(async tx => {
     await lockSystemDocumentIndex(tx, type)
     await ensureSystemDocumentIndexInitializedInTransaction(tx, type)
-    return loadIndexedSystemDocumentSummaries(tx, type)
-  })
+    return read(tx)
+  }, { isolationLevel: 'read committed' })
+}
+
+export async function loadSystemDocumentSummaries(type: SystemDocumentType) {
+  return readSystemDocumentIndex(type, tx => loadIndexedSystemDocumentSummaries(tx, type))
 }
 
 /** Rebuild preflight only needs initialized indexes, not a discarded copy of
@@ -144,10 +159,7 @@ export type SystemDocumentNameConflictTarget = {
 export async function hasSystemDocumentNameConflict(
   target: SystemDocumentNameConflictTarget,
 ) {
-  const db = requireDb()
-  return db.transaction(async (tx) => {
-    await lockSystemDocumentIndex(tx, target.type)
-    await ensureSystemDocumentIndexInitializedInTransaction(tx, target.type)
+  return readSystemDocumentIndex(target.type, async tx => {
     const [document] = await tx
       .select({ id: generatedDocuments.id })
       .from(generatedDocuments)
@@ -210,12 +222,7 @@ export async function loadIndexedSystemDocumentHistory({
   limit,
   columnFilters,
 }: IndexedSystemDocumentHistoryRequest): Promise<SqlDocumentHistoryResult<SystemDocumentSummary>> {
-  const db = requireDb()
-  return db.transaction(async (tx) => {
-    await lockSystemDocumentIndex(tx, type)
-    await ensureSystemDocumentIndexInitializedInTransaction(tx, type)
-    return queryIndexedSystemDocumentHistory(tx, { type, documentId, limit, columnFilters })
-  })
+  return readSystemDocumentIndex(type, tx => queryIndexedSystemDocumentHistory(tx, { type, documentId, limit, columnFilters }))
 }
 
 export async function loadIndexedSystemDocumentHistoryGrid(
@@ -225,9 +232,7 @@ export async function loadIndexedSystemDocumentHistoryGrid(
     const { requireWorkflowDocumentView } = await import('./workflow-document-access')
     requireWorkflowDocumentView(request.workflowArea)
   }
-  return requireDb().transaction(async tx => {
-    await lockSystemDocumentIndex(tx, request.type)
-    await ensureSystemDocumentIndexInitializedInTransaction(tx, request.type)
+  return readSystemDocumentIndex(request.type, async tx => {
     const result = await tx.execute(buildIndexedSystemDocumentHistoryGridSql(request))
     return normalizeDocumentHistoryGridResult(result.rows[0], request, 'system', record => toIndexedSystemDocumentHistorySummary(record, request.type), systemDocumentGridValue)
   })
@@ -303,6 +308,49 @@ function lnkRegistryFilter(type: SystemDocumentType, filters: Record<string, str
   return { columnFilters, predicate: sql`(${stage}) and (${method})` }
 }
 
+/** Numbered references with a word outside the formatted stage/date fields
+ * can only match a title, specialist, metadata value or member composition.
+ * Discard obvious misses before parsing potentially large sourcePositions.
+ * Escaped JSON always goes through the full decoded-value comparison. */
+function documentReferenceCandidate(search?: string) {
+  const query = search?.trim().slice(0, 200).toLocaleLowerCase('ru-RU')
+  const digits = query?.match(/[0-9]{3,}/)?.[0]
+  if (!query || !digits) return
+  const labels = 'основной до то цикл циклы псто повторный цикл true false null'
+  const word = query.match(/[a-zа-яё]{3,}/g)?.find(value => !labels.includes(value))
+  if (!word) return
+  // A compact number must occur within one member name. Its digits are also
+  // literal in unescaped JSON strings. A shared prefix such as "AGS" would
+  // otherwise send almost the entire registry through metadata decoding.
+  const compact = !/\s/.test(query)
+  const metadataMatch = compact
+    ? sql`position(${digits} in ${generatedDocuments.sourceMetadata}) > 0`
+    : sql`position(${word} in lower(${generatedDocuments.sourceMetadata})) > 0`
+  return sql`(position(${query} in lower(${generatedDocuments.title})) > 0
+    or position(${query} in lower(${generatedDocuments.specialists} -> 'first' ->> 'name')) > 0
+    or position(${query} in lower(${generatedDocuments.specialists} -> 'second' ->> 'name')) > 0
+    or ${metadataMatch}
+    or strpos(${generatedDocuments.sourceMetadata}, chr(92)) > 0
+    or exists (select 1 from weld_joints candidate_joint
+      where position(${compact ? query : word} in lower(btrim(candidate_joint.joint))) > 0))`
+}
+
+function systemHistorySearchExpressions(alias: 'document_history' | 'search_documents') {
+  const matches = (key: string) => (query: string) => {
+    const field = sql.identifier('filter_' + key)
+    // The separator cannot form a hit across two separate values. Keep the
+    // individual-value comparison for searches containing the separator itself.
+    if (['line', 'project', 'subtitle', 'method'].includes(key)) {
+      if (query.includes('\u001f')) return undefined
+      return sql`position(${query} in lower(array_to_string(${field}, chr(31)))) > 0`
+    }
+    return sql`position(${query} in lower((${field})[1])) > 0`
+  }
+  return Object.fromEntries(SYSTEM_DOCUMENT_HISTORY_FILTER_KEYS.map(key => [
+    key, key === 'jointComposition' ? (query: string) => documentJointCompositionSearch(query, 'documentId', alias) : matches(key),
+  ]))
+}
+
 export function buildIndexedSystemDocumentHistoryGridSql(request: IndexedSystemDocumentHistoryGridRequest, output = false) {
   const storageTypes = request.workflowArea
     ? workflowDocumentStorageTypes(request.type, request.workflowArea)
@@ -320,13 +368,14 @@ export function buildIndexedSystemDocumentHistoryGridSql(request: IndexedSystemD
   const keepFullProjection = !request.selectionOnly && (Boolean(request.search?.trim()) ||
     ['method', 'stage', 'project', 'subtitle', 'line'].some(key => Boolean(columnFilters[key]?.trim())))
   const compositionFilter = needsDocumentJointCompositionFilter(request)
-  const predicates = { metadata: and(location?.predicate, scope?.predicate), source: location?.sourcePredicate }
+  const predicates = { metadata: and(location?.predicate, scope?.predicate),
+    source: and(location?.sourcePredicate, !request.selectionOnly && !request.documentId ? documentReferenceCandidate(request.search) : undefined) }
   const baseQuery = (ids?: SQL) => withDocumentJointCompositionFilter(
     buildIndexedSystemDocumentHistoryBaseQuery(request.type, storageTypes, request.documentId, true, ids, ids ? undefined : predicates), 'documentId', compositionFilter)
   return buildDocumentHistoryGridSql({
     baseQuery: baseQuery(),
     columnFilters, filterKeys: SYSTEM_DOCUMENT_HISTORY_FILTER_KEYS,
-    searchExpressions: { jointComposition: query => documentJointCompositionSearch(query, 'documentId', 'document_history') },
+    searchExpressions: systemHistorySearchExpressions('document_history'),
     output, request, idKind: 'system', sortExpressions,
     displayColumns: !request.cells || request.cells.columns.includes('jointComposition')
       ? alias => documentJointCompositionColumn(alias, 'documentId') : undefined,
@@ -345,8 +394,10 @@ export function buildIndexedSystemDocumentHistoryGridSql(request: IndexedSystemD
 }
 
 export async function prepareSystemDocumentHistoryOutput(tx: SystemDocumentSequenceTransaction, request: IndexedSystemDocumentHistoryGridRequest) {
-  await lockSystemDocumentIndex(tx, request.type)
-  await ensureSystemDocumentIndexInitializedInTransaction(tx, request.type)
+  if (!await isSystemDocumentIndexInitialized(tx, request.type)) {
+    await lockSystemDocumentIndex(tx, request.type)
+    await ensureSystemDocumentIndexInitializedInTransaction(tx, request.type)
+  }
   return { query: buildIndexedSystemDocumentHistoryGridSql(request, true),
     cells: (keys: string[], raw: Record<string, unknown>) => { const row = toIndexedSystemDocumentHistorySummary(raw, request.type); return keys.map(key => systemDocumentGridValue(key, row)) } }
 }
@@ -394,9 +445,7 @@ type IndexedSystemDocumentFilterOptionsRequest = {
 }
 
 export async function loadIndexedSystemDocumentHistoryFilterOptions(request: IndexedSystemDocumentFilterOptionsRequest): Promise<SqlDocumentHistoryFilterOptionsResult> {
-  return requireDb().transaction(async tx => {
-    await lockSystemDocumentIndex(tx, request.type)
-    await ensureSystemDocumentIndexInitializedInTransaction(tx, request.type)
+  return readSystemDocumentIndex(request.type, async tx => {
     const storageTypes = getSystemDocumentStorageTypes(request.type)
     if (storageTypes.length === 0) return { options: [], hasMore: false }
     const result = await tx.execute(buildIndexedSystemDocumentFilterOptionsSql(request, storageTypes))
@@ -412,11 +461,12 @@ export function buildIndexedSystemDocumentFilterOptionsSql(
   const locationOptions = !gridSearch?.trim() && ['project', 'subtitle', 'line'].includes(fieldKey)
   const scope = !gridSearch?.trim() && (fieldKey === 'method' || locationOptions || (location && fieldKey !== 'stage'))
     ? lnkRegistryFilter(type, location?.columnFilters ?? columnFilters, fieldKey === 'method') : undefined
-  const predicates = { metadata: and(location?.predicate, scope?.predicate), source: location?.sourcePredicate }
+  const predicates = { metadata: and(location?.predicate, scope?.predicate),
+    source: and(location?.sourcePredicate, !documentId ? documentReferenceCandidate(gridSearch) : undefined) }
   const baseQuery = withDocumentHistoryGridSearch(withDocumentJointCompositionFilter(
     buildIndexedSystemDocumentHistoryBaseQuery(type, storageTypes, documentId, false, undefined, predicates), 'documentId',
     needsDocumentJointCompositionFilter({ columnFilters, fieldKey, search: gridSearch })), gridSearch, SYSTEM_DOCUMENT_HISTORY_FILTER_KEYS,
-    { jointComposition: query => documentJointCompositionSearch(query, 'documentId', 'search_documents') })
+    systemHistorySearchExpressions('search_documents'))
   return buildDocumentHistoryFilterOptionsSqlQuery({
     baseQuery, columnFilters: scope?.columnFilters ?? location?.columnFilters ?? columnFilters, filterKeys: [...SYSTEM_DOCUMENT_HISTORY_FILTER_KEYS],
     key: fieldKey, groupRepeatedValues: locationOptions || (Boolean(scope) && fieldKey === 'method'), search, limit: DOCUMENT_HISTORY_FILTER_OPTION_LIMIT,

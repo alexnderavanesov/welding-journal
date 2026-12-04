@@ -2,10 +2,11 @@ import { FIELD_BY_KEY, type WeldFieldKey, type WeldInput } from './weld-fields'
 import { TECHNOLOGY_CARD_MATERIAL_FIELDS } from './technology-card-materials'
 import { WORKFLOW_SELECTION_LIMIT } from './workflow-selection-limit'
 
-export const JOURNAL_INLINE_FIELDS: ReadonlySet<WeldFieldKey> = new Set([
+export const JOURNAL_INLINE_FIELD_KEYS = [
   ...TECHNOLOGY_CARD_MATERIAL_FIELDS.map(([field]) => field),
   'weldingJournalNote', 'isometry', 'sheet', 'revisionNumber', 'responsible',
-])
+] as const satisfies readonly WeldFieldKey[]
+export const JOURNAL_INLINE_FIELDS: ReadonlySet<WeldFieldKey> = new Set(JOURNAL_INLINE_FIELD_KEYS)
 export type JournalCellEdit = { id: number; version: string; values: Partial<Record<WeldFieldKey, string | number | null>> }
 
 export function normalizeJournalCellEdits(input: unknown): { records: WeldInput[]; expectedVersions: Array<{ id: number; version: string }> } {

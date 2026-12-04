@@ -15,7 +15,7 @@ type Props = { family?: 'supports'; rows: Program[]; expanded: Map<number, Progr
   onSelect: (line: Program, selection: ProgramSelection) => void; onMenu: (event: ProgramScopeMenuEvent, line: Program) => void
   renderDetail: (line: Program) => ReactNode; onReady?: (api: GridApi) => void
   complete?: boolean; pagination?: { page: number; onChange: (page: number) => void; onNavigate: () => void }
-  onFilterRows?: (rows: Program[]) => void }
+  onFilterRows?: (rows: Program[], source: Program[]) => void }
 const Context = createContext<Props>(null!)
 const Actions = createContext<Pick<Props, 'onSelect' | 'onAssignments' | 'onEdit' | 'onMenu'>>(null!)
 const Records = createContext<ReadonlyMap<number, Program>>(new Map())

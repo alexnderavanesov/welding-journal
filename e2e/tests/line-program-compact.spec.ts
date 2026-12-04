@@ -1,5 +1,5 @@
 import { expect, test, type Locator, type Page } from '@playwright/test'
-import { cleanupLineProgramProjects, withLineProgramFixture } from '../line-program-fixtures'
+import { cleanupLineProgramProjects, expectedInitialSectionReads, withLineProgramFixture } from '../line-program-fixtures'
 import { rpcName } from '../rpc'
 
 // Finish the initial key before searching; rows can arrive before full totals.
@@ -7,7 +7,7 @@ async function searchProgram(page: Page, search: string) {
   const totals = page.getByTestId('line-program').getByLabel('Итоги раздела')
   await expect(totals).toBeVisible()
   const [response] = await Promise.all([
-    page.waitForResponse(response => response.url().includes('/_serverFn/') && rpcName(response.url()).startsWith('getLineProgramSection_')),
+    page.waitForResponse(response => response.url().includes('/_serverFn/') && rpcName(response.url()).startsWith('getLineProgramPage_')),
     page.getByLabel('Поиск программы линий').fill(search),
   ])
   expect(response.ok()).toBe(true)
@@ -130,9 +130,14 @@ test('компактная завершённая линия: все стыки,
   await assignmentBadge.screenshot({ path: 'outputs/line-program-assignment-badge-border.png' })
   const scroll = card.locator('[data-testid="program-joint-scroll"]:visible')
   await scroll.evaluate(element => window.scrollBy(0, element.getBoundingClientRect().top - 100))
-  const pageBefore = await page.evaluate(() => window.scrollY)
   await scroll.getByTestId('line-program-readonly-joint').first().hover()
-  await page.mouse.wheel(0, 500)
+  // Hover can reposition the page in WebKit. Measure from the actual wheel
+  // input and scroll far enough for the controls to reach the sticky header.
+  const { pageBefore, wheelDelta } = await scroll.evaluate(element => ({
+    pageBefore: window.scrollY,
+    wheelDelta: Math.max(500, Math.ceil(element.getBoundingClientRect().top) + 100),
+  }))
+  await page.mouse.wheel(0, wheelDelta)
   await expect.poll(() => page.evaluate(() => window.scrollY)).toBeGreaterThan(pageBefore + 100)
   await expect.poll(() => scroll.locator('.program-stuck-control').count()).toBe(1)
   await expect.poll(() => scroll.locator('.program-stuck-control').evaluate(element => Math.abs(element.getBoundingClientRect().top - 36))).toBeLessThanOrEqual(1)
@@ -162,7 +167,7 @@ test('компактная завершённая линия: все стыки,
   await modal.getByRole('button',{name:'Вернуться к просмотру'}).click()
   await page.evaluate(()=>{window.dispatchEvent(new Event('focus'));window.dispatchEvent(new Event('online'))})
   await page.screenshot({path:'outputs/line-program-compact-finished.png',fullPage:true})
-  expect(calls.filter(call => call.startsWith('getLineProgramSection_'))).toHaveLength(2)
+  expect(calls.filter(call => call.startsWith('getLineProgramSection_'))).toHaveLength(await expectedInitialSectionReads())
   expect(calls.filter(call => call.startsWith('getLineProgramPage_'))).toHaveLength(2)
   for(const prefix of ['getLineProgramCalculation_','getLineProgramJointPage_']) expect(calls.filter(x=>x.startsWith(prefix))).toHaveLength(1)
   expect(errors).toEqual([])
@@ -349,7 +354,7 @@ test('назначения: без ВИК, два клейма, стабильн
   await expect(rows.first().getByText('ВИК: годен')).toBeVisible()
   await expect(modal.getByRole('checkbox', { name: 'Выбрать F1', exact: true })).not.toBeChecked()
   await page.evaluate(() => { window.dispatchEvent(new Event('focus')); window.dispatchEvent(new Event('online')) })
-  expect(calls.filter(call => call.startsWith('getLineProgramSection_'))).toHaveLength(2)
+  expect(calls.filter(call => call.startsWith('getLineProgramSection_'))).toHaveLength(await expectedInitialSectionReads())
   expect(calls.filter(call => call.startsWith('getLineProgramPage_'))).toHaveLength(2)
   for (const prefix of ['getLineProgramCalculation_', 'getLineProgramJointPage_']) expect(calls.filter(call => call.startsWith(prefix))).toHaveLength(1)
   expect(errors).toEqual([])
@@ -391,7 +396,7 @@ test('область действий: клеймо помещается цел�
   await page.setViewportSize({ width: 1600, height: 1000 })
   await scope.selectOption('stamp:d501')
   await card.getByTestId('program-line-filters').screenshot({ path: 'outputs/line-program-scope-label.png' })
-  expect(calls.filter(call => call.startsWith('getLineProgramSection_'))).toHaveLength(2)
+  expect(calls.filter(call => call.startsWith('getLineProgramSection_'))).toHaveLength(await expectedInitialSectionReads())
   expect(calls.filter(call => call.startsWith('getLineProgramPage_'))).toHaveLength(2)
   for (const prefix of ['getLineProgramCalculation_', 'getLineProgramJointPage_']) expect(calls.filter(call => call.startsWith(prefix))).toHaveLength(1)
   expect(errors).toEqual([])
@@ -468,7 +473,7 @@ test('карточка по эскизу: явные вкладки, широк�
   await expect(card.getByRole('button', { name: 'Клеймо DENSE-A', exact: true })).toHaveAttribute('aria-expanded', 'true')
   await expect(card.getByRole('button', { name: 'Клеймо DENSE-B', exact: true })).toHaveAttribute('aria-expanded', 'true')
   await page.screenshot({ path: 'outputs/line-program-hierarchy-groups.png', fullPage: true })
-  expect(calls.filter(call => call.startsWith('getLineProgramSection_'))).toHaveLength(2)
+  expect(calls.filter(call => call.startsWith('getLineProgramSection_'))).toHaveLength(await expectedInitialSectionReads())
   expect(calls.filter(call => call.startsWith('getLineProgramPage_'))).toHaveLength(2)
   for (const prefix of ['getLineProgramCalculation_', 'getLineProgramJointPage_']) expect(calls.filter(call => call.startsWith(prefix))).toHaveLength(1)
   expect(errors).toEqual([])
@@ -568,7 +573,7 @@ test('вложенность клейма: таблица без зазора, �
   await expect(body('DENSE-B')).toBeHidden()
   await page.getByTestId('line-program').screenshot({ path: 'outputs/line-program-nested-stamps.png' })
   await page.evaluate(() => { window.dispatchEvent(new Event('focus')); window.dispatchEvent(new Event('online')) })
-  expect(calls.filter(call => call.startsWith('getLineProgramSection_'))).toHaveLength(2)
+  expect(calls.filter(call => call.startsWith('getLineProgramSection_'))).toHaveLength(await expectedInitialSectionReads())
   expect(calls.filter(call => call.startsWith('getLineProgramPage_'))).toHaveLength(2)
   for (const prefix of ['getLineProgramCalculation_', 'getLineProgramJointPage_']) expect(calls.filter(call => call.startsWith(prefix))).toHaveLength(1)
   expect(errors).toEqual([])
@@ -625,7 +630,7 @@ test('плашки не увеличивают строку, НК до ТО пе
   await page.setViewportSize({ width: 1600, height: 1000 })
   await rows.filter({ hasText: 'F5' }).getByRole('button', { name: 'НК до ТО: ВИК вырез' }).click()
   await expect(card.getByRole('button', { name: 'ROW-PRE', exact: true })).toBeVisible()
-  expect(calls.filter(call => call.startsWith('getLineProgramSection_'))).toHaveLength(2)
+  expect(calls.filter(call => call.startsWith('getLineProgramSection_'))).toHaveLength(await expectedInitialSectionReads())
   expect(calls.filter(call => call.startsWith('getLineProgramPage_'))).toHaveLength(2)
   for (const prefix of ['getLineProgramCalculation_', 'getLineProgramJointPage_']) expect(calls.filter(call => call.startsWith(prefix))).toHaveLength(1)
   expect(errors).toEqual([])
@@ -680,7 +685,7 @@ test('галочка завершения в правом верхнем угл�
   }
   await completed.getByRole('button', { name: `Расчёт линии ${done}`, exact: true }).click()
   await expect(page.getByTestId('line-program-detail').filter({ has: page.getByRole('button', { name: 'Все стыки линии', exact: true }) })).toBeVisible()
-  expect(calls.filter(call => call.startsWith('getLineProgramSection_'))).toHaveLength(2)
+  expect(calls.filter(call => call.startsWith('getLineProgramSection_'))).toHaveLength(await expectedInitialSectionReads())
   expect(calls.filter(call => call.startsWith('getLineProgramPage_'))).toHaveLength(2)
   expect(calls.filter(call => call.startsWith('getLineProgramCalculation_'))).toHaveLength(1)
   expect(calls.filter(call => call.startsWith('getLineProgramJointPage_'))).toHaveLength(0)
@@ -721,7 +726,7 @@ test('одно- и двухстрочное описание оставляют 
   expect((await shortCard.boundingBox())!.height).toBeGreaterThanOrEqual(76)
   await expect(page.getByTestId('line-program-detail').getByRole('button', { name: 'По клеймам', exact: true })).toBeVisible()
   await page.screenshot({ path: 'outputs/line-program-uniform-header-base.png', fullPage: true })
-  expect(calls.filter(call => call.startsWith('getLineProgramSection_'))).toHaveLength(2)
+  expect(calls.filter(call => call.startsWith('getLineProgramSection_'))).toHaveLength(await expectedInitialSectionReads())
   expect(calls.filter(call => call.startsWith('getLineProgramPage_'))).toHaveLength(2)
   expect(calls.filter(call => call.startsWith('getLineProgramJointPage_'))).toHaveLength(0)
   expect(errors).toEqual([])
@@ -773,7 +778,7 @@ test('ФИО под клеймом: одинаковая высота при р�
   await card.getByRole('button', { name: 'По клеймам', exact: true }).click()
   await expect(rows.first().getByTestId('line-program-welder-name')).toBeVisible()
   await page.evaluate(() => { window.dispatchEvent(new Event('focus')); window.dispatchEvent(new Event('online')) })
-  expect(calls.filter(call => call.startsWith('getLineProgramSection_'))).toHaveLength(2)
+  expect(calls.filter(call => call.startsWith('getLineProgramSection_'))).toHaveLength(await expectedInitialSectionReads())
   expect(calls.filter(call => call.startsWith('getLineProgramPage_'))).toHaveLength(2)
   expect(calls.filter(call => call.startsWith('getLineProgramCalculation_'))).toHaveLength(1)
   expect(calls.filter(call => call.startsWith('getLineProgramJointPage_'))).toHaveLength(1)
@@ -846,7 +851,7 @@ test('расчёт отдельно от результатов: одинако�
     await expect(body.getByRole('grid', { name: 'Назначения и результаты', exact: true })).toBeVisible()
   }
   await page.evaluate(() => { window.dispatchEvent(new Event('focus')); window.dispatchEvent(new Event('online')) })
-  expect(calls.filter(call => call.startsWith('getLineProgramSection_'))).toHaveLength(2)
+  expect(calls.filter(call => call.startsWith('getLineProgramSection_'))).toHaveLength(await expectedInitialSectionReads())
   expect(calls.filter(call => call.startsWith('getLineProgramPage_'))).toHaveLength(2)
   for (const prefix of ['getLineProgramCalculation_', 'getLineProgramJointPage_']) expect(calls.filter(call => call.startsWith(prefix))).toHaveLength(1)
   expect(errors).toEqual([])

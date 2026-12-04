@@ -1,6 +1,6 @@
 import { expect, test, type Page } from '@playwright/test'
 import { withE2eDatabase } from '../database'
-import { cleanupLineProgramProjects, withLineProgramFixture } from '../line-program-fixtures'
+import { cleanupLineProgramProjects, expectedInitialSectionReads, withLineProgramFixture } from '../line-program-fixtures'
 import { rpcName } from '../rpc'
 import { programApprovalKey } from '../../src/lib/program-control-approval'
 
@@ -9,7 +9,7 @@ async function searchProgram(page: Page, search: string) {
   const totals = page.getByTestId('line-program').getByLabel('Итоги раздела')
   await expect(totals).toBeVisible()
   const [response] = await Promise.all([
-    page.waitForResponse(response => response.url().includes('/_serverFn/') && rpcName(response.url()).startsWith('getLineProgramSection_')),
+    page.waitForResponse(response => response.url().includes('/_serverFn/') && rpcName(response.url()).startsWith('getLineProgramPage_')),
     page.getByLabel('Поиск программы линий').fill(search),
   ])
   expect(response.ok()).toBe(true)
@@ -83,7 +83,7 @@ for (const percent of [10, 100]) test(`неофициальные и неакт�
   await expect(joints.nth(1).getByRole('button', { name: 'F2', exact: true })).toHaveAttribute('aria-expanded', 'true')
   await page.evaluate(() => { window.dispatchEvent(new Event('focus')); window.dispatchEvent(new Event('online')) })
   const count = (prefix: string) => calls.filter(name => name.startsWith(prefix)).length
-  expect(count('getLineProgramSection_')).toBe(2)
+  expect(count('getLineProgramSection_')).toBe(await expectedInitialSectionReads())
   expect(count('getLineProgramPage_')).toBe(2)
   expect(count('getLineProgramCalculation_')).toBe(1)
   expect(count('getLineProgramJointPage_')).toBe(1)

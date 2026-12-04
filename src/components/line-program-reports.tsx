@@ -9,7 +9,7 @@ import { PrintableReportPreview } from './printable-report-preview'
 import { downloadPrintableReport } from '@/lib/download-printable-report'
 
 export type LineProgramReportsHandle = { open: (request: ProgramReportRequest) => void }
-export const LineProgramReports = forwardRef<LineProgramReportsHandle, { ids: number[]; family?: 'supports'; context: string; disabled: boolean; children?: ReactNode }>(function LineProgramReports({ ids, family, context, disabled, children }, ref) {
+export const LineProgramReports = forwardRef<LineProgramReportsHandle, { ids: number[]; family?: 'supports'; context: string; canExport: boolean; disabled: boolean; children?: ReactNode }>(function LineProgramReports({ ids, family, context, canExport, disabled, children }, ref) {
   const { params, update } = useWorkspaceNavigation()
   const mode = params.get('report')
   const token = params.get('reportSelection')
@@ -42,7 +42,7 @@ export const LineProgramReports = forwardRef<LineProgramReportsHandle, { ids: nu
     requestAnimationFrame(() => (target?.isConnected ? target : menu.current?.querySelector('button'))?.focus({ preventScroll: true }))
   }, [])
   const open = async (data: ProgramReportRequest, retry = false, target: HTMLElement | null = menu.current?.querySelector('button') ?? null) => {
-    if (pending.current) return
+    if (!canExport || pending.current) return
     pending.current = true
     const request = ++generation.current
     selection.current = { ...data, family: data.family ?? family, ids: [...data.ids] }
@@ -56,6 +56,7 @@ export const LineProgramReports = forwardRef<LineProgramReportsHandle, { ids: nu
     } finally { if (request === generation.current) { pending.current = false; setBusy(false) } }
   }
   const select = (data: ProgramReportRequest) => {
+    if (!canExport) return
     // A link can reproduce the filtered report in another browser. The current
     // tab also retains its exact captured selection across Back and refresh.
     const key = crypto.randomUUID()
@@ -67,7 +68,7 @@ export const LineProgramReports = forwardRef<LineProgramReportsHandle, { ids: nu
     void open(data, false, returnFocus.current)
   }
   useEffect(() => {
-    if (mode !== 'lines' && mode !== 'stamps') {
+    if (!canExport || (mode !== 'lines' && mode !== 'stamps')) {
       if (attempted.current) { attempted.current = null; dismiss() }
       return
     }
@@ -86,15 +87,15 @@ export const LineProgramReports = forwardRef<LineProgramReportsHandle, { ids: nu
       } catch { /* Use current filter membership in a new tab. */ }
     }
     void open(data)
-  }, [mode, token, disabled, ids, context, family, reportLine, reportStamp])
+  }, [mode, token, canExport, disabled, ids, context, family, reportLine, reportStamp])
   const close = () => update({ report: null, reportSelection: null, reportLine: null, reportStamp: null })
   useImperativeHandle(ref, () => ({ open: select }))
-  const control = <div className="flex flex-wrap items-center gap-2"><div ref={menu} className="inline-block align-middle" title="Просмотр и печать по всем страницам текущего отбора">
+  const control = <div className="flex flex-wrap items-center gap-2">{canExport && <div ref={menu} className="inline-block align-middle" title="Просмотр и печать по всем страницам текущего отбора">
     <ReportShowMenu isOpen={menuOpen} onToggle={() => setMenuOpen(value => !value)} disabled={disabled || busy}
       buttonClassName="h-10 text-sm" items={[
         { label: 'Сводка по линиям', onClick: () => { select({ ids, mode: 'lines', context }) } },
         { label: 'Сводка по клеймам', onClick: () => { select({ ids, mode: 'stamps', context }) } },
       ]} />
-  </div>{children}</div>
-  return <>{host ? createPortal(control, host) : control}{previewOpen ? <PrintableReportPreview report={report} busy={busy} error={error} onClose={close} onRetry={() => { if (selection.current) void open(selection.current, true) }} onDownloadExcel={report ? () => downloadPrintableReport(report) : undefined} /> : null}</>
+  </div>}{children}</div>
+  return <>{host ? createPortal(control, host) : control}{!canExport && (mode === 'lines' || mode === 'stamps') && <p role="status">Недостаточно прав для просмотра сводки. <button type="button" onClick={close}>Закрыть</button></p>}{canExport && previewOpen ? <PrintableReportPreview report={report} busy={busy} error={error} onClose={close} onRetry={() => { if (selection.current) void open(selection.current, true) }} onDownloadExcel={report ? () => downloadPrintableReport(report) : undefined} /> : null}</>
 })

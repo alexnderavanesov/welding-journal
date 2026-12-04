@@ -36,7 +36,7 @@ async function call<T = unknown>(page: Page, name: string, data: unknown): Promi
 }
 async function open(page: Page) {
   observed = ''
-  page.on('request', request => { if (request.url().includes('/_serverFn/') && rpcName(request.url()).startsWith('getLineProgramSection_')) observed = request.url() })
+  page.on('request', request => { if (request.url().includes('/_serverFn/') && rpcName(request.url()).startsWith('getLineProgramPage_')) observed = request.url() })
   await page.goto('/percentage-lines')
   await expect.poll(() => observed).not.toBe('')
   // Cross-module RPCs below resolve through the generated production manifest.

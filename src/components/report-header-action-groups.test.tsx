@@ -179,7 +179,7 @@ describe('LnkHeaderActions', () => {
   })
 })
 
-function renderPstoActions(onWorkflowMenuOpenChange = vi.fn()) {
+function renderPstoActions(onWorkflowMenuOpenChange = vi.fn(), refreshingRows = false) {
   const onOpenLineProgram = vi.fn()
   const onCreateRequest = vi.fn()
   const onEditSelectedRequest = vi.fn()
@@ -198,12 +198,12 @@ function renderPstoActions(onWorkflowMenuOpenChange = vi.fn()) {
       editSelectedRequestDisabled={false}
       onOpenRequestRegistry={onOpenRequestRegistry}
       requestPending={false}
+      availability={refreshingRows ? 'loading' : 'ready'}
       onAddResult={onAddResult}
       resultDisabled={false}
       onEditSelectedResults={onEditSelectedResults}
       editSelectedResultsDisabled={false}
       onOpenResultRegistry={onOpenResultRegistry}
-      resultRegistryDisabled={false}
       onCreateTvmtRequest={onCreateTvmtRequest}
       createTvmtRequestDisabled={false}
       onAddTvmtResult={onAddTvmtResult}
@@ -252,6 +252,16 @@ describe('HeatTreatmentHeaderActions', () => {
     expect(actions.onOpenLineProgram).toHaveBeenCalledTimes(1)
   })
 
+  it('opens the global history while workflow command availability is still loading', () => {
+    const actions = renderPstoActions(vi.fn(), true)
+    fireEvent.click(screen.getByRole('button', { name: 'Результат' }))
+    fireEvent.click(screen.getByRole('button', { name: 'Внести результаты' }))
+    expect(actions.onAddResult).not.toHaveBeenCalled()
+    fireEvent.click(screen.getByRole('button', { name: 'История ПСТО и ТВМТ' }))
+    expect(actions.onOpenResultRegistry).toHaveBeenCalledTimes(1)
+    expect(actions.onAddResult).not.toHaveBeenCalled()
+  })
+
   it('keeps only one workflow menu open at a time', () => {
     renderPstoActions()
 
@@ -289,7 +299,6 @@ describe('HeatTreatmentHeaderActions', () => {
         onEditSelectedResults={vi.fn()}
         editSelectedResultsDisabled={false}
         onOpenResultRegistry={vi.fn()}
-        resultRegistryDisabled={false}
         onCreateTvmtRequest={vi.fn()}
         createTvmtRequestDisabled={false}
         onAddTvmtResult={vi.fn()}
@@ -385,7 +394,6 @@ describe('HeatTreatmentHeaderActions', () => {
         onEditSelectedResults={vi.fn()}
         editSelectedResultsDisabled={false}
         onOpenResultRegistry={vi.fn()}
-        resultRegistryDisabled={false}
         onCreateTvmtRequest={vi.fn()}
         createTvmtRequestDisabled={false}
         onAddTvmtResult={onAddTvmtResult}

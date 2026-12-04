@@ -208,6 +208,47 @@ test('exact server ranges, overlap, grouping and bounded transport at the target
   ])
 })
 
+test('a fresh viewport batch keeps one snapshot when another user commits during settings loading', async ({ page }) => {
+  page.on('request', request => { if (rpcName(request.url()).startsWith('readJournalGrid_')) observed = request.url() })
+  await page.goto('/journal')
+  await page.getByRole('searchbox').fill(PROJECT)
+  await expect(page.getByText(`Найдено: ${total}`, { exact: true })).toBeVisible({ timeout: 240000 })
+  await page.waitForLoadState('networkidle')
+  await page.goto('about:blank')
+
+  const query = { report: 'weldingJournal', columnFilters: { projectTitle: PROJECT }, groupBy: [], sort: null }
+  const blocks = [{ route: [], start: 0, end: 100 }, { route: [], start: 100, end: 200 }]
+  const initial = await call<JournalGridResult>(page, 'readJournalGrid', { ...query, ...blocks[0] })
+  await withE2eDatabase(async writer => {
+    await writer.query('begin')
+    let committed = false
+    try {
+      // Hold only this disposable database's settings until the batch reaches
+      // its settings read. The change is committed before that read resumes.
+      await writer.query('lock table app_settings in access exclusive mode')
+      const pending = call<JournalGridResult[]>(page, 'readJournalGridBlocks', { ...query, blocks })
+      void pending.catch(() => {})
+      await expect.poll(async () => {
+        await writer.query('select pg_stat_clear_snapshot()')
+        const { rows } = await writer.query(`select exists(select 1 from pg_stat_activity
+          where datname=current_database() and pg_backend_pid()=any(pg_blocking_pids(pid))
+            and query like '%from "app_settings"%') as waiting`)
+        return rows[0].waiting
+      }).toBe(true)
+      await writer.query('update derived_calculation_state set source_revision=source_revision+1 where id=1')
+      await writer.query('commit')
+      committed = true
+      const result = await pending
+      expect(result.map(block => block.rows.length)).toEqual([100, 100])
+      expect(result[0].revision).toBe(result[1].revision)
+      expect(new Set(result.flatMap(block => block.rows.map(row => row.id))).size).toBe(200)
+      await expect(call(page, 'readJournalGridBlocks', { ...query, blocks, revision: initial.revision })).rejects.toThrow('изменились')
+    } finally {
+      if (!committed) await writer.query('rollback')
+    }
+  })
+})
+
 test('large journal checkbox filters retain report totals and complete output', async ({ page }) => {
   test.setTimeout(scale ? 300_000 : 60_000)
   page.on('request', request => { if (rpcName(request.url()).startsWith('readJournalGrid_')) observed = request.url() })

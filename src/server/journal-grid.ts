@@ -103,13 +103,16 @@ async function readIdentity<T extends NonNullable<Parameters<typeof isDispatcher
   if (request.revision !== undefined && request.revision !== revision) throw changed()
   return { request, revision, publicationField, dispatcher }
 }
+async function journalQuerySettings(request: JournalGridRequest, db: JournalReadDb) {
+  const [settings, systemSettings] = await Promise.all([loadServerOtherSettings(db), loadProgramSystemIndexSettings(db)])
+  const base = buildReportQueryWhere(journalReport(request.report), splitReportQuickSearch(request.columnFilters), settings)
+  return { settings, systemSettings, base }
+}
+
 export async function journalReadContext(input: JournalGridRequest, publicationField?: string): Promise<JournalReadContext> {
   const identity = await readIdentity(input, publicationField, ensureDispatcherTaskIndexFresh)
-  const { request } = identity
-  const [settings, systemSettings] = await Promise.all([loadServerOtherSettings(), loadProgramSystemIndexSettings(requireDb())])
-  const base = buildReportQueryWhere(journalReport(request.report), splitReportQuickSearch(request.columnFilters), settings)
-  const context = { ...identity, settings, systemSettings, base }
-  return { ...context, where: journalRouteWhere(context, request.route) }
+  const context = { ...identity, ...await journalQuerySettings(identity.request, requireDb()) }
+  return { ...context, where: journalRouteWhere(context, identity.request.route) }
 }
 export async function assertJournalContextRevision(context: JournalReadIdentity, database?: JournalReadDb) {
   await assertJournalRevision(context.revision, context.request.columnFilters, context.publicationField, database)
@@ -178,20 +181,44 @@ export async function readJournalGridBlocks(input: import('@/lib/journal-server-
   }
   const { blocks, ...query } = input
   const requests = blocks.map(block => normalizeJournalGridRequest({ ...query, route: block?.route, start: block?.start, end: block?.end }))
-  const context = await journalReadContext(requests[0])
-  return requireDb().transaction(async db => {
-    const [dispatcher] = await db.select().from(dispatcherTaskIndexState).where(eq(dispatcherTaskIndexState.id, 1))
-    if (!isDispatcherTaskIndexFresh(dispatcher, context.dispatcher)) throw changed()
-    await assertJournalContextRevision(context, db)
-    const results: JournalGridResult[] = []
-    for (const request of requests) {
-      signal?.throwIfAborted()
-      const next = { ...context, request, dispatcher, db }
-      results.push(await readJournalPage({ ...next, where: journalRouteWhere(next, request.route) }))
-    }
+  await assertSecurityScope('entry')
+  const first = requests[0]
+  // Initialize a cold generation before the read-only transaction. Pinned
+  // requests can reject an obsolete view before any dispatcher preparation.
+  const currentRevision = await journalRevision(first.columnFilters)
+  if (first.revision !== undefined && first.revision !== currentRevision) throw changed()
+
+  const readSnapshot = async () => {
     signal?.throwIfAborted()
-    return results
-  }, { isolationLevel: 'repeatable read', accessMode: 'read only' })
+    const prepared = await ensureDispatcherTaskIndexFresh()
+    return requireDb().transaction(async db => {
+      const revision = await journalRevision(first.columnFilters, undefined, db)
+      if (first.revision !== undefined && first.revision !== revision) throw changed()
+      const [dispatcher] = await db.select().from(dispatcherTaskIndexState).where(eq(dispatcherTaskIndexState.id, 1))
+      if (!isDispatcherTaskIndexFresh(dispatcher, prepared)) return null
+      // An unpinned replacement may use any committed, coherent revision.
+      // Settings, dispatcher, root and viewport all belong to this transaction.
+      const settings = await journalQuerySettings(first, db)
+      const results: JournalGridResult[] = []
+      for (const request of requests) {
+        signal?.throwIfAborted()
+        const context = { ...settings, request, revision, dispatcher, db }
+        results.push(await readJournalPage({ ...context, where: journalRouteWhere(context, request.route) }))
+      }
+      signal?.throwIfAborted()
+      return results
+    }, { isolationLevel: 'repeatable read', accessMode: 'read only' })
+  }
+
+  const result = await readSnapshot()
+  if (result) return result
+  // A concurrent save may have dirtied the dispatcher after it was prepared.
+  // Reprepare once for a fresh batch. Keep pinned reads strictly versioned.
+  if (first.revision === undefined) {
+    const next = await readSnapshot()
+    if (next) return next
+  }
+  throw changed()
 }
 export async function readJournalGrid(input: JournalGridRequest): Promise<JournalGridResult> {
   const context = await journalReadContext(input)

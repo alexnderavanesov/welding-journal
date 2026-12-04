@@ -35,6 +35,21 @@ describe('independent report rows and summaries', () => {
     mocks.settings.mockResolvedValue(DEFAULT_OTHER_SETTINGS)
   })
 
+  it('keeps calculated filter values cached across matching snapshots and separates newer publications', async () => {
+    const data = normalizeWeldColumnFilterOptionsRequest({ fieldKey: 'wdi', report: 'weldingJournal' })
+    const options = [{ value: '2', label: '2', count: 10 }]
+    const read = vi.fn().mockResolvedValue(options)
+    mocks.compute.mockResolvedValueOnce(options).mockImplementation((_key, compute) => compute())
+    expect(await listColumnFilterOptions(data, { key: 'one', read })).toEqual(options)
+    expect(read).not.toHaveBeenCalled()
+    await listColumnFilterOptions(data, { key: 'one', read })
+    await listColumnFilterOptions(data, { key: 'two', read })
+    const keys = mocks.compute.mock.calls.map(([key]) => key)
+    expect(keys[0]).toBe(keys[1])
+    expect(keys[1]).not.toBe(keys[2])
+    expect(read).toHaveBeenCalledTimes(2)
+  })
+
   it('reuses a validated page count only inside the captured derived-cache revision', async () => {
     let captured = false
     mocks.compute.mockImplementation(async (_key, compute) => { captured = true; return compute() })

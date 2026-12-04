@@ -21,9 +21,9 @@ test('large program stream keeps every row and history, and redacts before trans
   const accounts: string[] = [], contexts: BrowserContext[] = []
   // Discover the installed server-function ID through the actual application,
   // before the large fixture is inserted. No direct createServerFn invocation.
-  const section = page.waitForResponse(response => response.url().includes('/_serverFn/') && /^getLineProgramSection(?:_|$)/.test(rpcName(response.url())))
+  const firstPage = page.waitForResponse(response => response.url().includes('/_serverFn/') && /^getLineProgramPage(?:_|$)/.test(rpcName(response.url())))
   await page.goto('/line-program')
-  const observed = await section
+  const observed = await firstPage
   expect(observed.ok()).toBe(true)
   await observed.finished()
   const endpoint = siblingRpcUrl(observed.url(), 'getLineProgramJointPage_createServerFn_handler')

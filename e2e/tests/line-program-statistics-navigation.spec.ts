@@ -131,7 +131,8 @@ test('100%-ные → К назначению: фильтр, пустая выб
       await expect(copy.getByTestId('line-program-filter')).toContainText('Есть НК к назначению')
       await expect(copy.getByLabel('Итоги раздела').getByRole('button', { name: 'К назначению 0', exact: true })).toBeVisible()
       expect(await copy.evaluate(() => (window as Window & { wrongProgramTab?: boolean }).wrongProgramTab)).toBe(false)
-      for (const prefix of ['getLineProgramPage_', 'getLineProgramSection_']) expect(calls.filter(name => name.startsWith(prefix))).toHaveLength(1)
+      expect(calls.filter(name => name.startsWith('getLineProgramPage_'))).toHaveLength(1)
+      expect(calls.filter(name => name.startsWith('getLineProgramSection_'))).toHaveLength(0)
       expect(calls.filter(name => name.startsWith('getLineProgramCalculation_'))).toHaveLength(0)
     } finally { await copy.close() }
     await page.goBack()

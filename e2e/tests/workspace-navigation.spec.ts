@@ -9,12 +9,15 @@ const rootGrid = '[data-weld-report-grid] .ag-root-wrapper'
 
 test('inconsistent row count stops block requests until the operator retries', async ({ page }) => {
   let broken = true, reads = 0
-  await page.route(url => rpcName(url.href).startsWith('readJournalGrid_'), async route => {
+  const isJournalRead = (name: string) => name.startsWith('readJournalGrid_') || name.startsWith('readJournalGridBlocks_')
+  await page.route(url => isJournalRead(rpcName(url.href)), async route => {
     reads++
     if (!broken) { await route.continue(); return }
     // Match the normal Start response envelope, with a short block and a
     // larger claimed total. A successful HTTP response can still be invalid.
-    const { t } = JSON.parse(await serializeRpcPayload({ result: { rows: [], rowCount: 3, revision: 1 }, context: {} }))
+    const block = { rows: [], rowCount: 3, revision: 1 }
+    const batched = rpcName(route.request().url()).startsWith('readJournalGridBlocks_')
+    const { t } = JSON.parse(await serializeRpcPayload({ result: batched ? [block] : block, context: {} }))
     await route.fulfill({ status: 200, contentType: 'application/json', headers: { 'x-tss-serialized': 'true' }, body: JSON.stringify(t) })
   })
   await page.goto('/journal')

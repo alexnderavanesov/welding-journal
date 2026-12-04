@@ -1,11 +1,11 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
+import { useCallback, useEffect, useImperativeHandle, useMemo, useRef, useState } from 'react'
 import { writeDeferredTextToClipboard } from './clipboard'
 import { flushSync } from 'react-dom'
 import type { GridApi, IRowNode, IServerSideDatasource, RowGroupOpenedEvent } from 'ag-grid-community'
 import { countJournalGridSelection, copyJournalGridRange, selectJournalGridRange, selectJournalGridRows, summarizeJournalGridRange } from '@/server/journal-grid-api'
 import { FIELD_BY_KEY, type WeldFieldKey } from './weld-fields'
 import type { WeldRow } from './dispatcher-types'
-import { journalGroup, journalRangeParts, journalRouteKey, type JournalGridQuery, type JournalRangeRequest, type JournalRouteLayout, type JournalGridResult, type JournalRevision } from './journal-server-grid'
+import { journalGroup, journalRangeParts, journalRouteKey, type JournalGridBlock, type JournalGridQuery, type JournalRangeRequest, type JournalRouteLayout, type JournalGridResult, type JournalRevision } from './journal-server-grid'
 import type { JournalServerSource } from './use-journal-server-query'
 import { EMPTY_JOURNAL_RANGE_SUMMARY } from './journal-range-summary'
 import { useStableEventCallback } from './use-stable-event-callback'
@@ -16,9 +16,13 @@ import { journalCopyRanges } from './journal-copy-ranges'
 import type { JournalSummaryRange } from './journal-selection-summary'
 import { journalReadErrorMessage, JOURNAL_CHANGED_MESSAGE } from './journal-read-error'
 import { collectJournalRefreshBlocks, journalBlockKey, journalRefreshBlocksUnchanged, planJournalBlockRefresh, type JournalRefreshBlock } from './journal-refresh-blocks'
+import { JOURNAL_INLINE_FIELD_KEYS } from './journal-inline-edit'
+import { matchesReportQuickSearch } from './report-quick-search'
+import type { WeldTableProps } from './weld-report-table-types'
 
 export function useJournalServerGrid(options: {
   source?: JournalServerSource; api: GridApi<WeldRow> | null; selected: ReadonlySet<number>;
+  showSavedJournalRowRef?: WeldTableProps['showSavedJournalRowRef']
   onSelect?: (ids: Set<number>) => boolean | void; onError?: (message: string) => void; onReplace?: (preservePosition: boolean) => void; onReplaced?: () => void; total?: number; anchor: string; ready: boolean
 }) {
   const { source, api } = options
@@ -46,7 +50,32 @@ export function useJournalServerGrid(options: {
       window.removeEventListener('wheel', cancel, true); window.removeEventListener('touchstart', cancel, true); window.removeEventListener('keydown', cancel, true)
     }
   }, [])
+  const failedBlocks = useRef(new Map<string, JournalGridBlock & { groupBy: WeldFieldKey[] }>())
   const activeLoads = useRef(new Map<AbortController, string>())
+  useImperativeHandle(options.showSavedJournalRowRef, () => saved => {
+    const { api, source, ready } = current.current
+    // The full-card mutation certifies this exact previous row version and
+    // that only ordinary journal fields and the save timestamp changed.
+    if (!ready || !api || api.isDestroyed() || source?.report !== 'weldingJournal' ||
+      installedIdentity.current !== source.identity || source.revisionExpired || activeLoads.current.size ||
+      !('journalDisplayFromVersion' in saved) || !saved.journalDisplayFromVersion || !saved.rowVersion) return
+    // In a sorted, grouped or filtered store the edit can move the row or
+    // change group totals. Let the usual revision-checked read place it.
+    if (source.sort || api.getRowGroupColumns().length ||
+      Object.entries(source.columnFilters).some(([key, value]) => key !== 'search' && value.trim())) return
+    const node = api.getRowNode(String(saved.id))
+    if (!node?.data || node.data.rowVersion !== saved.journalDisplayFromVersion) return
+    const row = { ...node.data, rowVersion: saved.rowVersion }
+    // Preserve the grid projection (including permissions, links and derived
+    // status). Missing response fields may be redacted. Null is a saved clear.
+    for (const key of JOURNAL_INLINE_FIELD_KEYS) {
+      if (Object.hasOwn(saved, key)) row[key] = saved[key]
+    }
+    if (Object.hasOwn(saved, 'weldingUpdatedAt')) row.weldingUpdatedAt = saved.weldingUpdatedAt
+    const search = source.columnFilters.search
+    if (search && (/[\\%_]/.test(search) || !matchesReportQuickSearch(row, search))) return
+    node.updateData(row)
+  }, [])
   const revision = useRef<JournalRevision | undefined>(undefined)
   const revisionGroups = useRef<string | null>(null)
   const [groupingReady, setGroupingReady] = useState(false)
@@ -341,24 +370,36 @@ export function useJournalServerGrid(options: {
     setSummary(EMPTY_JOURNAL_RANGE_SUMMARY); setRangeState(''); setSummaryRange(null)
     const identity = source.identity
     const preservePosition = installedApi.current === api && source.viewIdentity !== undefined && installedView.current === source.viewIdentity
+    const previousFailures = failedBlocks.current
+    const failures: typeof previousFailures = new Map()
+    failedBlocks.current = failures
     expandedOnRefresh.current = new Set()
     positionOnRefresh.current = null
     let prepared: JournalGridResult | undefined
     const preparedBlocks = new Map<string, JournalGridResult>()
     const datasource: IServerSideDatasource<WeldRow> = {
       getRows: params => {
+        const request = { groupBy: params.request.rowGroupCols.map(column => column.id as WeldFieldKey),
+          route: params.request.groupKeys, start: params.request.startRow ?? 0, end: params.request.endRow ?? 100 }
+        const blockKey = journalBlockKey(request)
         let settled = false
-        const fail = () => { if (!settled) { settled = true; params.fail() } }
+        const fail = () => {
+          if (settled) return
+          settled = true
+          failures.set(blockKey, request)
+          // Only recent viewport demand is needed on recovery. Leave one slot
+          // in the first server batch for the root of the replacement snapshot.
+          if (failures.size > 31) failures.delete(failures.keys().next().value!)
+          params.fail()
+        }
         // SSRM keeps a grid-wide request counter even after a store is destroyed.
         // Every request, including cancellation, must settle exactly once.
         if (current.current.source?.identity !== identity || api.isDestroyed()) { fail(); return }
-        const request = { groupBy: params.request.rowGroupCols.map(column => column.id as WeldFieldKey),
-          route: params.request.groupKeys, start: params.request.startRow ?? 0, end: params.request.endRow ?? 100 }
         const groups = JSON.stringify(request.groupBy)
         if (groups !== JSON.stringify(api.getRowGroupColumns().map(column => column.getColId()))) { fail(); return }
         if (groups !== JSON.stringify(groupBy)) { prepared = undefined; preparedBlocks.clear() }
         const controller = new AbortController(); requests.set(controller, groups)
-        const blockKey = journalBlockKey(request)
+        controller.signal.addEventListener('abort', fail, { once: true })
         const cached = groups === JSON.stringify(groupBy) ? preparedBlocks.get(blockKey) ??
           (prepared && !request.route.length && request.start === 0 && request.end === 100 ? prepared : undefined) : undefined
         if (cached) { preparedBlocks.delete(blockKey); if (!request.route.length && request.start === 0) prepared = undefined }
@@ -372,6 +413,7 @@ export function useJournalServerGrid(options: {
           const layout = layouts.current.get(journalRouteKey(request.route))
           if (layout) layout.rowCount = result.rowCount
           cacheBudget.current.loaded(request.route, result.rowCount)
+          failures.delete(blockKey)
           settled = true
           params.success({ rowData: result.rows, rowCount: result.rowCount })
           modelUpdated()
@@ -381,12 +423,14 @@ export function useJournalServerGrid(options: {
           // The query source owns load errors and clears them on retry. Do not
           // also save them as persistent context-action messages in the page.
         })
-          .finally(() => { requests.delete(controller); modelUpdated() })
+          .finally(() => { controller.signal.removeEventListener('abort', fail); requests.delete(controller); modelUpdated() })
       },
       destroy: () => { requests.forEach((_groups, controller) => controller.abort()); requests.clear() },
     }
     let disposed = false
     const groupBy = api.getRowGroupColumns().map(column => column.getColId() as WeldFieldKey)
+    const retryBlocks = preservePosition ? [...previousFailures.values()].filter(block =>
+      JSON.stringify(block.groupBy) === JSON.stringify(groupBy)) : []
     const install = (first?: JournalGridResult, snapshot?: { blocks: JournalRefreshBlock[]; results: JournalGridResult[] }) => {
       if (disposed || api.isDestroyed() || current.current.source?.identity !== identity) return
       cancelAnimationFrame(frame.current); frame.current = 0
@@ -436,7 +480,7 @@ export function useJournalServerGrid(options: {
           // An in-flight placeholder request may have been cancelled with the
           // previous revision. Reset failed loads; AG still loads only needed
           // viewport blocks, rather than eagerly reading all expanded groups.
-          if (patch && stores.some(store => !populated.has(journalRouteKey(store.route)))) api.retryServerSideLoads()
+          if (retryBlocks.length || patch && stores.some(store => !populated.has(journalRouteKey(store.route)))) api.retryServerSideLoads()
           if (!refreshingStores.current.has('[]')) prepared = undefined
         } else {
           api.setGridOption('serverSideDatasource', {
@@ -463,15 +507,22 @@ export function useJournalServerGrid(options: {
       const controller = new AbortController(); requests.set(controller, JSON.stringify(groupBy))
       const blocks = preservePosition && !refreshingStores.current && source.loadBlocks ? collectJournalRefreshBlocks(api) : null
       const prefetch = async () => {
-        if (!blocks || !source.loadBlocks) return { first: await source.load({ groupBy, route: [], start: 0, end: 100 }, controller.signal) }
         const root = { route: [], start: 0, end: 100 }
-        const rootIndex = blocks.findIndex(block => journalBlockKey(block) === journalBlockKey(root))
-        const requests = rootIndex < 0 ? [root, ...blocks] : blocks
-        const results: JournalGridResult[] = []
-        for (let index = 0; index < requests.length; index += 32) {
-          results.push(...await source.loadBlocks(groupBy, requests.slice(index, index + 32), controller.signal))
+        if (!source.loadBlocks || !blocks && !retryBlocks.length) return { first: await source.load({ ...root, groupBy }, controller.signal) }
+        // Capture the missing viewport and the replacement root together. A
+        // subsequent import cannot expire the missing block between two RPCs.
+        const unique = new Map<string, JournalGridBlock>()
+        for (const block of [root, ...retryBlocks, ...(blocks ?? [])]) unique.set(journalBlockKey(block), block)
+        const requested = [...unique.values()]
+        const results = new Map<string, JournalGridResult>()
+        for (let index = 0; index < requested.length; index += 32) {
+          const batch = requested.slice(index, index + 32)
+          const pages = await source.loadBlocks(groupBy, batch, controller.signal)
+          batch.forEach((block, i) => results.set(journalBlockKey(block), pages[i]))
         }
-        return { first: results[rootIndex < 0 ? 0 : rootIndex], snapshot: { blocks, results: rootIndex < 0 ? results.slice(1) : results } }
+        for (const block of retryBlocks) preparedBlocks.set(journalBlockKey(block), results.get(journalBlockKey(block))!)
+        return { first: results.get(journalBlockKey(root))!, snapshot: blocks
+          ? { blocks, results: blocks.map(block => results.get(journalBlockKey(block))!) } : undefined }
       }
       void prefetch().then(({ first, snapshot }) => {
         if (controller.signal.aborted || disposed) return

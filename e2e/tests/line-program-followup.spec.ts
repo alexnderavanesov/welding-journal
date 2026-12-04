@@ -1,16 +1,19 @@
 import { expect, test, type Page } from '@playwright/test'
 import { withE2eDatabase } from '../database'
-import { cleanupLineProgramProjects, withLineProgramFixture } from '../line-program-fixtures'
+import { cleanupLineProgramProjects, expectedInitialSectionReads, withLineProgramFixture } from '../line-program-fixtures'
 import { rpcName } from '../rpc'
 import { captureReportExcel } from '../report-excel-capture'
 import { captureFullReportPrint } from '../report-print-capture'
+import { asE2eOwner } from '../with-owner-access'
+import { latestE2eToken, resetE2eAccountFixtureLimits } from '../authentication'
+import { completeAccountLink, inviteAccount } from '../../src/server/account-management'
 
 // Finish the initial key before searching; rows can arrive before full totals.
 async function searchProgram(page: Page, search: string) {
   const totals = page.getByTestId('line-program').getByLabel('Итоги раздела')
   await expect(totals).toBeVisible()
   const [response] = await Promise.all([
-    page.waitForResponse(response => response.url().includes('/_serverFn/') && rpcName(response.url()).startsWith('getLineProgramSection_')),
+    page.waitForResponse(response => response.url().includes('/_serverFn/') && rpcName(response.url()).startsWith('getLineProgramPage_')),
     page.getByLabel('Поиск программы линий').fill(search),
   ])
   expect(response.ok()).toBe(true)
@@ -30,6 +33,38 @@ async function seed(name: string, count = 2) {
     return line.id as number
   })
 }
+test('просмотр программы без права выгрузки сохраняет расчёты и закрывает сводки', async ({ browser, baseURL }) => {
+  const email = 'line-program-viewer@e2e.test', password = 'reader123!'
+  const id = await seed('VIEW-ONLY-LINE')
+  await resetE2eAccountFixtureLimits()
+  const context = await browser.newContext({ baseURL, storageState: { cookies: [], origins: [] } })
+  try {
+    await asE2eOwner(inviteAccount, 'welding.view')({ name: 'Читатель линий', email, title: '', role: 'user', permissions: ['lines.view'] })
+    await completeAccountLink({ token: await latestE2eToken(), kind: 'invite', password })
+    expect((await context.request.post('/api/auth/sign-in/email', { data: { email, password }, headers: { origin: baseURL! } })).ok()).toBe(true)
+    const page = await context.newPage()
+    let reportReads = 0
+    page.on('request', request => { if (request.url().includes('/_serverFn/') && rpcName(request.url()).startsWith('getLineProgramReport_')) reportReads++ })
+    await page.goto('/line-program')
+    const program = page.getByTestId('line-program')
+    const line = program.getByRole('button', { name: 'Действия с линией VIEW-ONLY-LINE', exact: true })
+    await expect(line).toBeVisible()
+    await expect(page.getByRole('button', { name: 'Расчёт итогов раздела' })).toBeVisible()
+    await expect(page.getByRole('button', { name: 'Показать', exact: true })).toHaveCount(0)
+    await line.click()
+    const menu = page.getByTestId('context-action-menu')
+    await expect(menu.getByRole('button', { name: 'Расчёт', exact: true })).toBeVisible()
+    await expect(menu.getByRole('button', { name: 'Показать', exact: true })).toHaveCount(0)
+    await page.goto('/line-program?report=lines&reportLine=' + id)
+    await expect(page.getByRole('status').filter({ hasText: 'Недостаточно прав для просмотра сводки.' })).toBeVisible()
+    await expect(page.getByRole('dialog', { name: 'Предпросмотр отчёта' })).toHaveCount(0)
+    expect(reportReads).toBe(0)
+  } finally {
+    await context.close()
+    await withE2eDatabase(db => db.query('delete from auth_users where email=$1', [email]))
+  }
+})
+
 async function assignments(page: Page, name: string) {
   await page.goto('/line-program')
   const program = page.getByTestId('line-program')
@@ -107,6 +142,12 @@ test('сводки всех страниц текущего отбора, отд
   await page.reload()
   await program.getByLabel('Поиск программы линий').fill('FOLLOW-STAMP')
   await expect(program.locator('[data-testid="line-program-card"], [data-testid="line-program-detail"]')).toHaveCount(1)
+  const totals = program.getByLabel('Итоги раздела')
+  await expect(totals.getByRole('button', { name: 'Линий 1', exact: true })).toBeVisible()
+  await expect(show).toBeEnabled()
+  // The program filter changes while AG Grid retains the same single record.
+  await totals.getByRole('button', { name: 'К назначению 2', exact: true }).click()
+  await expect(program.getByTestId('line-program-filter')).toContainText('Есть НК к назначению')
   await show.click()
   await page.getByRole('button', { name: 'Сводка по клеймам', exact: true }).click()
   const stamps = preview.frameLocator('iframe')
@@ -187,7 +228,7 @@ test('ПКМ: печатная сводка выбранного клейма, �
   await expect(preview.getByRole('alert')).toContainText('Клеймо больше не входит в расчёт этой линии')
   await preview.getByRole('button', { name: 'Закрыть предпросмотр' }).click()
   expect(reportCalls()).toBe(6)
-  expect(calls.filter(call => call.startsWith('getLineProgramSection_'))).toHaveLength(2)
+  expect(calls.filter(call => call.startsWith('getLineProgramSection_'))).toHaveLength(await expectedInitialSectionReads())
   expect(calls.filter(call => call.startsWith('getLineProgramPage_'))).toHaveLength(2)
   expect(calls.filter(call => call.startsWith('getLineProgramCalculation_'))).toHaveLength(1)
   expect(calls.filter(call => call.startsWith('getLineProgramJointPage_'))).toHaveLength(0)
@@ -279,7 +320,7 @@ for (const count of [500, 1000]) test(`окно назначений ${count} с
   )).rows[0])
   expect(saved).toEqual({ has_uzk: 'дополнительный', uzk_control_basis: basis, has_rk: 'да', rk_result: 'годен',
     rk_request: `${name}-system:lnkRequest`, rk_conclusion: `${name}-system:lnkConclusionRk` })
-  expect(calls.filter(name => name.startsWith('getLineProgramSection_'))).toHaveLength(2)
+  expect(calls.filter(name => name.startsWith('getLineProgramSection_'))).toHaveLength(await expectedInitialSectionReads())
   expect(calls.filter(name => name.startsWith('getLineProgramPage_'))).toHaveLength(2)
   expect(calls.filter(name => name.startsWith('getLineProgramJointPage_'))).toHaveLength(2)
   expect(calls.filter(name => name.startsWith('previewLineProgramControl_'))).toHaveLength(1)

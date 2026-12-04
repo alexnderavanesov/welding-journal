@@ -22,7 +22,28 @@ test('does not reuse old rules even when the data revision exceeds the new versi
     let calculations = 0
     const calculate = async () => { calculations += 1; return { stale: false } }
     expect(await getOrComputeDerivedCalculation(currentKey, calculate)).toEqual({ stale: false })
-    expect(await getOrComputeDerivedCalculation(currentKey, calculate)).toEqual({ stale: false })
+    // Reopening a prepared report can overlap another operator's uncommitted save.
+    await withE2eDatabase(async writer => {
+      await writer.query('begin')
+      let reading: Promise<{ stale: boolean }> | undefined
+      try {
+        await writer.query('update derived_calculation_state set source_revision=source_revision+1 where id=1')
+        let completed = false
+        reading = getOrComputeDerivedCalculation(currentKey, calculate).finally(() => { completed = true })
+        void reading.catch(() => {})
+        await expect.poll(async () => {
+          if (completed) return 'ready'
+          const result = await writer.query(`select exists(select 1 from pg_stat_activity
+            where datname=current_database() and pg_backend_pid()=any(pg_blocking_pids(pid))) as blocked`)
+          return result.rows[0].blocked ? 'blocked' : 'starting'
+        }).not.toBe('starting')
+        expect(completed, 'reading a committed cached result waited for the writer').toBe(true)
+        expect(await reading).toEqual({ stale: false })
+      } finally {
+        await writer.query('rollback')
+        if (reading) await Promise.allSettled([reading])
+      }
+    })
     expect(calculations).toBe(1)
   } finally {
     await withE2eDatabase(async (client) => {

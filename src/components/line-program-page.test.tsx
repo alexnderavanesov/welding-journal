@@ -86,6 +86,61 @@ describe('search-first complete-line loading', () => {
   })
 
   const summary = (value = line) => ({ ...value, overview: summarizeLineProgram([sample], value) })
+  it('uses a fresh complete page once and checks the section on a return visit', async () => {
+    mocks.page.mockResolvedValue({ rows: [summary()], total: 1, page: 0, revision: 5 })
+    const view = mount()
+    await screen.findByRole('button', { name: 'Линий 1' })
+    expect(mocks.page).toHaveBeenCalledOnce()
+    expect(mocks.list).not.toHaveBeenCalled()
+    view.unmount()
+
+    mocks.list.mockResolvedValue({ rows: [], revision: 6 })
+    mount()
+    await screen.findByRole('button', { name: 'Линий 0' })
+    expect(mocks.page).toHaveBeenCalledOnce()
+    expect(mocks.list).toHaveBeenCalledOnce()
+  })
+
+  it('reads a new first page on returning to an interrupted selection and ignores the earlier response', async () => {
+    const snapshot = (name: string, revision: number) => ({
+      rows: [summary({ ...line, line: name })], total: 1, page: 0, revision,
+    })
+    let finishOld!: (result: ReturnType<typeof snapshot>) => void
+    let finishFresh!: (result: ReturnType<typeof snapshot>) => void
+    const oldPage = new Promise<ReturnType<typeof snapshot>>(resolve => { finishOld = resolve })
+    const freshPage = new Promise<ReturnType<typeof snapshot>>(resolve => { finishFresh = resolve })
+    mocks.page.mockReturnValueOnce(oldPage)
+      .mockResolvedValueOnce({ rows: [], total: 0, page: 0, revision: 6 })
+      .mockReturnValueOnce(freshPage)
+    mount()
+    await waitFor(() => expect(mocks.page).toHaveBeenCalledOnce())
+    const firstSignal: AbortSignal = mocks.page.mock.calls[0][0].signal
+    const toolbar = within(screen.getByTestId('line-program-toolbar'))
+    fireEvent.click(toolbar.getByRole('button', { name: 'Процентные линии' }))
+    await screen.findByRole('button', { name: 'Линий 0' })
+    fireEvent.click(toolbar.getByRole('button', { name: 'Все линии' }))
+    await waitFor(() => expect(mocks.page).toHaveBeenCalledTimes(3))
+    expect(firstSignal.aborted).toBe(true)
+    // The old transport can still finish after cancellation.
+    await act(async () => { finishOld(snapshot('OLD-A', 5)); await oldPage })
+    expect(screen.queryByRole('button', { name: 'Расчёт линии OLD-A' })).not.toBeInTheDocument()
+    expect(screen.queryByLabelText('Итоги раздела')).not.toBeInTheDocument()
+    expect(screen.getByRole('button', { name: 'Показать' })).toBeDisabled()
+    await act(async () => { finishFresh(snapshot('FRESH-A', 6)); await freshPage })
+    await screen.findByRole('button', { name: 'Линий 1' })
+    expect(screen.getByRole('button', { name: 'Расчёт линии FRESH-A' })).toBeEnabled()
+    expect(mocks.list).not.toHaveBeenCalled()
+  })
+
+  it('checks a previously cached page before making its totals available on a new visit', async () => {
+    client.setQueryData(['line-program', 'page', 'lines', '', 0], { rows: [summary()], total: 1, page: 0, revision: 5 })
+    mocks.list.mockResolvedValue({ rows: [], revision: 6 })
+    mount()
+    await screen.findByRole('button', { name: 'Линий 0' })
+    expect(mocks.list).toHaveBeenCalledOnce()
+    expect(mocks.page).not.toHaveBeenCalled()
+  })
+
   it('makes the first page usable while section totals are pending, without zero totals or partial export', async () => {
     let finish!: (value: { rows: ReturnType<typeof summary>[] }) => void
     mocks.page.mockResolvedValue({ rows: [summary()], total: 90, page: 0 })
@@ -113,7 +168,7 @@ describe('search-first complete-line loading', () => {
     expect(screen.queryByRole('button', { name: 'Расчёт линии LP-1' })).not.toBeInTheDocument()
     expect(await screen.findByRole('button', { name: 'Расчёт линии TARGET' })).toBeVisible()
     await screen.findByLabelText('Итоги раздела')
-    expect(mocks.page).toHaveBeenLastCalledWith({ data: { tab: 'lines', search: 'target', page: 0 } })
+    expect(mocks.page).toHaveBeenLastCalledWith({ data: { tab: 'lines', search: 'target', page: 0 }, signal: expect.any(AbortSignal) })
     await act(async () => finishOld({ rows: [summary()] }))
     expect(screen.getAllByTestId('line-program-card')).toHaveLength(1)
     expect(screen.getByRole('button', { name: 'Расчёт линии TARGET' })).toBeVisible()
@@ -152,11 +207,12 @@ describe('search-first complete-line loading', () => {
     expect(screen.queryByTestId('line-program-card')).not.toBeInTheDocument()
     expect(screen.getByRole('button', { name: 'Показать' })).toBeDisabled()
     expect(screen.getByRole('button', { name: 'Повторить загрузку' })).toBeEnabled()
-    expect(mocks.list).toHaveBeenCalledOnce()
+    expect(mocks.list).not.toHaveBeenCalled()
     mocks.page.mockResolvedValue({ rows: [], total: 0, page: 0, revision: 2 })
     mocks.list.mockResolvedValue({ rows: [], revision: 2 })
     fireEvent.click(screen.getByRole('button', { name: 'Повторить загрузку' }))
     expect(await screen.findByRole('button', { name: 'Линий 0' })).toBeVisible()
+    expect(mocks.list).toHaveBeenCalledExactlyOnceWith({ data: { tab: 'percentage', search: '' } })
   })
 
   it('keeps a newer page while a late older summary is replaced, including a failed refresh', async () => {
@@ -1495,7 +1551,7 @@ describe('unified line workspace', () => {
     fireEvent.click(screen.getByRole('button', { name: 'Проверить изменения' }))
     fireEvent.click(await screen.findByRole('button', { name: 'Сохранить назначения' }))
     await screen.findByText('Назначения сохранены · стыков: 1')
-    expect(mocks.list).toHaveBeenCalledTimes(2)
+    expect(mocks.list).not.toHaveBeenCalled()
     expect(mocks.page).toHaveBeenCalledTimes(2)
     expect(mocks.rows).toHaveBeenCalledTimes(2)
     expect(mocks.calculate).toHaveBeenCalledTimes(2)

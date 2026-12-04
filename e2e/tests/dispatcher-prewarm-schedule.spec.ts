@@ -7,6 +7,7 @@ import { join } from 'node:path'
 import { getBusinessDateIso } from '../../src/lib/business-date'
 import { DATA_RELEASE_KEY } from '../../src/lib/release-contract'
 import { E2E_DATABASE_URL, withE2eDatabase } from '../database'
+import { withLineJournalRegistry } from '../line-journal-fixture'
 
 test.skip(process.env.E2E_USE_PRODUCTION_BUILD !== '1', 'Requires the built Nitro server')
 const state = () => withE2eDatabase(async db => (await db.query(
@@ -56,7 +57,7 @@ async function stop(child: ChildProcess) {
   try { await exited } finally { clearTimeout(timeout) }
 }
 
-test('built scheduler prepares a new day, shares fresh results across instances and preserves facts', async () => {
+test('built scheduler prepares a new day, shares fresh results across instances and preserves facts', async () => withLineJournalRegistry(async () => {
   const { prepareDispatcherCalculation } = await import('../../src/server/dispatcher-prewarm')
   await prepareDispatcherCalculation()
   const originalFacts = await facts()
@@ -81,7 +82,7 @@ test('built scheduler prepares a new day, shares fresh results across instances 
     for (const server of servers) await stop(server.child)
     await rm(directory, { recursive: true, force: true })
   }
-})
+}))
 
 test('built scheduler respects explicit disable and refuses an unprepared release without stopping the server', async () => {
   const directory = await mkdtemp(join(tmpdir(), 'welding-prewarm-clock-'))

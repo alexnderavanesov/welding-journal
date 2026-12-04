@@ -24,26 +24,24 @@ export function withDocumentJointCompositionFilter(baseQuery: SQL, idColumn: 'id
     from (${baseQuery}) as "composition_source"` : baseQuery
 }
 
-function canSearchIndividualMembers(search: string | undefined) {
-  const query = String(search ?? '').trim().slice(0, 200)
-  return Boolean(query && !query.includes(' '))
-}
-
-/** A substring without the join separator cannot cross two member names.
- * The guard avoids per-document reads when no name matches. OFFSET 0 is a
- * barrier against rewriting this check into repeated global materialization. */
-export function documentJointCompositionSearch(query: string, idColumn: 'id' | 'documentId', alias: 'document_history' | 'search_documents'): SQL | undefined {
-  if (!canSearchIndividualMembers(query)) return undefined
+/** A phrase can span members only at the literal space used by string_agg.
+ * If its longest space-delimited part is absent from every joint, no document
+ * composition can match. Otherwise verify the complete, ordered phrase. */
+export function documentJointCompositionSearch(query: string, idColumn: 'id' | 'documentId', alias: 'document_history' | 'search_documents'): SQL {
+  const part = query.split(' ').reduce((longest, value) => value.length > longest.length ? value : longest, '')
+  const matches = part !== query
+    ? sql`position(${query} in lower(${documentJointComposition(alias, idColumn)})) > 0`
+    : sql`exists (
+      select 1 from generated_document_weld_joints membership
+      join weld_joints joint on joint.id = membership.weld_joint_id
+      where membership.document_id = ${sql.identifier(alias)}.${sql.identifier(idColumn)}
+        and position(${query} in lower(btrim(joint.joint))) > 0
+      offset 0
+    )`
   return sql`case when exists (
     select 1 from weld_joints search_joint
-    where position(${query} in lower(btrim(search_joint.joint))) > 0
-  ) then exists (
-    select 1 from generated_document_weld_joints membership
-    join weld_joints joint on joint.id = membership.weld_joint_id
-    where membership.document_id = ${sql.identifier(alias)}.${sql.identifier(idColumn)}
-      and position(${query} in lower(btrim(joint.joint))) > 0
-    offset 0
-  ) else false end`
+    where position(${part} in lower(btrim(search_joint.joint))) > 0
+  ) then ${matches} else false end`
 }
 
 export function needsDocumentJointCompositionFilter(request: {
@@ -52,6 +50,6 @@ export function needsDocumentJointCompositionFilter(request: {
 }) {
   return Boolean(request.rowGroupCols?.includes('jointComposition')
     || request.sortModel?.some(sort => sort.colId === 'jointComposition')
-    || !request.selectionOnly && (request.search?.trim() && !canSearchIndividualMembers(request.search) || request.columnFilters?.jointComposition?.trim()
+    || !request.selectionOnly && (request.columnFilters?.jointComposition?.trim()
       || request.fieldKey === 'jointComposition'))
 }

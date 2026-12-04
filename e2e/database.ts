@@ -10,6 +10,11 @@ const profiles: Record<string, string> = {
   'scale-500k-pilot': 'welding_tracker_500k_pilot_e2e',
   'scale-500k-template': 'welding_tracker_500k_template_e2e',
   'scale-500k-cold': 'welding_tracker_500k_cold_e2e',
+  'scale-500k-mixed': 'welding_tracker_500k_mixed_e2e',
+  'scale-500k-mixed-candidate': 'welding_tracker_500k_mixed_candidate_e2e',
+  'scale-500k-mixed-previous': 'welding_tracker_500k_mixed_previous_e2e',
+  'scale-500k-mixed-memory-previous': 'welding_tracker_500k_mixed_memory_previous_e2e',
+  'scale-500k-mixed-reference': 'welding_tracker_500k_mixed_reference_e2e',
   'scale-500k-candidate': 'welding_tracker_500k_candidate_e2e',
   'scale-500k-previous': 'welding_tracker_500k_previous_e2e',
   'scale-500k-reference': 'welding_tracker_500k_reference_e2e',
@@ -25,6 +30,7 @@ if (process.env.E2E_DATABASE_PROFILE && !Object.hasOwn(profiles, process.env.E2E
 export const E2E_DATABASE_NAME = process.env.E2E_DATABASE_PROFILE ? profiles[process.env.E2E_DATABASE_PROFILE] : 'welding_tracker_e2e'
 const E2E_DATABASE_HOST = '127.0.0.1'
 let ownedDatabaseOid: number | undefined
+const mixedDocumentLoad = process.env.AUDIT_MIXED_LOAD === '1' || process.env.MULTIUSER_SCALE === '1'
 
 export const E2E_ADMIN_DATABASE_URL =
   `postgresql://welding:welding@${E2E_DATABASE_HOST}:5432/postgres`
@@ -56,6 +62,7 @@ export async function createE2eDatabase() {
         throw new Error('E2E setup requires the exact empty disposable database.')
       }
     })
+    if (mixedDocumentLoad) process.env.E2E_EXPECTED_DB_OID = String(ownedDatabaseOid)
   } finally {
     await client.end()
   }
@@ -73,6 +80,7 @@ export async function dropE2eDatabase() {
       throw new Error('E2E database was replaced externally. Refusing to delete it.')
     }
     if (current.rows.length) await client.query(`drop database ${E2E_DATABASE_NAME} with (force)`)
+    if (mixedDocumentLoad && process.env.E2E_EXPECTED_DB_OID === String(ownedDatabaseOid)) delete process.env.E2E_EXPECTED_DB_OID
     ownedDatabaseOid = undefined
   } finally {
     await client.end()
@@ -84,7 +92,7 @@ export async function withE2eDatabase<T>(run: (client: pg.Client) => Promise<T>)
   const client = new pg.Client({ connectionString: E2E_DATABASE_URL })
   await client.connect()
   try {
-    if (process.env.E2E_DATABASE_PROFILE === 'audit-file-restore' || process.env.E2E_DATABASE_PROFILE?.startsWith('scale-')) {
+    if (mixedDocumentLoad || process.env.E2E_DATABASE_PROFILE === 'audit-file-restore' || process.env.E2E_DATABASE_PROFILE?.startsWith('scale-')) {
       const identity = await client.query('select current_database() as name, oid from pg_database where datname=current_database()')
       const expectedOid = ownedDatabaseOid ?? Number(process.env.E2E_EXPECTED_DB_OID)
       if (identity.rows[0]?.name !== E2E_DATABASE_NAME || identity.rows[0].oid !== expectedOid) {

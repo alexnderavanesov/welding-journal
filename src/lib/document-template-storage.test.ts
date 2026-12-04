@@ -863,6 +863,59 @@ describe('document template storage', () => {
     expect(worksheet.C1?.v).toBe('Линия А, А, Б.')
   })
 
+  it('removes duplicate paired fields in document and group summary cells', async () => {
+    const template = createXlsxTemplate([['Общая сводка', 'Повторы', 'Материал и формула'], ['Сводка линии']])
+    const parts = [
+      { field: 'stamp1K', prefix: 'Клейма: ', lineBreakAfter: true },
+      { field: 'stamp1Z', prefix: 'Ещё: ', lineBreakAfter: true },
+      { field: 'stamp1KFact', prefix: 'Факт: ', lineBreakAfter: true },
+      { field: 'stamp1ZFact', prefix: 'Ещё факт: ', lineBreakAfter: true },
+      { field: '__welderName:stamp1K', lineBreakAfter: true },
+      { field: '__welderName:stamp1Z', lineBreakAfter: true },
+      { field: 'subtitleCode', prefix: 'Шифр ', lineBreakAfter: true },
+      { field: 'line', prefix: 'Линия ' },
+    ] as const
+    template.constructorConfig = { version: 1, sheetName: 'Шаблон', repeatRow: 2, repeatMode: 'groups', repeatGroupBy: 'line',
+      bindings: [
+        { cell: 'A1', mode: 'summary', parts: [...parts], uniqueValues: true },
+        { cell: 'B1', mode: 'summary', parts: [{ field: 'stamp1K' }, { field: 'stamp1Z', prefix: ' / ' }], uniqueValues: false },
+        { cell: 'A2', mode: 'summary', scope: 'group', parts: [...parts] },
+        { cell: 'C1', mode: 'summary', parts: [
+          { field: 'element2', lineBreakAfter: true }, { field: 'element1', prefix: 'Ещё ', lineBreakAfter: true },
+          { field: 'd1', prefix: 'D ', lineBreakAfter: true }, { field: 'd2', lineBreakAfter: true },
+          { field: 'd2', prefix: 'Расчёт ', multiplier: '1' },
+        ] },
+      ] }
+    const rows = [
+      { line: 'А', subtitleCode: 'А', element2: 'Труба', element1: 'Труба', d1: 57, d2: 57, stamp1K: 'E1', stamp1Z: 'E1', stamp1KFact: 'E1', stamp1ZFact: 'E1' },
+      { line: 'А', subtitleCode: 'А', element1: 'Отвод', stamp1K: 'E1', stamp1Z: ' E2 ', stamp1ZFact: 'E2' },
+      { line: 'Б', subtitleCode: 'Б', stamp1Z: 'e1', stamp1ZFact: 'E1' },
+    ]
+    const blob = await createWeldingJournalBlobFromTemplate(template, rows, { welderStamps: [
+      welderStamp({ naksStamp: 'E1', welderName: 'Иванов' }),
+      welderStamp({ naksStamp: 'E2', welderName: 'Петров' }),
+    ] })
+    const sheet = XLSX.read(await readBlobAsArrayBuffer(blob), { type: 'array' }).Sheets.Шаблон
+    const people = 'Клейма: E1\nЕщё: E2\nФакт: E1\nЕщё факт: E2\nИванов\nПетров'
+    expect(sheet.A1.v).toBe(people + '\nШифр А, Б\nЛиния А, Б')
+    expect(sheet.B1.v).toBe('E1, E1 / E1, E2, e1')
+    expect(sheet.C1.v).toBe('Труба\nЕщё Отвод\nD 57\nРасчёт 57')
+    expect(sheet.A2.v).toBe(people + '\nШифр А\nЛиния А')
+    expect(sheet.A3.v).toBe('Ещё: e1\nЕщё факт: E1\nИванов\nШифр Б\nЛиния Б')
+  })
+
+  it.each(['С17', 'У19', 'Т1'])('uses the %s conclusion assembly’s own checkbox for a summary outside the block', async (connectionType) => {
+    const template = createXlsxTemplate([['Материал']])
+    template.id = 'lnkConclusionVik'
+    const parts = [{ field: 'element1' as const, lineBreakAfter: true }, { field: 'element2' as const }]
+    template.constructorConfig = { version: 1, sheetName: 'Шаблон', bindings: [
+      { cell: 'A1', mode: 'summary', parts, uniqueValues: false, supportContent: { parts, uniqueValues: true } },
+    ] }
+    const blob = await createWeldingJournalBlobFromTemplate(template, [{ connectionType, element1: 'Труба', element2: 'Труба' }])
+    const sheet = XLSX.read(await readBlobAsArrayBuffer(blob), { type: 'array' }).Sheets.Шаблон
+    expect(sheet.A1.v).toBe(connectionType === 'Т1' ? 'Труба' : 'Труба\nТруба')
+  })
+
   it('converts legacy value lists into a one-field selected-joints summary', () => {
     const normalized = normalizeDocumentTemplateConstructorConfig({
       version: 1,

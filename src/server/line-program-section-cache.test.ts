@@ -20,7 +20,7 @@ beforeEach(() => {
   state.gate = undefined
   state.query.mockReset().mockImplementation(async (config, params: unknown[] = []) => {
     const text = typeof config === 'string' ? config : config.text
-    if (text.includes('with "ensure_state"')) {
+    if (text.includes('select state.source_revision as "sourceRevision"')) {
       const key = params.find(value => typeof value === 'string' && /line-program-(section|page):/.test(value)) as string | undefined
       const cached = state.cache.get(key ?? '')
       return { rows: [{ sourceRevision: state.revision, payload: cached?.revision === state.revision ? cached.payload : null }] }
@@ -28,7 +28,9 @@ beforeEach(() => {
     if (text.startsWith('insert into "derived_calculation_cache"')) {
       state.cache.set(String(params[0]), { revision: Number(params[1]), payload: String(params[2]) })
     }
-    if (text.startsWith('select "source_revision" from "derived_calculation_state"')) return { rows: [[state.revision]] }
+    if (text.startsWith('select "source_revision", "line_overview_tracked_revision", "line_overview_floor" from "derived_calculation_state"')) {
+      return { rows: [[state.revision, state.revision, 0]] }
+    }
     if (text.includes('select "source_revision" as "sourceRevision"')) return { rows: [{ sourceRevision: state.revision }] }
     if (text.includes('from "line_programs"')) {
       state.calculations++

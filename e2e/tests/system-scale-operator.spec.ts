@@ -2,8 +2,8 @@ import { expect, test, type Locator, type Page, type TestInfo } from '@playwrigh
 import { appendFile, readFile, writeFile } from 'node:fs/promises'
 import { appendFileSync } from 'node:fs'
 import * as XLSX from 'xlsx'
-import { audit, captureFinishedDownload, type Target } from '../system-scale-browser-probe'
-import { deserializeRpcPayload, rpcName } from '../rpc'
+import { audit, captureFinishedDownload, watchTarget, type Target } from '../system-scale-browser-probe'
+import { deserializeRpcHttpResponse, deserializeRpcPayload, rpcName } from '../rpc'
 import { documentGridRow, revealDocumentColumn } from '../document-grid'
 import { coldStatisticsEvidence, isStatisticsFixFixture } from '../system-scale-cold-statistics'
 
@@ -51,10 +51,10 @@ function trackResourceStatistics(page:Page, info:TestInfo) {
     if(!request.url().includes('/_serverFn/') || !rpcName(request.url()).startsWith('getStatisticsServerResult'))return
     const raw=new URL(request.url()).searchParams.get('payload') ?? request.postData()
     if(!raw)return
-    const {data}=deserializeRpcPayload(raw) as {data:{tab:string;from:string;to:string;unit:string}}
+    const {data}=deserializeRpcPayload(raw) as {data:{tab:string;from:string;to:string;unit:string;projectFilter:string[]}}
     const id=++sequence
     requests.set(request,id)
-    record({event:'start',id,tab:data.tab,from:data.from,to:data.to,unit:data.unit})
+    record({event:'start',id,tab:data.tab,from:data.from,to:data.to,unit:data.unit,projects:data.projectFilter})
   })
   page.on('response',reply=>{const id=requests.get(reply.request());if(id)record({event:'headers',id,status:reply.status()})})
   page.on('requestfinished',request=>{const id=requests.get(request);if(id)record({event:'finish',id})})
@@ -72,15 +72,33 @@ test('cold: first useful journal frame', async ({page}, info) => {
   })
 })
 
-test('warm preparation: journal is ready before the comparison',async ({page})=>{
+test('warm preparation: journal is ready before the comparison',async ({page},info)=>{
   test.skip(!['scale-500k-candidate','scale-500k-previous','scale-500k-reference'].includes(process.env.E2E_DATABASE_PROFILE ?? ''))
-  await page.goto('/journal',{waitUntil:'commit'})
-  await visible(gridRow(page))
-  await expect(page.getByText('Найдено: 500000',{exact:true})).toBeVisible()
+  const { withE2eDatabase } = await import('../database')
+  const indexState = () => withE2eDatabase(async db => (await db.query(
+    'select source_revision, computed_revision, full_rebuild from dispatcher_task_index_state where id=1',
+  )).rows[0])
+  const before = await indexState()
+  await audit(page, info, async measure => {
+    await measure(before.full_rebuild ? 'journal:first-full-rebuild' : 'journal:prepared-entry', async () => {
+      await page.goto('/journal',{waitUntil:'commit'})
+      await visible(gridRow(page))
+      await expect(page.getByText('Найдено: 500000',{exact:true})).toBeVisible()
+    })
+  })
+  const after = await indexState()
+  expect(after.full_rebuild).toBe(false)
+  expect(after.computed_revision).toBe(after.source_revision)
+  await writeFile(info.outputPath('initial-dispatcher.json'), JSON.stringify({ before, after }))
 })
 
 test('large selection: complete totals and two restored operator selections in the candidate',async ({page},info)=>{
-  const total=process.env.E2E_DATABASE_PROFILE==='scale-500k-pilot' ? 20000 : 500000
+  const {withE2eDatabase}=await import('../database')
+  const regular=process.env.E2E_DATABASE_PROFILE==='scale-500k-pilot' ? 20000 : 500000
+  const [inventory]=await withE2eDatabase(async db=>(await db.query(`select count(*)::int total,
+    count(*) filter(where line=$1 and joint ~ '^F91[0-9]{4}$')::int added from weld_joints`,[line])).rows)
+  expect(inventory.total-inventory.added).toBe(regular)
+  const total=inventory.total as number
   const sidebar=page.locator('aside nav')
   const chosen=(rows:number)=>button(page,'Скопировать Выбрано: '+rows)
   const selectAll=page.getByRole('checkbox',{name:'Выбрать все стыки по текущим фильтрам',exact:true})
@@ -147,6 +165,7 @@ test('large selection: complete totals and two restored operator selections in t
     await expect(search(page)).toHaveValue(joint)
     await visible(found(1))
     await visible(chosen(total-1))
+    await visible(one)
     await expect(one).not.toBeChecked()
     await navigateToEntry('back',first)
     await visible(page.locator('[data-welding-journal-grid]'))
@@ -158,6 +177,7 @@ test('large selection: complete totals and two restored operator selections in t
     await navigateToEntry('forward',second)
     await expect(search(page)).toHaveValue(joint)
     await visible(chosen(total-1))
+    await visible(one)
     await expect(one).not.toBeChecked()
     await visible(physicalTotal(physical-1))
     await report('both selections restored')
@@ -167,6 +187,7 @@ test('large selection: complete totals and two restored operator selections in t
 test('direct statistics: default calendar period through a fresh document',async ({page},info)=>{
   const label='Сварено за период'
   const emptyMonth=/^0([,.]0+)?$/
+  trackResourceStatistics(page,info)
   let evicted:{key:string; digest:string; bytes:number}|undefined
   if (process.env.AUDIT_SCALE_EVICT_CALENDAR==='1') {
     const {withE2eDatabase}=await import('../database')
@@ -234,7 +255,9 @@ test('sections: useful first rows and warm re-entry', async ({ page }, info) => 
       ['/activity', () => page.getByRole('grid', { name: 'Журнал действий' }).getByRole('row').nth(1)],
       ['/settings', () => page.getByRole('heading', { name: 'Документы', exact: true })],
     ]
-    for (let n = 0; n < repeats; n++) for (const [path, target] of routes) {
+    const measured = process.env.AUDIT_SCALE_FOCUSED_ENTRIES === '1'
+      ? routes.filter(([path])=>['/journal','/line-program','/account?tab=rules&section=connections'].includes(path)) : routes
+    for (let n = 0; n < repeats; n++) for (const [path, target] of measured) {
       await measure('open:' + path + ':' + n, async () => { await page.goto(path, { waitUntil: 'commit' }); await visible(target()) })
     }
   })
@@ -308,12 +331,137 @@ for (const route of ['journal', 'lnk', 'psto']) test('report ' + route + ': serv
   })
 })
 
+test('line program: first full-control page and complete section summary',async({page},info)=>{
+  test.skip(process.env.AUDIT_SCALE_LINE_TAB_TIMING!=='1','Requires a dedicated copy of the exact 500k template')
+  const {withE2eDatabase}=await import('../database')
+  const facts=await withE2eDatabase(async db=>(await db.query<{line:string;percent:number}>(
+    'select line,weld_control_percent as percent from line_programs order by project_title,subtitle_code,line,id',
+  )).rows)
+  const full=facts.filter(row=>Number(row.percent)===100)
+  expect([facts.length,full.length]).toEqual([4823,4821])
+  const firstFive=full.slice(0,5).map(row=>row.line)
+  const row=(line:string)=>`[data-program-grid=lines] .ag-row[row-index="0"] [col-id=line] button[aria-label="Расчёт линии ${line}"]`
+  const countSelector='[data-section-metric=lines] [data-metric-value], span:has(+ nav[aria-label="Страницы линий"])'
+  const countPattern=(count:number)=>`^(?:${count}|1–30 из ${count} линий)$`
+  const requests:import('@playwright/test').Request[]=[]
+  page.on('request',request=>{
+    if(request.url().includes('/_serverFn/') && /^getLineProgram(?:Page|Section)_/.test(rpcName(request.url()))) requests.push(request)
+  })
+  await audit(page,info,async measure=>{
+    await page.goto('/line-program',{waitUntil:'commit'})
+    await expect(button(page,'Все линии')).toHaveAttribute('aria-pressed','true')
+    await visible(page.locator(row(facts[0].line)))
+    await page.locator(countSelector).filter({hasText:new RegExp(countPattern(facts.length))}).first().waitFor({state:'attached'})
+    const target=row(full[0].line)
+    await page.evaluate(({target,count})=>{
+      document.addEventListener('pointerdown',()=>{
+        const start=performance.now()
+        let last=start,maxFrameMs=0
+        const tick=()=>{
+          const now=performance.now()
+          maxFrameMs=Math.max(maxFrameMs,now-last)
+          last=now
+          const section=document.querySelector('[aria-label="Итоги раздела"]')
+          const metrics=section?.querySelectorAll('[data-testid="program-count-metrics"] [data-section-metric]')
+          const lines=section?.querySelector('[data-section-metric=lines] [data-metric-value]')
+          const calculation=document.querySelector<HTMLButtonElement>('button[aria-label="Расчёт итогов раздела"]')
+          const first=document.querySelector(target)
+          if(lines?.textContent?.trim()===String(count) && metrics?.length===3 &&
+            section?.querySelector('[data-testid="program-action-metrics"]') && calculation && !calculation.disabled &&
+            first?.checkVisibility() && section.checkVisibility()) {
+            performance.mark('scale-program-complete-section',{detail:{input:performance.timeOrigin+start,
+              completeMs:now-start,maxFrameMs,values:[...metrics].map(metric=>metric.getAttribute('aria-label')),
+              text:section.textContent}})
+          } else if(now-start<240000) requestAnimationFrame(tick)
+        }
+        requestAnimationFrame(tick)
+      },{capture:true,once:true})
+    },{target,count:full.length})
+    await measure('program:full-correct-first-row:0',async()=>{
+      await button(page,'100%-ные линии').click()
+      await expect(button(page,'100%-ные линии')).toHaveAttribute('aria-pressed','true')
+      await page.locator(countSelector).filter({hasText:new RegExp(countPattern(full.length))}).first().waitFor({state:'attached'})
+      await visible(page.locator(target))
+    },{selector:target,contextText:{selector:countSelector,pattern:countPattern(full.length)}})
+    await page.waitForFunction(()=>performance.getEntriesByName('scale-program-complete-section').length>0,undefined,{timeout:240000})
+    const complete=await page.evaluate(()=>(performance.getEntriesByName('scale-program-complete-section')[0] as PerformanceMark).detail)
+    const shown=await page.locator('[data-program-grid=lines] .ag-row[row-index] [col-id=line] button').evaluateAll(cells=>cells
+      .map(cell=>({index:Number(cell.closest('.ag-row')?.getAttribute('row-index')),line:cell.getAttribute('aria-label')?.replace(/^Расчёт линии /,'')}))
+      .sort((a,b)=>a.index-b.index).slice(0,5).map(row=>row.line))
+    expect(shown).toEqual(firstFive)
+    await page.waitForLoadState('networkidle',{timeout:240000})
+    const http=await Promise.all(requests.map(async request=>{
+      const {data}=deserializeRpcPayload(new URL(request.url()).searchParams.get('payload')!) as {data:{tab:string;page?:number;search:string}}
+      const response=await request.response()
+      expect(response?.ok()).toBe(true)
+      return {rpc:rpcName(request.url()).split('_createServerFn')[0],data,timing:request.timing()}
+    }))
+    expect(http.filter(r=>r.data.tab==='full').map(r=>r.rpc).sort()).toEqual(['getLineProgramPage','getLineProgramSection'])
+    await writeFile(info.outputPath('full-program-ready.json'),JSON.stringify({shown,total:full.length,complete,http},null,2))
+  })
+})
+
 test('registries: line program, assignments and grouped joints', async ({ page }, info) => {
   await audit(page, info, async (measure, probe) => {
     await page.goto('/line-program')
     const lines = page.locator('[data-program-grid=lines]')
     await visible(lines.locator('.ag-row'))
-    for (let n = 0; n < repeats; n++) for (const tab of ['100%-ные линии','Процентные линии','Опоры','Все линии']) {
+    const focused=process.env.AUDIT_SCALE_NESTED_ONLY==='1'
+    if(focused) {
+      const {withE2eDatabase}=await import('../database')
+      const facts=await withE2eDatabase(async db=>(await db.query<{line:string;percent:number}>(
+        'select line,weld_control_percent as percent from line_programs order by project_title,subtitle_code,line,id',
+      )).rows)
+      const full=facts.filter(row=>Number(row.percent)===100)
+      expect([facts.length,full.length]).toEqual([4823,4821])
+      const contextSelector='[data-section-metric=lines] [data-metric-value], span:has(+ nav[aria-label="Страницы линий"])'
+      const counts=(count:number)=>new RegExp(`^(?:${count}|1–30 из ${count} линий)$`)
+      const rowSelector=(first:string)=>`[data-program-grid=lines] .ag-row[row-index="0"] [col-id=line] button[aria-label="Расчёт линии ${first}"]`
+      const entries=[]
+      for(let n=0;n<repeats;n++) {
+        await button(page,'Все линии').click()
+        await expect(button(page,'Все линии')).toHaveAttribute('aria-pressed','true')
+        await page.locator(contextSelector).filter({hasText:counts(facts.length)}).first().waitFor({state:'attached',timeout:180_000})
+        await visible(page.locator(rowSelector(facts[0].line)))
+        const target=rowSelector(full[0].line)
+        const selection=counts(full.length)
+        await measure('program:full-correct-first-row:'+n,async()=>{
+          await button(page,'100%-ные линии').click()
+          await expect(button(page,'100%-ные линии')).toHaveAttribute('aria-pressed','true')
+          await page.locator(contextSelector).filter({hasText:selection}).first().waitFor({state:'attached',timeout:180_000})
+          await visible(page.locator(target))
+        },{selector:target,contextText:{selector:contextSelector,pattern:selection.source}})
+        const shown=await lines.locator('.ag-row[row-index] [col-id=line] button[aria-label^="Расчёт линии"]').evaluateAll(cells=>cells
+          .map(cell=>({index:Number(cell.closest('.ag-row')?.getAttribute('row-index')),line:cell.getAttribute('aria-label')?.replace(/^Расчёт линии /,'')}))
+          .sort((a,b)=>a.index-b.index).slice(0,5).map(row=>row.line))
+        expect(shown).toEqual(full.slice(0,5).map(row=>row.line))
+        const countLabel=await page.locator(contextSelector).filter({hasText:selection}).first().textContent()
+        entries.push({n,all:facts.length,full:full.length,countLabel,shown,url:new URL(page.url()).search})
+      }
+      const restoresTab=process.env.AUDIT_SCALE_WIDE_EDITION==='candidate'
+      const arrival=restoresTab ? full : facts
+      const firstOnArrival=rowSelector(arrival[0].line)
+      const arrivalCount=counts(arrival.length)
+      await measure('open:/line-program?tab=full:0',async()=>{
+        await page.goto('/line-program?tab=full',{waitUntil:'commit'})
+        await visible(page.locator(firstOnArrival))
+        await page.locator(contextSelector).filter({hasText:arrivalCount}).first().waitFor({state:'attached',timeout:180_000})
+      },{selector:firstOnArrival,contextText:{selector:contextSelector,pattern:arrivalCount.source},nextDocument:true})
+      await expect(button(page,restoresTab ? '100%-ные линии':'Все линии')).toHaveAttribute('aria-pressed','true')
+      if(!restoresTab) {
+        await measure('program:legacy-full-after-direct-link:0',async()=>{
+          await button(page,'100%-ные линии').click()
+          await page.locator(contextSelector).filter({hasText:counts(full.length)}).first().waitFor({state:'attached',timeout:180_000})
+          await visible(page.locator(rowSelector(full[0].line)))
+        },{selector:rowSelector(full[0].line),contextText:{selector:contextSelector,pattern:counts(full.length).source}})
+      }
+      await expect(button(page,'100%-ные линии')).toHaveAttribute('aria-pressed','true')
+      await writeFile(info.outputPath('full-line-entries.json'),JSON.stringify({entries,
+        directLink:{restoresTab,arrivedLines:arrival.length,arrivedTab:restoresTab ? '100%-ные линии':'Все линии'}}))
+      await button(page,'Все линии').click()
+      await visible(page.locator(rowSelector(facts[0].line)))
+    }
+    for (let n = 0; n < (focused?0:repeats); n++) for (const tab of ['100%-ные линии','Процентные линии','Опоры','Все линии']) {
       const target=tab==='Опоры' ? supportButton : tab==='Процентные линии'
         ? '[data-program-grid=lines] .ag-row button[aria-label="Расчёт линии AGS-L-00003"]' : undefined
       await measure('program:' + tab + ':' + n, async () => {
@@ -325,10 +473,85 @@ test('registries: line program, assignments and grouped joints', async ({ page }
         if (target) await visible(page.locator(target))
       },target ? {selector:target}:undefined)
     }
-    await page.getByLabel('Поиск программы линий', { exact: true }).fill('AGS-HEAVY-4000-A')
-    await measure('program:stamp-breakdown', async () => { await button(page,'Расчёт линии AGS-HEAVY-4000-A').click(); await visible(page.locator('[data-program-grid=stamps] .ag-row')) })
-    await measure('program:nested-joints', async () => { await button(page, 'Клеймо Q000').click(); await visible(page.locator('[data-program-grid=joints] .ag-row')) })
+    const stamp=button(page,'Клеймо Q000')
+    const calculation=button(page,'Расчёт линии AGS-HEAVY-4000-A')
+    const rows='[data-program-grid=joints] .ag-row [col-id=joint]'
+    const expectedJoints=new Set(Array.from({length:400},(_,i)=>10001+i)
+      .filter(n=>(n-1)%100<80).map(n=>'F'+String(n).padStart(12,'0')))
+    let firstJoints:string[]|undefined
+    for(let n=0;n<repeats;n++) {
+      if(n>0) {
+        await stamp.click()
+        await expect(stamp).toHaveAttribute('aria-expanded','false')
+        await calculation.click()
+        await expect(calculation).toHaveAttribute('aria-expanded','false')
+        await page.goto('/line-program')
+        await visible(lines.locator('.ag-row'))
+      }
+      await page.getByLabel('Поиск программы линий',{exact:true}).fill('AGS-HEAVY-4000-A')
+      await measure('program:stamp-breakdown:'+n,async()=>{
+        await calculation.click()
+        await visible(stamp)
+      },{selector:'[data-program-grid=stamps] .ag-row button[aria-label="Клеймо Q000"]'})
+      for(const entry of ['fresh','reopen']) {
+        if(entry==='reopen') {
+          await stamp.click()
+          await expect(stamp).toHaveAttribute('aria-expanded','false')
+          await expect(page.locator(rows).filter({visible:true})).toHaveCount(0)
+        }
+        const detailRequests:import('@playwright/test').Request[]=[]
+        const captureDetail=(request:import('@playwright/test').Request)=>{
+          if(request.url().includes('/_serverFn/') && rpcName(request.url()).startsWith('getLineProgramJointPage_')) detailRequests.push(request)
+        }
+        page.on('request',captureDetail)
+        await measure('program:nested-joints:'+entry+':'+n,async()=>{
+          await stamp.click()
+          await expect(stamp).toHaveAttribute('aria-expanded','true')
+          await visible(page.locator(rows).filter({hasText:/F00000001/,visible:true}))
+        },{selector:rows,text:'F00000001',contains:true})
+        page.off('request',captureDetail)
+        const transport=await Promise.all(detailRequests.map(async request=>{
+          const response=await request.response()
+          expect(response?.ok()).toBe(true)
+          const actual=deserializeRpcPayload(new URL(request.url()).searchParams.get('payload')!) as {data:{id:number;transport:string;family?:string}}
+          return {method:request.method(),shape:actual.data,sizes:await request.sizes(),contentType:response?.headers()['content-type']}
+        }))
+        expect(transport).toHaveLength(entry==='fresh'?1:0)
+        const visibleJoints=await page.locator(rows).filter({visible:true}).evaluateAll(cells=>cells
+          .map(cell=>({index:Number(cell.closest('.ag-row')?.getAttribute('row-index')),
+            joint:cell.textContent?.match(/(?:F|ОП)\d{12}/)?.[0] ?? ''}))
+          .sort((a,b)=>a.index-b.index).slice(0,5).map(row=>row.joint))
+        expect(visibleJoints).toHaveLength(5)
+        expect(new Set(visibleJoints).size).toBe(5)
+        expect(visibleJoints.every(joint=>expectedJoints.has(joint))).toBe(true)
+        firstJoints??=visibleJoints
+        expect(visibleJoints).toEqual(firstJoints)
+        await appendFile(info.outputPath('nested-joint-entries.ndjson'),JSON.stringify({
+          line:'AGS-HEAVY-4000-A',stamp:'Q000',entry,n,visibleJoints,transport,
+        })+'\n')
+      }
+    }
     await probe.scroll('program:joints-wheel', page.locator('[data-program-grid=joints]'))
+    if(focused) {
+      const {withE2eDatabase}=await import('../database')
+      const proof=await withE2eDatabase(async db=>(await db.query(`with members as materialized (
+        select j.id,j.stamp_1_k,md5(to_jsonb(j)::text) digest from weld_joints j
+        where j.line='AGS-HEAVY-4000-A' and j.joint like 'F%'
+      ) select count(*)::int welds,count(*) filter(where stamp_1_k='Q000')::int stamp,
+        md5(string_agg(digest,',' order by id)) rows_digest,
+        (select count(*)::int from generated_document_weld_joints l join members m on m.id=l.weld_joint_id) links,
+        (select count(distinct l.document_id)::int from generated_document_weld_joints l join members m on m.id=l.weld_joint_id) documents,
+        (select count(*)::int from generated_documents where journal_line is not null and row_count>0) published
+        from members`)).rows[0])
+      expect(proof).toMatchObject({welds:3200,stamp:320,links:70400,documents:28160,published:0})
+      await writeFile(info.outputPath('nested-source.json'),JSON.stringify(proof))
+      for (const [path,text] of [['/references?tab=specialists','АГС Специалист'],['/references?tab=technologyCards','AGS ТК 108']]) {
+        await measure('open:'+path+':0',async()=>{
+          await page.goto(path,{waitUntil:'commit'})
+          await visible(page.getByRole('row').filter({hasText:text}))
+        })
+      }
+    }
   })
 })
 
@@ -401,7 +624,23 @@ test('isolated: supports first rows and completed totals', async ({page},info) =
 })
 
 test('documents: registries, composition, links, formation and file', async ({ page }, info) => {
+  const { withE2eDatabase } = await import('../database')
+  const customTypes = await withE2eDatabase(async db => (await db.query<{ type:string }>(
+    `select t.type from (values ('custom1'),('custom2')) as t(type)
+     where exists (select 1 from generated_documents d where d.type=t.type)`,
+  )).rows.map(row=>row.type))
   await audit(page, info, async measure => {
+    const observed = new Set<string>()
+    page.on('request', request=>{
+      const name = rpcName(request.url()).split('_createServerFn')[0]
+      if (!['listSystemDocumentHistoryGrid','listSystemDocumentHistoryFilterOptions'].includes(name) || observed.has(name)) return
+      const raw = new URL(request.url()).searchParams.get('payload') ?? request.postData()
+      if (!raw) return
+      const {data} = deserializeRpcPayload(raw) as {data:{type:string}}
+      if (data.type !== 'lnkConclusion') return
+      observed.add(name)
+      appendFileSync(info.outputPath('conclusion-registry-inputs.ndjson'),JSON.stringify({name,data})+'\n')
+    })
     await page.goto('/documents')
     const grid = page.locator('[data-document-history-grid]')
     const title = 'AGS-JSR2-9001'
@@ -418,8 +657,13 @@ test('documents: registries, composition, links, formation and file', async ({ p
       'Заявка ПСТО':'system:pstoRequest:null','Заключение ПСТО':'system:pstoConclusion:null',
       'Заявка ТВМТ':'system:lnkRequest:tvmt','Заключение ТВМТ':'system:lnkConclusion:tvmt',
     }
+    for (const [type,label] of [['custom1','Пользовательский 1'],['custom2','Пользовательский 2']]) {
+      if (customTypes.includes(type)) populatedViews[label] = 'generated:'+type
+    }
+    const focused=process.env.AUDIT_SCALE_FOCUSED_REGISTRY==='1'
+    const sequence=focused ? ['Чек-лист','ЗНИ'] : [...tabs.filter(label => label !== 'ЖСР'),'ЖСР']
     for (let n = 0; n < repeats; n++) {
-      for (const label of [...tabs.filter(label => label !== 'ЖСР'),'ЖСР']) {
+      for (const label of sequence) {
         const viewId = populatedViews[label]
         const target = viewId ? {selector:`[data-document-history-grid="${viewId}"] .ag-row [col-id=title] button`} : undefined
         await measure('docs:' + label + ':' + n, async () => {
@@ -432,6 +676,7 @@ test('documents: registries, composition, links, formation and file', async ({ p
           }
         },target)
       }
+      if(focused) continue
       await expect(found).toHaveText(unfiltered,{timeout:120000})
       await measure('docs:server-search:' + n, async () => {
         await grid.getByRole('textbox',{name:'Поиск документов'}).fill(title)
@@ -449,6 +694,7 @@ test('documents: registries, composition, links, formation and file', async ({ p
       await grid.getByRole('textbox',{name:'Поиск документов'}).fill('')
       await expect(found).toHaveText(unfiltered,{timeout:120000})
     }
+    if(focused) return
     await button(page,'Чек-лист').click()
     await measure('docs:formation',async () => { await page.getByRole('tab',{name:'Формирование',exact:true}).click(); await visible(page.getByText('Формирование Чек-листа',{exact:true})) })
   })
@@ -526,9 +772,43 @@ test('settings, account permissions and activity detail', async ({ page }, info)
       await measure('settings:' + label + ':' + n, async () => { await button(page.getByRole('main'),label).click(); await visible(page.getByRole('heading',{name:heading,exact:true})) },{selector:'h3',text:heading})
     }
     await page.goto('/account?tab=users')
-    await measure('account:permissions', async () => { await button(page,'Посмотреть права').first().click(); await visible(page.getByRole('dialog')) })
+    const permissions = page.getByRole('dialog',{name:/Права доступа:/})
+    for (let n=0;n<repeats;n++) {
+      await measure('account:permissions:'+n, async () => {
+        await button(page,'Посмотреть права').first().click()
+        await visible(permissions.getByRole('checkbox',{checked:true}))
+      },{selector:'[role=dialog] form input[type=checkbox]:checked'})
+      await button(permissions,'Закрыть').click()
+      await expect(permissions).toHaveCount(0)
+    }
     await page.goto('/activity')
-    await measure('activity:details', async () => { await button(page.getByRole('grid',{name:'Журнал действий'}),'Подробности').first().click(); await visible(page.getByRole('dialog')) })
+    const activity = page.getByRole('grid',{name:'Журнал действий'})
+    // Recent audit actions can push the dated fixture outside the first page.
+    // Narrow the real history through its column filter before opening it.
+    await activity.locator('.ag-header-cell[col-id=createdAt] .ag-header-cell-filter-button').click()
+    const dates=page.getByRole('dialog',{name:'Фильтр: Дата и время · МСК'})
+    await dates.getByLabel('С даты и времени').fill('2026-11-02T00:00')
+    await dates.getByLabel('До даты и времени').fill('2026-11-02T23:59')
+    await button(dates,'Применить').click()
+    const event = activity.getByRole('row').filter({hasText:'Оператор АГС'}).first()
+    await visible(event)
+    const operationId = await event.getAttribute('row-id')
+    const { withE2eDatabase } = await import('../database')
+    const [change] = await withE2eDatabase(async db=>(await db.query(`select changes::jsonb->'weldingJournalNote'->>'after' note
+      from audit_changes where operation_id=$1`,[operationId])).rows)
+    expect(change?.note).toBeTruthy()
+    // The full note can be long. Its opening text identifies the actual changed field in this operation.
+    const note = (change.note as string).slice(0,40)
+    const detail = page.getByRole('dialog')
+    for (let n=0;n<repeats;n++) {
+      await measure('activity:details:'+n, async () => {
+        await button(event,'Подробности').click()
+        await visible(detail.getByRole('columnheader',{name:'Стало'}))
+        await visible(detail.getByRole('cell').filter({hasText:note}))
+      },{selector:'[role=dialog] [role=cell]',text:note,contains:true})
+      await button(detail,'Закрыть').click()
+      await expect(detail).toHaveCount(0)
+    }
   })
 })
 
@@ -849,7 +1129,7 @@ test('references: switch between populated registries and the suspended-stamp fi
 })
 
 test('schemes: PDF, marker search and data tabs', async ({ page }, info) => {
-  await audit(page,info,async measure => {
+  await audit(page,info,async (measure,probe) => {
     await page.goto('/line-schemes')
     const registry = page.getByRole('region',{name:'Схемы линий'})
     await registry.locator('.ag-header-cell[col-id=line] .ag-header-cell-filter-button').click()
@@ -902,8 +1182,24 @@ test('schemes: PDF, marker search and data tabs', async ({ page }, info) => {
         await expect(drawing.getByLabel('Поиск стыков схемы',{exact:true})).toHaveValue(joint)
         await expect(drawing.locator('[data-scheme-point]')).toHaveCount(60)
       } else await button(picture,'Закрыть картину').click()
-      for (const tab of ['Размеры','Обозначения','Текст']) {
-        await measure('scheme:' + tab + ':' + n,async () => { const target = drawing.getByRole('tab',{name:new RegExp('^'+tab)}); await target.click(); await expect(target).toHaveAttribute('aria-selected','true') })
+      const panels: [string,number,Target][] = [
+        ['Размеры',1000,{selector:'[aria-label="Список размеров"] button[aria-label^="Размер "]'}],
+        ['Обозначения',20,{selector:'[aria-label="Список обозначений"] button[aria-label^="Обозначение Опора "]'}],
+        ['Текст',0,{selector:'[aria-label="Список примечаний"] p',text:'Добавьте текстовое примечание',contains:true}],
+      ]
+      for (const [tab,count,content] of panels) {
+        await measure('scheme:' + tab + ':' + n,async () => {
+          const target = drawing.getByRole('tab',{name:new RegExp('^'+tab)})
+          await target.click()
+          await expect(target).toHaveAttribute('aria-selected','true')
+          await expect(target.locator('.line-scheme-tab-count')).toHaveText(String(count))
+          const row = drawing.locator(content.selector)
+          await visible(content.text ? row.filter({hasText:content.text}) : row)
+        },content)
+        if (tab==='Размеры' && n===0) {
+          await probe.scroll('scheme:dimension-list-wheel',drawing.getByLabel('Список размеров',{exact:true}))
+          await visible(drawing.locator(content.selector))
+        }
       }
       if (process.env.SCALE_NAVIGATION === '1' && n === 0) {
         await page.goBack()
@@ -1092,11 +1388,11 @@ test('document: source members, relationships, saved workbook and new checklist'
     await page.keyboard.press('Escape')
     await button(page,'Чек-лист').click(); await page.getByRole('tab',{name:'Формирование'}).click()
 
-    // One new document per complete run. Each release clone starts with the same four distinct free joints.
+    // Each run replaces the original five single-joint checklists on one previously unused date.
     const { withE2eDatabase } = await import('../database')
     const [free] = await withE2eDatabase(async db => (await db.query(`select j.joint,j.weld_date::text as day from weld_joints j
       where j.line=$1 and j.joint in ('F000000018003','F000000018004','F000000018005','F000000018006')
-      and not exists(select 1 from generated_document_weld_joints r join generated_documents d on d.id=r.document_id where d.type='checklist' and r.weld_joint_id=j.id)
+      and not exists(select 1 from generated_document_weld_joints r join generated_documents d on d.id=r.document_id where d.type='checklist' and d.title=('AGS-AUDIT-'||j.joint) and r.weld_joint_id=j.id)
       order by j.id limit 1`,[line])).rows)
     expect(free).toBeTruthy()
     const scope = page.locator('details').filter({has:page.locator('summary').filter({hasText:'Линии'})})
@@ -1116,8 +1412,11 @@ test('document: source members, relationships, saved workbook and new checklist'
       await visible(page.getByText('Чек-лист «' + formed + '» сформирован и добавлен в историю.',{exact:true}))
     })
     await page.getByRole('tab',{name:'История'}).click()
-    await find.fill(formed)
-    await expect(grid.getByText('Найдено: 1', { exact: true })).toBeVisible()
+    await measure('docs:generated-history-search',async()=>{
+      await find.fill(formed)
+      await expect(grid.getByText('Найдено: 1', { exact: true })).toBeVisible({timeout:120000})
+      await visible(button(grid,formed))
+    },{selector:'[data-document-history-grid] .ag-row [col-id=title] button',text:formed})
     const savedDocument = await documentGridRow(page, formed)
     const members = await withE2eDatabase(async db => (await db.query(
       `select j.joint from generated_documents d
@@ -1174,6 +1473,7 @@ test('navigation: sidebar transitions to useful data and persistent inputs',asyn
 })
 
 test('drilldowns: assignments, line totals and TVMT matched report',async ({ page },info) => {
+  trackResourceStatistics(page,info)
   await audit(page,info,async measure => {
     const program = page.getByTestId('line-program')
     await page.goto('/line-program'); await visible(page.locator('[data-program-grid=lines] .ag-row'))
@@ -1204,8 +1504,17 @@ test('drilldowns: assignments, line totals and TVMT matched report',async ({ pag
     await page.goto('/statistics'); await button(page,'Настройки отчета').click()
     await button(page.getByRole('main'),'ПСТО').click()
     await page.getByRole('combobox',{name:'Период отчета'}).selectOption('all')
-    const { selectStatisticsProjects } = await import('../statistics-filters')
-    await selectStatisticsProjects(page,'АГС второй проект')
+    const project='АГС второй проект'
+    const picker=page.getByRole('dialog',{name:'Проект',exact:true})
+    const second=picker.getByRole('checkbox',{name:project,exact:true})
+    await measure('statistics:project-choices',async()=>{
+      await button(page,'Проект Все проекты').click()
+      await visible(second)
+      await expect(second).toBeEnabled()
+    },{selector:'[role=dialog] label:has(input[type=checkbox])',text:project,contains:true})
+    await second.check()
+    await picker.getByRole('searchbox').press('Escape')
+    await expect(button(page,'Проект '+project)).toBeVisible()
     await statisticsReady(page)
     const target = page.locator('section').filter({has:page.getByText('Контроль после последнего проведённого цикла ПСТО',{exact:true})}).last()
     const good = button(target,/^Годен\s*\d/).first()
@@ -1385,4 +1694,434 @@ test('document period recovery: operator changes the start date and narrows the 
   await visible(page.getByText(/показаны первые 3 из 1000/))
   const recovered=await snapshot()
   await writeFile(info.outputPath('period-recovery.json'),JSON.stringify({responses,broad,recovered},null,2))
+})
+
+test('complete journal workbook: all 18000 filtered welds retain the selected fields and sort order',async({page},info)=>{
+  test.setTimeout(1_800_000)
+  const {createHash}=await import('node:crypto')
+  const {withE2eDatabase}=await import('../database')
+  const {WELD_FIELDS}=await import('../../src/lib/weld-fields')
+  // The journal keeps line, joint, WDI, weld date and final status visible.
+  const fields=['line','joint','subtitleCode','isometry','wdi','weldDate','finalStatus']
+  const expectedHeaders=['Линия','Стык','Шифр','Изометрия','WDI','Дата сварки','Итоговый статус']
+  const hidden=WELD_FIELDS.filter(field=>!fields.includes(field.key)).map(field=>field.key)
+  await page.addInitScript(hidden=>{
+    if(location.origin==='null') return
+    const name='welding-report-view:v1:weldingJournal'
+    const prefs=JSON.stringify({activePreset:'custom',hiddenFieldKeys:hidden,customHiddenFieldKeys:hidden,
+      collapsedSections:[],savedViews:[],closureColumnsVersion:2})
+    for(const key of [name,...Object.keys(localStorage).filter(key=>key.endsWith(':'+name))]) localStorage.setItem(key,prefs)
+  },hidden)
+  const expected=await withE2eDatabase(async db=>(await db.query(`select subtitle_code as "Шифр",line as "Линия",joint as "Стык",isometry as "Изометрия",
+    wdi::double precision as "WDI",to_char(weld_date,'DD.MM.YYYY') as "Дата сварки",final_status as "Итоговый статус"
+    from weld_joints where subtitle_code=$1 order by isometry collate "C" asc, id asc`,['AGS-HEAVY'])).rows)
+  expect(expected).toHaveLength(18000)
+  const digest=(rows:(string|number)[][])=>createHash('sha256').update(JSON.stringify(rows)).digest('hex')
+  await audit(page,info,async measure=>{
+    await page.goto('/journal')
+    await visible(gridRow(page))
+    await search(page).fill('AGS-HEAVY')
+    await visible(page.getByText('Найдено: '+expected.length,{exact:true}))
+    const grid=page.locator('[data-welding-journal-grid]')
+    for(const label of expectedHeaders) await visible(grid.getByRole('columnheader',{name:label,exact:true}))
+    await grid.locator('.ag-header-cell[col-id=isometry]').click({button:'right'})
+    await page.getByRole('menuitem',{name:'По возрастанию',exact:true}).click()
+    await expect(grid.locator('.ag-row[row-index="0"] [col-id=isometry]')).toHaveText(expected[0]['Изометрия'],{timeout:120_000})
+    const preview=page.getByRole('dialog',{name:'Предпросмотр отчёта'})
+    const table=preview.frameLocator('iframe').locator('table')
+    // The full-size workbook is verified once per fresh release clone.
+    const workbookCount=process.env.E2E_DATABASE_PROFILE==='scale-500k-cold' ? 1 : repeats
+    for(let n=0;n<workbookCount;n++) {
+      await button(page.locator('header'),'Показать').click()
+      await measure('journal-18000:preview:'+n,async()=>{
+        await button(page,'Текущая версия').click()
+        await table.getByText(expected[0]['Изометрия'],{exact:true}).first().waitFor({state:'visible',timeout:600_000})
+        await visible(preview.getByText(/Предпросмотр ограничен первыми 2000 строками/))
+      },{selector:'td',text:expected[0]['Изометрия'],frame:true})
+      await expect(table.locator('tbody tr')).toHaveCount(100)
+      const headers=await table.locator('thead th').allTextContents()
+      expect(headers).toEqual(expectedHeaders)
+      const expectedRows=expected.map(row=>headers.map(header=>row[header]??''))
+      const displayed=await table.locator('tbody tr').evaluateAll(rows=>rows.map(row=>
+        [...row.querySelectorAll('td')].map(cell=>cell.textContent?.trim() ?? '')))
+      expect(displayed).toEqual(expectedRows.slice(0,100).map(row=>row.map(String)))
+      let file=''
+      await measure('journal-18000:download:'+n,async()=>{
+        file=await captureFinishedDownload(page,()=>button(preview,'Скачать Excel').click(),600_000)
+      })
+      const bytes=await readFile(file)
+      const book=XLSX.read(bytes,{type:'buffer'})
+      expect(book.SheetNames).toHaveLength(1)
+      const data=XLSX.utils.sheet_to_json<(string|number)[]>(book.Sheets[book.SheetNames[0]],{header:1,blankrows:false,defval:''})
+      expect(data.shift()).toEqual(headers)
+      expect(data).toHaveLength(expected.length)
+      expect(digest(data)).toBe(digest(expectedRows))
+      await writeFile(info.outputPath('full-workbook-'+n+'.xlsx'),bytes)
+      await writeFile(info.outputPath('full-workbook-'+n+'.json'),JSON.stringify({
+        rows:data.length,headers,first:data[0],last:data.at(-1),orderedValuesSha256:digest(data),
+        fileSha256:createHash('sha256').update(bytes).digest('hex'),bytes:bytes.length,
+      }))
+      await button(preview,'Закрыть предпросмотр').click()
+    }
+  })
+})
+
+test('published line journals: refresh 500000 welds, open one line and download its complete workbook', async ({page},info) => {
+  // Publishing replaces the legacy registry in the UI. Run after matched release comparisons.
+  test.skip(process.env.AUDIT_SCALE_PUBLISH_LINE_JOURNALS !== '1')
+  const { withE2eDatabase } = await import('../database')
+  const source = await withE2eDatabase(async db => {
+    const { rows: [counts] } = await db.query(`select count(distinct (project_title,subtitle_code,line))::int lines,
+      count(*)::int welds,count(*) filter(where line=$1 and joint ~ '^F91[0-9]{4}$')::int added
+      from weld_joints where weld_date is not null and length(trim(line)) > 0`,[line])
+    const { rows: members } = await db.query(`select j.joint,j.project_title,j.subtitle_code from weld_joints j
+      join weld_joints anchor on anchor.joint=$1 and anchor.project_title=j.project_title and anchor.subtitle_code=j.subtitle_code
+      and anchor.line=j.line where j.weld_date is not null and j.line=$2 order by j.joint`,[joint,line])
+    return {totals:{lines:counts.lines,welds:counts.welds},added:counts.added as number,members}
+  })
+  expect(source.totals.welds-source.added).toBe(500000)
+  expect(source.members).toHaveLength(100+source.added)
+  const expected = source.members.map(row=>row.joint as string).sort()
+  await audit(page,info,async measure=>{
+    await page.goto('/documents')
+    const grid = page.locator('[data-document-history-grid]')
+    const refresh = button(page,'Обновить')
+    const clock = page.locator('.line-welding-journal-refresh time')
+    await visible(grid.locator('.ag-row [col-id=title] button'))
+    for (let n=0;n<repeats;n++) {
+      const previous = await clock.count() ? await clock.getAttribute('datetime') : null
+      const selector = 'main:has(.line-welding-journal-refresh time'+(previous ? `:not([datetime="${previous}"])` : '')+') .document-grid-footer span:first-child'
+      await measure('line-journals:refresh:'+n,async()=>{
+        const [result] = await Promise.all([
+          page.waitForResponse(response=>rpcName(response.url()).startsWith('listRemoteGeneratedDocumentHistoryGrid_'),{timeout:240_000}),
+          refresh.click(),
+        ])
+        expect(result.ok()).toBe(true)
+        await expect(refresh).toBeEnabled({timeout:240_000})
+        await expect(clock).toHaveAttribute('datetime',/\S/,{timeout:240_000})
+        if (previous) await expect(clock).not.toHaveAttribute('datetime',previous,{timeout:240_000})
+        await expect(grid.getByText('Найдено: '+source.totals.lines,{exact:true})).toBeVisible({timeout:240_000})
+      },{selector,text:'Найдено: '+source.totals.lines})
+    }
+    const published = await withE2eDatabase(async db=>{
+      const {rows:[total]} = await db.query(`select count(*)::int lines,sum(row_count)::int welds
+        from generated_documents where journal_project is not null and row_count>0`)
+      expect(total).toEqual(source.totals)
+      const {rows} = await db.query(`select title,row_count from generated_documents
+        where journal_project=$1 and journal_subtitle=$2 and journal_line=$3`,[source.members[0].project_title,source.members[0].subtitle_code,line])
+      expect(rows).toHaveLength(1)
+      expect(rows[0].row_count).toBe(expected.length)
+      return rows[0].title as string
+    })
+    await grid.getByRole('textbox',{name:'Поиск документов'}).fill(published)
+    const row = await documentGridRow(page,published)
+    const preview = page.getByRole('dialog',{name:'Предпросмотр документа'})
+    await measure('line-journals:preview',async()=>{
+      await button(grid,published).click()
+      await visible(preview.frameLocator('iframe').getByText(joint,{exact:true}))
+    },{selector:'td',text:joint,frame:true})
+    await page.keyboard.press('Escape')
+    let file = ''
+    await measure('line-journals:download',async()=>{
+      file = await captureFinishedDownload(page,()=>row.actions.getByTitle('Скачать Excel',{exact:true}).click())
+    })
+    const sheet = XLSX.read(await readFile(file),{type:'buffer'}).Sheets['Бланк']
+    const rows = XLSX.utils.sheet_to_json<string[]>(sheet,{header:1,blankrows:false}).slice(1)
+    expect(rows.map(row=>row[0]).sort()).toEqual(expected)
+    expect(rows.every(row=>row[1]===line)).toBe(true)
+    await writeFile(info.outputPath('published.json'),JSON.stringify({totals:source.totals,line,published,workbookRows:rows.length}))
+  })
+})
+
+test('fixed statistics grid frames: repeat the welders and line summary tabs for 1500 ms per input',async({page},info)=>{
+  const cdp=await page.context().newCDPSession(page)
+  await cdp.send('Performance.enable')
+  const cpuProfile=process.env.AUDIT_SCALE_STATISTICS_CPU==='1'
+  if(cpuProfile) {
+    await cdp.send('Profiler.enable')
+    await cdp.send('Profiler.setSamplingInterval',{interval:500})
+  }
+  const counters=async()=>Object.fromEntries((await cdp.send('Performance.getMetrics')).metrics.map(metric=>[metric.name,metric.value]))
+  const fresh='main:has(button[title="Предпросмотр и печать отчёта"]:not(:disabled)) '
+  const tabs=[
+    {label:'Сварщики',selector:'[data-statistics-grid=welders] .ag-row[row-index="0"] [col-id=stamp]',expected:'Q900',
+      target:{selector:fresh+'.min-w-0 > .text-sm.text-slate-500',text:'Сварщиков в срезе',nextTextPattern:'^1\\s?612$'}},
+    {label:'Полинейная сводка',selector:'[data-statistics-grid=lines] .ag-row[row-index="0"] [col-id=line]',expected:'AGS-L-00003',
+      target:{selector:fresh+'[data-statistics-grid=lines] .ag-row[row-index="0"] [col-id=line]',text:'AGS-L-00003'}},
+  ]
+  try {
+    await page.goto('/statistics')
+    await button(page,'Настройки отчета').click()
+    await button(page.getByRole('main'),tabs[0].label).click()
+    const period=page.getByRole('combobox',{name:'Период отчета'})
+    if(await period.inputValue()!=='all') await period.selectOption('all')
+    await statisticsReady(page)
+    await visible(page.locator(tabs[0].selector).filter({hasText:tabs[0].expected}))
+    await button(page.getByRole('main'),tabs[1].label).click()
+    await statisticsReady(page)
+    await visible(page.locator(tabs[1].selector).filter({hasText:tabs[1].expected}))
+    await page.waitForLoadState('networkidle')
+    for(let n=0;n<repeats;n++) for(const tab of tabs) {
+      const control=button(page.getByRole('main'),tab.label)
+      await control.click({trial:true})
+      await page.evaluate(watchTarget,{target:tab.target})
+      const recording=await page.evaluateHandle(selector=>{
+        const entries:PerformanceEntry[]=[]
+        const observer=new PerformanceObserver(list=>entries.push(...list.getEntries()))
+        for(const type of ['longtask','long-animation-frame']) if(PerformanceObserver.supportedEntryTypes.includes(type)) observer.observe({type})
+        const complete=new Promise<{start:number;end:number;gaps:number[];scrollBefore:number;scrollAfter:number;rowTop:number|null;rowText:string}>(resolve=>{
+          document.addEventListener('pointerdown',()=>{
+            const start=performance.now(),end=start+1500,scrollBefore=scrollY
+            let last=start
+            const gaps:number[]=[]
+            const tick=()=>{
+              const now=performance.now(),boundary=Math.min(now,end)
+              gaps.push(boundary-last)
+              last=boundary
+              if(now<end) requestAnimationFrame(tick)
+              else {
+                const row=document.querySelector<HTMLElement>(selector)
+                resolve({start,end,gaps,scrollBefore,scrollAfter:scrollY,rowTop:row?.getBoundingClientRect().top??null,
+                  rowText:row?.textContent?.trim()??''})
+              }
+            }
+            requestAnimationFrame(tick)
+          },{capture:true,once:true})
+        })
+        return {complete,entries,observer}
+      },tab.selector)
+      const before=await counters()
+      if(cpuProfile && n>0) await cdp.send('Profiler.start')
+      await control.click({force:true})
+      const result=await recording.evaluate(record=>record.complete)
+      const after=await counters()
+      if(cpuProfile && n>0) {
+        const {profile}=await cdp.send('Profiler.stop')
+        await writeFile(info.outputPath('switch-'+(tab===tabs[0]?'welders':'lines')+'-'+n+'.cpuprofile'),JSON.stringify(profile))
+      }
+      const events=await recording.evaluate(async(record,{start,end})=>{
+        await new Promise<void>(resolve=>requestAnimationFrame(()=>requestAnimationFrame(()=>resolve())))
+        record.entries.push(...record.observer.takeRecords())
+        record.observer.disconnect()
+        return record.entries.filter(e=>e.startTime<end && e.startTime+e.duration>start).map(e=>{
+          const entry=e.toJSON()
+          return {type:e.entryType,from:e.startTime-start,duration:e.duration,
+            inWindow:Math.min(end,e.startTime+e.duration)-Math.max(start,e.startTime),
+            styleAndLayoutMs:entry.styleAndLayoutStart ? Math.max(0,e.startTime+e.duration-entry.styleAndLayoutStart):null,
+            scripts:entry.scripts?.map((s:{duration:number;invokerType:string})=>({ms:s.duration,source:s.invokerType}))}
+        })
+      },{start:result.start,end:result.end})
+      await recording.dispose()
+      await page.waitForFunction(()=>performance.getEntriesByName('scale-target-frame').length>0,undefined,{timeout:90_000})
+      const readyMs=await page.evaluate(()=>(performance.getEntriesByName('scale-target-frame')[0] as PerformanceMark).detail as number)
+      await expect(page.locator(tab.selector)).toContainText(tab.expected)
+      const ordered=result.gaps.slice().sort((a,b)=>a-b)
+      const cpu=Object.fromEntries(['TaskDuration','ScriptDuration','LayoutDuration','RecalcStyleDuration'].map(key=>[key,(after[key]-before[key])*1000]))
+      const summary={round:n,tab:tab.label,...result,readyMs,events,cpu,cpuIntervalMs:(after.Timestamp-before.Timestamp)*1000,
+        p95Frame:ordered[Math.ceil(ordered.length*0.95)-1],maxFrame:ordered.at(-1),framesOver50:ordered.filter(ms=>ms>50).length}
+      await appendFile(info.outputPath('fixed-statistics-frames.ndjson'),JSON.stringify(summary)+'\n')
+      expect(result.end-result.start).toBe(1500)
+      if(result.rowText) expect(result.rowText).toContain(tab.expected)
+      expect(result.scrollAfter).toBe(result.scrollBefore)
+    }
+    await audit(page,info,async(_measure,probe)=>{
+      for(const tab of tabs) {
+        await button(page.getByRole('main'),tab.label).click()
+        await statisticsReady(page)
+        const row=page.locator(tab.selector)
+        await expect(row).toContainText(tab.expected)
+        await row.scrollIntoViewIfNeeded()
+        await expect(row).toBeInViewport()
+        await probe.scroll('statistics:table-wheel:'+tab.label,page.locator(tab.selector.split(' ')[0]))
+      }
+    })
+  } finally { await cdp.detach() }
+})
+
+test('statistics timelines: latest day and manual inspection in the populated project',async({page},info)=>{
+  test.skip(process.env.E2E_DATABASE_PROFILE!=='scale-500k-candidate')
+  await page.setViewportSize({width:900,height:800})
+  const { withE2eDatabase } = await import('../database')
+  const [scope] = await withE2eDatabase(async db=>(await db.query(`select project_title,subtitle_code from weld_joints where joint=$1`,['F000000000001'])).rows)
+  const params = new URLSearchParams({project:scope.project_title,subtitle:scope.subtitle_code,
+    period:'custom',from:'2026-08-01',to:'2026-09-20',scale:'day'})
+  const reports: { tab:string; region:string; width:number; range:number; left:number; rightmost:string; text?:string }[] = []
+  await audit(page,info,async (_measure,probe)=>{
+    for (const [tab,label] of [['general','Динамика сварки'],['lnk','Динамика заявок и заключений ЛНК'],
+      ['psto','Динамика заявок и заключений ПСТО'],['welders','Динамика сварщика']]) {
+      await page.goto(`/statistics?${params}&tab=${tab}`)
+      await statisticsReady(page)
+      let region = label
+      if (tab==='welders') {
+        const stamp = page.getByRole('button',{name:/^Подробности сварщика Q(?:900|00\d)$/}).first()
+        await visible(stamp)
+        const code = (await stamp.getAttribute('aria-label'))!.replace('Подробности сварщика ','')
+        region = 'Динамика сварщика '+code+' по дням'
+        await stamp.click()
+      }
+      const chart = page.getByRole('region',{name:region,exact:true})
+      await visible(chart)
+      await chart.scrollIntoViewIfNeeded()
+      await expect.poll(()=>chart.evaluate(el=>Math.abs(el.scrollWidth-el.clientWidth-el.scrollLeft))).toBeLessThanOrEqual(1)
+      const state = await chart.evaluate(el=>({width:el.clientWidth,range:el.scrollWidth-el.clientWidth,left:el.scrollLeft,
+        rightmost:el.lastElementChild?.lastElementChild?.textContent?.trim() ?? '',text:el.textContent?.trim().slice(-110)}))
+      expect(state.width).toBeGreaterThan(0)
+      expect(state.text).toBeTruthy()
+      reports.push({tab,region,...state})
+      if (state.range>1) await probe.scroll('timeline:wheel:'+tab,chart,true)
+      if (tab==='general') {
+        await expect(chart.getByRole('button').last()).toContainText('20.09')
+        // Choose an earlier day and inspect its contents without losing the reading position.
+        await chart.evaluate(el=>{el.scrollLeft=0})
+        const day = chart.getByRole('button').first()
+        await day.click()
+        await expect(day).toHaveAttribute('aria-pressed','true')
+        expect(await chart.evaluate(el=>el.scrollLeft)).toBe(0)
+      } else if (tab==='welders') {
+        await expect(chart.getByRole('button').last()).toContainText('20.08')
+      }
+    }
+    expect(reports.find(r=>r.tab==='general')!.range).toBeGreaterThan(100)
+    expect(reports.find(r=>r.tab==='welders')!.range).toBeGreaterThan(100)
+    await writeFile(info.outputPath('timeline-position.json'),JSON.stringify(reports,null,2))
+  })
+})
+
+test('wide statistics cards: open full matching joints and return to the same metric',async({page},info)=>{
+  const profile=process.env.E2E_DATABASE_PROFILE ?? ''
+  const edition=process.env.AUDIT_SCALE_WIDE_EDITION ?? ''
+  test.skip(!['candidate','previous','reference'].includes(edition) || !['scale-500k-'+edition,'scale-500k-cold'].includes(profile))
+  const {createHash}=await import('node:crypto')
+  const {withE2eDatabase}=await import('../database')
+  const {expected,chain}=await withE2eDatabase(async db=>{
+    const chain=(await db.query(`select id,joint,rk_result from weld_joints
+      where line='AGS-L-00002' order by id limit 8`)).rows
+    // The original was cut out. Each of the two new coil ends has one successful repair.
+    const suffixes=['','R1','R1W1','R1W2','Y1','Y1R1','Y2','Y2R1']
+    expect(chain.map(row=>row.joint)).toEqual(suffixes.map(suffix=>chain[0].joint+suffix))
+    expect(chain.map(row=>row.rk_result)).toEqual(['ремонт','вырез','вырез','вырез','ремонт','годен','ремонт','годен'])
+    const superseded=chain.filter((_,index)=>index!==5 && index!==7).map(row=>row.id as number)
+    const expected=(await db.query(`select scope, count(*)::int count,
+    md5(string_agg(id::text,',' order by id)) digest, min(id) first,max(id) last
+    from (select j.id, 'lines' scope from weld_joints j where j.weld_date is not null and j.id<>all($1::int[])
+      union all select j.id,'welders' from weld_joints j where j.weld_date is not null and j.joint like 'F%'
+        and coalesce(nullif(trim(j.stamp_1_k_fact),''),nullif(trim(j.stamp_1_z_fact),'')) is not null) ids group by scope`,[superseded])).rows
+    for (const row of expected) {
+      const filter=row.scope==='lines' ? 'id<>all($1::int[])'
+        : "joint like 'F%' and coalesce(nullif(trim(stamp_1_k_fact),''),nullif(trim(stamp_1_z_fact),'')) is not null"
+      const first=await db.query(`select id,joint from weld_joints where weld_date is not null and ${filter}
+        order by created_at desc nulls last,weld_date desc nulls last,line,joint limit 10`,row.scope==='lines' ? [superseded] : [])
+      row.firstRows=first.rows
+    }
+    return {expected,chain}
+  })
+  await writeFile(info.outputPath('wide-chain.json'),JSON.stringify(chain))
+  const tabs=[
+    {label:'Сварщики',action:'Открыть стыки сварщиков в журнале',key:'welders-all',scope:'welders'},
+    {label:'Полинейная сводка',action:'Открыть выполненные стыки',key:'lines-welded',scope:'lines'},
+  ]
+  await audit(page,info,async measure=>{
+    const failedScopes:string[]=[]
+    for(const tab of tabs) {
+      const expectedScope=expected.find(row=>row.scope===tab.scope)!
+      expect(expectedScope.count).toBeGreaterThanOrEqual(tab.scope==='lines'?499994:400000)
+      for(let n=0;n<repeats;n++) {
+        await page.goto('/statistics')
+        await button(page,'Настройки отчета').click()
+        await button(page.getByRole('main'),tab.label).click()
+        if(tab.scope==='welders') {
+          const period=page.getByRole('combobox',{name:'Период отчета'})
+          if(await period.inputValue()!=='all') await period.selectOption('all')
+        }
+        await statisticsReady(page)
+        const action=page.getByTitle(tab.action,{exact:true})
+        const card=await action.innerText()
+        await appendFile(info.outputPath('wide-statistics-entry.ndjson'),JSON.stringify({tab:tab.key,n,at:Date.now(),card,...expectedScope})+'\n')
+        const requests:import('@playwright/test').Request[]=[]
+        const capture=(r:import('@playwright/test').Request)=>{
+          if(r.url().includes('/_serverFn/') && /^readJournalGrid(?:Blocks)?_/.test(rpcName(r.url()))) requests.push(r)
+        }
+        const retry=button(page,'Повторить загрузку строк')
+        const failMessage='Не удалось обновить строки'
+        let errorShown=false
+        page.on('request',capture)
+        try {
+          await measure('wide-statistics:'+tab.scope+':open:'+n,async()=>{
+            await action.click()
+            await expect(page).toHaveURL(url=>url.pathname==='/journal',{timeout:120_000})
+            await visible(gridRow(page).or(retry))
+            if(await retry.isVisible()) {
+              await expect(page.getByText(failMessage,{exact:false}).first()).toBeVisible()
+              errorShown=true
+              throw new Error(failMessage)
+            }
+            await expect(page.locator('[data-welding-journal-grid] .journal-loaded-count')).toHaveText('Найдено: '+expectedScope.count,{timeout:90_000})
+          },{selector:'[data-welding-journal-grid]:has(.journal-grid-frame[aria-busy=false] .ag-row[row-id]) .journal-loaded-count',text:'Найдено: '+expectedScope.count})
+        } catch(error) {
+          if(!errorShown || edition==='candidate' || !(error instanceof Error) || error.message!==failMessage) throw error
+        } finally {page.off('request',capture)}
+        const checkedRequest=(requests:import('@playwright/test').Request[])=>{
+          for(const request of requests) {
+            const body=request.postData()
+            if(!body)continue
+            const {data}=deserializeRpcPayload(body) as {data:{columnFilters?:Record<string,string>;report?:string}}
+            const serialized=data.columnFilters?.__rowIdList
+            if(data.report!=='weldingJournal'||!serialized) continue
+            const {rowIds}=JSON.parse(serialized) as {rowIds:number[]}
+            const digest=createHash('md5').update(rowIds.join(',')).digest('hex')
+            expect(rowIds.length).toBe(expectedScope.count)
+            expect(digest).toBe(expectedScope.digest)
+            expect([rowIds[0],rowIds.at(-1)]).toEqual([expectedScope.first,expectedScope.last])
+            return request
+          }
+          throw new Error('No journal request carrying the independently checked complete selection')
+        }
+        const firstRequest=checkedRequest(requests)
+        if(errorShown) {
+          const outcome=async(request:import('@playwright/test').Request,attempt:string)=>{
+            const response=await request.response()
+            const finished=response?await response.finished():null
+            const raw=response?await response.body():null
+            const decoded=raw&&response?await deserializeRpcHttpResponse(new Response(Uint8Array.from(raw),{headers:response.headers()})):null
+            const error=decoded instanceof Error?decoded:(decoded as {error?:Error;result?:{error?:Error}}|null)?.error ??
+              (decoded as {result?:{error?:Error}}|null)?.result?.error
+            const message=String(error?.message ?? error ?? '').replace(/\b\d+(?:,\s*\d+){3,}/g,'[IDs]').slice(0,320)
+            await appendFile(info.outputPath('wide-statistics-errors.ndjson'),JSON.stringify({
+              tab:tab.key,attempt,at:Date.now(),ui:await retry.isVisible()?failMessage:'строки получены',
+              count:expectedScope.count,digest:expectedScope.digest,requestBytes:request.postDataBuffer()?.length,
+              status:response?.status(),bodyBytes:raw?.length,transport:request.failure()?.errorText ?? finished?.message,
+              rpcKeys:decoded&&typeof decoded==='object'?Object.keys(decoded):[],errorName:error?.name,message,
+            })+'\n')
+          }
+          await outcome(firstRequest,'open')
+          const [again]=await Promise.all([page.waitForRequest(r=>r.url().includes('/_serverFn/') &&
+            /^readJournalGrid(?:Blocks)?_/.test(rpcName(r.url()))),retry.click()])
+          checkedRequest([again])
+          await (await again.response())?.finished()
+          await visible(gridRow(page).or(retry))
+          await outcome(again,'retry')
+          failedScopes.push(tab.key)
+          if(await retry.isVisible()) break
+        }
+        const firstCells=page.locator('.journal-grid-frame[aria-busy=false] .ag-row[row-id] [col-id=joint] button')
+        await expect(firstCells.nth(9)).toBeVisible()
+        const firstRows=await firstCells.evaluateAll(buttons=>buttons.map(button=>{
+          const row=button.closest('.ag-row')!
+          return {index:Number(row.getAttribute('row-index')),id:Number(row.getAttribute('row-id')),joint:button.textContent?.trim()}
+        }).sort((a,b)=>a.index-b.index).slice(0,10).map(({id,joint})=>({id,joint})))
+        expect(firstRows).toEqual(expectedScope.firstRows)
+        const visibleFirstJoint=firstRows[0].joint
+        if(edition==='candidate') {
+          await measure('wide-statistics:'+tab.scope+':back:'+n,async()=>{
+            await page.goBack()
+            await expect(page).toHaveURL(url=>url.pathname==='/statistics'&&url.searchParams.get('metric')===tab.key,{timeout:120_000})
+            await visible(page.getByTestId('statistics-linked-metric').filter({hasText:'стыков: '+expectedScope.count}))
+            await expect(action).toHaveText(card,{useInnerText:true})
+          },{selector:'[data-testid=statistics-linked-metric]',text:'стыков: '+expectedScope.count,contains:true,historyTraversal:true})
+        }
+        await appendFile(info.outputPath('wide-statistics-cards.ndjson'),JSON.stringify({tab:tab.key,n,card,visibleFirstJoint,...expectedScope})+'\n')
+      }
+    }
+    expect(failedScopes,'Journal failed to render after the actual statistics-card click').toEqual([])
+  })
 })

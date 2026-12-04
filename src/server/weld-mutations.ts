@@ -497,6 +497,7 @@ export async function updateWeldJointRecord(data: WeldPayload, allowSystemJointN
     if (chainActuality || preHeatTreatment) return (await loadPreviousWeldRows(tx, [{ id }])).get(id)!
     return {
       ...updated,
+      ...(journalFieldsOnly ? { journalDisplayFromVersion: data.expectedVersion } : {}),
       preHeatTreatmentControls: record.preHeatTreatmentControls ?? [],
       pstoRepeatCycles: record.pstoRepeatCycles ?? [],
       duplicateControls: record.duplicateControls ?? [],

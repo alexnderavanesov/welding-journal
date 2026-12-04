@@ -106,29 +106,32 @@ export function LineSchemeDialog({ line, session, initialRevisionId, onManageFil
   })
   const loadedJoints = useMemo(() => [...new Map((listQuery.data?.pages ?? []).flatMap(part => part.rows).map(row => [row.key, row])).values()], [listQuery.data])
   const loadMoreJoints = useCallback(() => { void (listQuery.isFetchNextPageError || !listQuery.error ? listQuery.fetchNextPage() : listQuery.refetch()) }, [listQuery.fetchNextPage, listQuery.refetch, listQuery.error, listQuery.isFetchNextPageError])
+  const savedPoints = pointsQuery.data?.points, savedAnnotations = pointsQuery.data?.annotations, savedDimensions = pointsQuery.data?.dimensions
   const visiblePoints = useMemo(() => {
-    const points = new Map((pointsQuery.data?.points ?? []).filter(point => !removed.has(point.id)).map(point => [point.id, point]))
+    if (savedPoints && !removed.size && !draft.size && !pointsQuery.error) return savedPoints
+    const points = new Map((savedPoints ?? []).filter(point => !removed.has(point.id)).map(point => [point.id, point]))
     for (const { point } of draft.values()) {
       const fresh = points.get(point.id)?.joint
       if (point.page === page) points.set(point.id, fresh ? { ...point, joint: fresh } : point); else points.delete(point.id)
     }
     return [...points.values()].map(point => pointsQuery.error && !draft.get(point.id)?.added ? { ...point, joint: { ...point.joint, color: 'error' as const, reason: 'Не удалось обновить состояние. Повторите получение состояний.' } } : point)
-  }, [pointsQuery.data, pointsQuery.error, removed, draft, page])
+  }, [savedPoints, pointsQuery.error, removed, draft, page])
   const visibleAnnotations = useMemo(() => {
-    const result = new Map((pointsQuery.data?.annotations ?? []).filter(a => !removedAnnotations.has(a.id)).map(a => [a.id, a]))
+    if (savedAnnotations && !removedAnnotations.size && !annotationDraft.size) return savedAnnotations
+    const result = new Map((savedAnnotations ?? []).filter(a => !removedAnnotations.has(a.id)).map(a => [a.id, a]))
     for (const a of annotationDraft.values()) { result.delete(a.id); if (a.page === page) result.set(a.id, a) }
     return [...result.values()]
-  }, [pointsQuery.data, annotationDraft, removedAnnotations, page])
+  }, [savedAnnotations, annotationDraft, removedAnnotations, page])
   const symbolAnnotations = useMemo(() => visibleAnnotations.filter(a => a.shape !== 'text'), [visibleAnnotations])
   const textAnnotations = useMemo(() => visibleAnnotations.filter(a => a.shape === 'text'), [visibleAnnotations])
   const drawingAnnotations = useMemo(() => visibleAnnotations.filter(a => a.shape === 'text' ? textsVisible : annotationsVisible), [visibleAnnotations, textsVisible, annotationsVisible])
   const anchors = useMemo(() => schemeAnchors(visiblePoints, visibleAnnotations), [visiblePoints, visibleAnnotations])
   const visibleDimensions = useMemo(() => {
-    const result = new Map((pointsQuery.data?.dimensions ?? []).filter(item => !removedDimensions.has(item.id)).map(item => [item.id, item]))
+    const result = new Map((savedDimensions ?? []).filter(item => !removedDimensions.has(item.id)).map(item => [item.id, item]))
     for (const item of dimensionDraft.values()) if (item.page === page) result.set(item.id, item)
     const ids = new Set(anchors.map(a => a.key))
     return [...result.values()].filter(item => schemeDimensionEnds(item).every(id => ids.has(id)))
-  }, [pointsQuery.data, dimensionDraft, removedDimensions, anchors, page])
+  }, [savedDimensions, dimensionDraft, removedDimensions, anchors, page])
   const displayedDimensions = useMemo(() => dimensionEditor && !visibleDimensions.some(d => d.id === dimensionEditor.id)
     ? [...visibleDimensions, dimensionEditor] : visibleDimensions, [visibleDimensions, dimensionEditor])
   const drawingDimensions = useMemo(() => {
@@ -307,7 +310,11 @@ export function LineSchemeDialog({ line, session, initialRevisionId, onManageFil
             if (point.page === key[3]) { const physicalId = ids.get(point.id) ?? point.physicalId; points.set(point.id, { ...point, physicalId, joint: { ...fresh, physicalId, key: `p:${physicalId}` } }) }
           }
           const dimensions = new Map(old.dimensions.filter(item => !removedDimensions.has(item.id) && ![item.fromPointId, item.toPointId].some(id => id && removed.has(id)) && ![item.fromAnnotationId, item.toAnnotationId].some(id => id && removedAnnotations.has(id))).map(item => [item.id, item]))
-          for (const item of dimensionDraft.values()) { dimensions.delete(item.id); if (item.page === key[3]) dimensions.set(item.id, item) }
+          // Keep the server's order when replacing a dimension on the same sheet.
+          for (const item of dimensionDraft.values()) {
+            if (item.page === key[3]) dimensions.set(item.id, item)
+            else dimensions.delete(item.id)
+          }
           const annotations = new Map(old.annotations.filter(a => !removedAnnotations.has(a.id)).map(a => [a.id, a]))
           for (const a of annotationDraft.values()) { annotations.delete(a.id); if (a.page === key[3]) annotations.set(a.id, a) }
           client.setQueryData(key, { ...old, annotations: [...annotations.values()], points: [...points.values()], dimensions: [...dimensions.values()], version: result.revisionVersion })

@@ -36,7 +36,6 @@ type CreateReportHeaderActionsPropsOptions = {
   onEditSelectedPstoResults: () => void
   editSelectedPstoResultsDisabled: boolean
   onOpenPstoResultRegistry: () => void
-  pstoResultRegistryDisabled: boolean
   onCreateTvmtRequest: () => void
   createTvmtRequestDisabled: boolean
   onAddTvmtResult: () => void
@@ -107,7 +106,6 @@ export function createReportHeaderActionsProps({
   onEditSelectedPstoResults,
   editSelectedPstoResultsDisabled,
   onOpenPstoResultRegistry,
-  pstoResultRegistryDisabled,
   onCreateTvmtRequest,
   createTvmtRequestDisabled,
   onAddTvmtResult,
@@ -177,7 +175,6 @@ export function createReportHeaderActionsProps({
     onEditSelectedPstoResults,
     editSelectedPstoResultsDisabled,
     onOpenPstoResultRegistry,
-    pstoResultRegistryDisabled,
     onCreateTvmtRequest,
     createTvmtRequestDisabled,
     onAddTvmtResult,

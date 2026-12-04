@@ -34,13 +34,6 @@ export function getPstoWorkflowRowsRequest(
   state: PstoWorkflowModalState,
 ): PstoWorkflowRowsRequest | null {
   if (state.shouldLoadFullWeldRows) return null
-  if (state.isPstoRequestModalOpen) {
-    return candidateRequest(
-      'requestCandidates',
-      state.requestCandidateRowIds,
-      state.requestCandidateSearch,
-    )
-  }
   if (state.isPstoRequestManagerOpen) {
     return state.managedRequestName.trim()
       ? {
@@ -50,6 +43,13 @@ export function getPstoWorkflowRowsRequest(
           requestDate: state.managedRequestDate,
         }
       : null
+  }
+  if (state.isPstoRequestModalOpen) {
+    return candidateRequest(
+      'requestCandidates',
+      state.requestCandidateRowIds,
+      state.requestCandidateSearch,
+    )
   }
   if (state.isPstoResultModalOpen) {
     return candidateRequest(

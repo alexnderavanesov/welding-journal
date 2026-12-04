@@ -249,10 +249,10 @@ export async function loadLineProgramPage(data: ProgramSectionRequest & { page: 
   return getOrComputeDerivedCalculation(buildDerivedCalculationCacheKey('line-program-page:v4', data),
     async () => {
       const { cacheEntries, ...result } = await requireDb().transaction(async db => {
-        const revision = await readProgramSnapshotRevision(db)
+        const { revision, floor } = await readProgramSnapshotRevision(db)
         const lines = await findSectionLines(db, data)
         const page = Math.min(data.page, Math.max(0, Math.ceil(lines.length / 30) - 1))
-        const loaded = await loadCachedLineProgramOverviews(db, lines.slice(page * 30, (page + 1) * 30), revision)
+        const loaded = await loadCachedLineProgramOverviews(db, lines.slice(page * 30, (page + 1) * 30), revision, floor)
         return { ...loaded, total: lines.length, page, revision }
       }, { isolationLevel: 'repeatable read', accessMode: 'read only' })
       await writeLineProgramOverviewCache(result.revision, cacheEntries)
@@ -268,8 +268,8 @@ export async function loadLineProgramSection(data: ProgramSectionRequest) {
     buildDerivedCalculationCacheKey('line-program-section:v5', data),
     async () => {
       const { cacheEntries, ...result } = await requireDb().transaction(async db => {
-        const revision = await readProgramSnapshotRevision(db)
-        const loaded = await loadCachedLineProgramOverviews(db, await findSectionLines(db, data), revision)
+        const { revision, floor } = await readProgramSnapshotRevision(db)
+        const loaded = await loadCachedLineProgramOverviews(db, await findSectionLines(db, data), revision, floor)
         return { ...loaded, revision }
       }, { isolationLevel: 'repeatable read', accessMode: 'read only' })
       await writeLineProgramOverviewCache(result.revision, cacheEntries)
@@ -281,9 +281,9 @@ export async function loadLineProgramSection(data: ProgramSectionRequest) {
 /** Readonly display path only. Save/approve and exported reports deliberately
  * keep using the uncached complete-line calculation for their own snapshot. */
 async function loadCachedLineProgramOverviews(
-  db: Pick<SystemDocumentSequenceTransaction, 'select'>, lines: LineProgramRecord[], revision: number,
+  db: Pick<SystemDocumentSequenceTransaction, 'select'>, lines: LineProgramRecord[], revision: number, floor: number,
 ) {
-  const cached = await readLineProgramOverviewCache(db, revision, lines)
+  const cached = await readLineProgramOverviewCache(db, revision, lines, floor)
   const computed = await loadLineProgramOverviews(db, lines.filter(line => !cached.has(line.id)))
   const byId = new Map(computed.map(line => [line.id, line]))
   const cacheEntries: CachedLineProgramOverview[] = computed.map(line => ({
@@ -303,9 +303,13 @@ async function loadCachedLineProgramOverviews(
 // Read inside the same repeatable-read transaction as the facts, not from the
 // earlier cache lookup. A late full summary must not replace a newer page.
 async function readProgramSnapshotRevision(db: Pick<SystemDocumentSequenceTransaction, 'select'>) {
-  const [state] = await db.select({ revision: derivedCalculationState.sourceRevision }).from(derivedCalculationState).where(eq(derivedCalculationState.id, 1))
+  const [state] = await db.select({
+    revision: derivedCalculationState.sourceRevision,
+    tracked: derivedCalculationState.lineOverviewTrackedRevision,
+    floor: derivedCalculationState.lineOverviewFloor,
+  }).from(derivedCalculationState).where(eq(derivedCalculationState.id, 1))
   if (!state) throw new Error('Не удалось определить версию расчёта. Повторите загрузку.')
-  return state.revision
+  return { revision: state.revision, floor: state.revision === state.tracked ? state.floor : state.revision }
 }
 
 /** One preview request, batched identities; never initializes or changes a program. */

@@ -146,7 +146,7 @@ function ReportGrid(props: WeldReportGridProps) {
     if (grid.getColumn(GROUP_LABEL_COLUMN)?.isVisible() !== fallback) grid.setColumnsVisible([GROUP_LABEL_COLUMN], fallback)
     setGroupAnchor(fields.find(column => column.getColId() === 'line')?.getColId() ?? fields[0]?.getColId() ?? GROUP_LABEL_COLUMN)
   }, [])
-  const serverGrid = useJournalServerGrid({ source: props.journalServer, api, selected: selectedRowIds, onSelect: ids => {
+  const serverGrid = useJournalServerGrid({ source: props.journalServer, api, showSavedJournalRowRef: props.showSavedJournalRowRef, selected: selectedRowIds, onSelect: ids => {
     props.onSelectedRowIdsChange?.(ids)
     return report === 'weldingJournal' || ids.size <= WORKFLOW_SELECTION_LIMIT
   },
@@ -722,6 +722,9 @@ function ReportGrid(props: WeldReportGridProps) {
           onGridPreDestroyed={event => groupSession.capture(event.api)}
           postProcessPopup={positionGridPopup}
           rowModelType="serverSide"
+          // The document owns vertical scrolling. Keep AG's mirrored scrollbar
+          // gutter stable when the last row comes into view beneath the heading.
+          alwaysShowVerticalScroll
           cacheBlockSize={100} maxBlocksInCache={5} maxConcurrentDatasourceRequests={2} blockLoadDebounceMillis={0} purgeClosedRowNodes
           serverSideSortAllLevels suppressServerSideFullWidthLoadingRow
           ssrmExpandAllAffectsAllRows

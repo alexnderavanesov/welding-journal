@@ -39,6 +39,34 @@ it('verifies an empty exact target and only drops the database this run created'
   expect(query.mock.calls[5][0]).toBe('drop database welding_tracker_e2e with (force)')
 })
 
+it.each(['AUDIT_MIXED_LOAD', 'MULTIUSER_SCALE'])('passes the fresh database identity to %s workers before their writes', async flag => {
+  vi.stubEnv(flag, '1')
+  vi.stubEnv('E2E_EXPECTED_DB_OID', undefined)
+  const name = 'welding_tracker_e2e'
+  query.mockResolvedValueOnce({ rows: [] })
+    .mockResolvedValueOnce({ rows: [] })
+    .mockResolvedValueOnce({ rows: [{ oid: 43 }] })
+    .mockResolvedValueOnce({ rows: [{ name, oid: 43 }] })
+    .mockResolvedValueOnce({ rows: [{ name, tables: 0 }] })
+  const owner = await import('../../e2e/database')
+  await owner.createE2eDatabase()
+  expect(process.env.E2E_EXPECTED_DB_OID).toBe('43')
+
+  vi.resetModules()
+  const worker = await import('../../e2e/database')
+  const write = vi.fn()
+  query.mockResolvedValueOnce({ rows: [{ name, oid: 44 }] })
+  await expect(worker.withE2eDatabase(write)).rejects.toThrow('Fixture connection does not match')
+  expect(write).not.toHaveBeenCalled()
+  query.mockResolvedValueOnce({ rows: [{ name, oid: 43 }] })
+  await worker.withE2eDatabase(write)
+  expect(write).toHaveBeenCalledOnce()
+
+  query.mockResolvedValueOnce({ rows: [{ oid: 43 }] }).mockResolvedValueOnce({ rows: [] })
+  await owner.dropE2eDatabase()
+  expect(process.env.E2E_EXPECTED_DB_OID).toBeUndefined()
+})
+
 it('does not drop a different database that replaced the owned target', async () => {
   query.mockResolvedValueOnce({ rows: [] })
     .mockResolvedValueOnce({ rows: [] })

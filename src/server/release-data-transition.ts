@@ -1,7 +1,7 @@
 import { simplifyStoredStampTemplates } from './welder-stamp-template-transition'
 import { eq, sql } from 'drizzle-orm'
 import { appSettings } from '@/db/schema'
-import { DATA_RELEASE_KEY, DATA_RELEASE_VALUE, REQUIRED_SCHEMA_TIME, isCompletedTransition } from '@/lib/release-contract'
+import { DATA_RELEASE_KEY, DATA_RELEASE_VALUE, REQUIRED_SCHEMA_TIME, getPreparedReleaseMigration, isCompletedTransition } from '@/lib/release-contract'
 import { backfillAcceptedWarningObjects } from './accepted-warning-backfill'
 import { LINE_PROGRAM_TRANSITION_KEY, transitionLinePrograms } from './line-program-transition'
 import { initializePstoLinePrograms } from './psto-program-transition'
@@ -23,13 +23,25 @@ export async function prepareReleaseData(tx: SystemDocumentSequenceTransaction) 
   if (transitionMarker && !isCompletedTransition(transitionMarker.value)) {
     throw new Error('Прежний переход восстановлен или имеет неизвестное состояние. Выпуск остановлен; требуется разбор, а не повторная очистка.')
   }
-  if (marker?.value === DATA_RELEASE_VALUE) {
-    if (!transitionMarker) throw new Error('Нет подтверждения перехода программы линий. Выпуск остановлен.')
-    const preHeatTreatment = await initializePreHeatTreatmentMode(tx)
-    await initializeSystemDocumentIndexesInTransaction(tx)
-    const documentIdentities = await prepareSystemDocumentIdentityMetadata(tx)
-    return { skipped: true, preHeatTreatment, systemDocumentIndexesPrepared: true, documentIdentities }
+  if (marker && !transitionMarker) throw new Error('Нет подтверждения перехода программы линий. Выпуск остановлен.')
+  // The marker was committed atomically with line programs and warning owners
+  // from 0043, and with the initial PSTO line decision from 0050.
+  const preparedMigration = marker ? getPreparedReleaseMigration(marker.value) : null
+  const legacy = preparedMigration === null ? await prepareLegacyLinePrograms(tx) : {}
+  const pstoPrograms = preparedMigration === null || preparedMigration < 50 ? await initializePstoLinePrograms(tx) : undefined
+  const skipped = marker?.value === DATA_RELEASE_VALUE
+  const preHeatTreatment = await initializePreHeatTreatmentMode(tx)
+  const stampTemplates = skipped ? undefined : await simplifyStoredStampTemplates(tx)
+  await initializeSystemDocumentIndexesInTransaction(tx)
+  const documentIdentities = await prepareSystemDocumentIdentityMetadata(tx)
+  if (!skipped) {
+    await tx.insert(appSettings).values({ key: DATA_RELEASE_KEY, value: DATA_RELEASE_VALUE })
+      .onConflictDoUpdate({ target: appSettings.key, set: { value: DATA_RELEASE_VALUE, updatedAt: new Date() } })
   }
+  return { skipped, ...legacy, pstoPrograms, preHeatTreatment, stampTemplates, systemDocumentIndexesPrepared: true, documentIdentities }
+}
+
+async function prepareLegacyLinePrograms(tx: SystemDocumentSequenceTransaction) {
   // No application writes are allowed during release. Locks also prevent a
   // late legacy warning/stamp update racing the owner conversion.
   await tx.execute(sql`lock table dispatcher_accepted_warnings, welder_stamps in share row exclusive mode`)
@@ -39,15 +51,5 @@ export async function prepareReleaseData(tx: SystemDocumentSequenceTransaction) 
     `Неоднозначные принятые исключения: ${preview.unresolved.length}. Оба перехода отменены; рабочие разделы остаются закрыты. Первые ключи: ${JSON.stringify(preview.unresolved.slice(0, 50))}`,
   )
   const warnings = await backfillAcceptedWarningObjects(tx, true)
-  const pstoPrograms = await initializePstoLinePrograms(tx)
-  const preHeatTreatment = await initializePreHeatTreatmentMode(tx)
-  const stampTemplates = await simplifyStoredStampTemplates(tx)
-  // Operator preparation already runs during the release write pause. A cold
-  // legacy index belongs here, before users resume, not in their first save.
-  // The existing version markers make subsequent preparation idempotent.
-  await initializeSystemDocumentIndexesInTransaction(tx)
-  const documentIdentities = await prepareSystemDocumentIdentityMetadata(tx)
-  await tx.insert(appSettings).values({ key: DATA_RELEASE_KEY, value: DATA_RELEASE_VALUE })
-    .onConflictDoUpdate({ target: appSettings.key, set: { value: DATA_RELEASE_VALUE, updatedAt: new Date() } })
-  return { skipped: false, transition, warnings, pstoPrograms, preHeatTreatment, stampTemplates, systemDocumentIndexesPrepared: true, documentIdentities }
+  return { transition, warnings }
 }

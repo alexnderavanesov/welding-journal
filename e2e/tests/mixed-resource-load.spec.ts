@@ -1,6 +1,7 @@
 import { setTimeout as pause } from 'node:timers/promises'
 import { expect, test, type Page, type Request } from '@playwright/test'
-import { withE2eDatabase } from '../database'
+import { E2E_DATABASE_NAME, withE2eDatabase } from '../database'
+import { assertMixedDatabase, seedMixedDocumentProfile, verifyMixedDocumentProfile, type MixedDocumentProfile } from '../mixed-document-profile'
 import { observeMixedClient, sampleMixedResources } from '../mixed-resource-telemetry'
 import { auditSqlCount } from '../audit-sql'
 import { deserializeRpcPayload, rpcName } from '../rpc'
@@ -36,7 +37,8 @@ async function createWelder(page: Page) {
 
 async function seed() {
   const names = Array.from({ length: 200 }, (_, i) => buildCurrentSystemDocumentName({ type: 'lnkRequest', title: '', date: '2026-09-02' }, [], REQUEST_CONCLUSION_DEFAULT_SETTINGS, i + 1))
-  await withE2eDatabase(async db => {
+  const fixtureOid = await withE2eDatabase(async db => {
+    const oid = await assertMixedDatabase(db)
     expect((await db.query('select count(*)::int n from weld_joints')).rows[0].n).toBe(1)
     await db.query(`insert into app_settings(key,value) values ('request-conclusion',$1) on conflict(key) do update set value=excluded.value`,
       [JSON.stringify({ ...REQUEST_CONCLUSION_DEFAULT_SETTINGS, splitModes: { ...REQUEST_CONCLUSION_DEFAULT_SETTINGS.splitModes, lnkRequest: 'line' } })])
@@ -59,18 +61,24 @@ async function seed() {
         case when n between 10001 and 10003 then 'MIX ТК 2' when n%40=0 then null else 'MIX ТК 1' end
       from generate_series(1,200000) n join line_programs p on p.project_title=$1 and p.line='MIX-L'||lpad(((n-1)/200+1)::text,4,'0')`, [project, names])
     await db.query('analyze weld_joints')
+    return oid
   })
   // SQL fixture insertion bypasses the save workflow. Index only the 400
   // document-bearing rows; dispatcher cold rebuild must run in the container.
-  const [{ requireDb }, { weldJoints }, { and, eq, isNotNull }, { syncSystemDocumentsForWeldChangesInTransaction }] = await Promise.all([
+  const [{ requireDb }, { weldJoints }, { and, eq, isNotNull, sql }, { syncSystemDocumentsForWeldChangesInTransaction }] = await Promise.all([
     import('../../src/db'), import('../../src/db/schema'), import('drizzle-orm'), import('../../src/server/system-document-index'),
   ])
   await requireDb().transaction(async tx => {
+    const target = await tx.execute(sql`select current_database() as name, oid from pg_database where datname=current_database()`)
+    expect(target.rows[0]).toEqual({ name: E2E_DATABASE_NAME, oid: fixtureOid })
     const rows = await tx.select().from(weldJoints).where(and(eq(weldJoints.projectTitle, project), isNotNull(weldJoints.vikRequest)))
     expect(rows).toHaveLength(400)
     await syncSystemDocumentsForWeldChangesInTransaction(tx, rows, new Map())
   })
-  await withE2eDatabase(db => db.query("update dispatcher_task_index_state set source_revision=source_revision+1,full_rebuild=true,dirty_scopes='[]'"))
+  await withE2eDatabase(async db => {
+    expect(await assertMixedDatabase(db)).toBe(fixtureOid)
+    await db.query("update dispatcher_task_index_state set source_revision=source_revision+1,full_rebuild=true,dirty_scopes='[]'")
+  })
 }
 
 const preservedFacts = () => withE2eDatabase(async db => (await db.query(`select count(*)::int n,
@@ -142,6 +150,7 @@ test('200k, five browser clients, mixed reads/writes/import/documents under expl
   const timings: Array<{ role: string; round: number; milliseconds: number }> = []
   let imports = 0, saves = 0, reportRetries = 0, registryRetries = 0, failureInjected = false
   let coldBaseline: Awaited<ReturnType<typeof coldFacts>> | undefined, steadyStarted = false
+  let documentProfile: MixedDocumentProfile | undefined
   let untouchedBaseline: Awaited<ReturnType<typeof preservedFacts>> | undefined
   const waitForDispatcher = async () => {
     const started = performance.now()
@@ -154,6 +163,7 @@ test('200k, five browser clients, mixed reads/writes/import/documents under expl
   try {
     await createWelder(pages[4])
     await seed()
+    documentProfile = await seedMixedDocumentProfile()
     const before = await preservedFacts(), writerBefore = await getWriter()
     untouchedBaseline = before
     expect(before.n).toBe(199599)
@@ -436,6 +446,7 @@ test('200k, five browser clients, mixed reads/writes/import/documents under expl
       expect(after).toEqual(coldBaseline)
       console.log(JSON.stringify({ phase: 'cold facts preserved', afterCrash: resources?.postmortem ?? false, ...after }))
     }
+    if (documentProfile) await verifyMixedDocumentProfile(documentProfile)
     expect(telemetry.flatMap(client => client.errors)).toEqual([])
     if (resources) {
       expect(resources.errors).toEqual([])

@@ -27,6 +27,15 @@ export async function withLineProgramFixture<T>(run: (db: Client) => Promise<T>)
   })
 }
 
+// All unfiltered registry lines participate in the initial "Все линии" selection.
+// Other suites can leave reference lines in the shared isolated database.
+export async function expectedInitialSectionReads() {
+  return withE2eDatabase(async db => {
+    const { rows } = await db.query('select 1 from line_programs offset 30 limit 1')
+    return rows.length
+  })
+}
+
 // A repair with no original joint gives the dispatcher panel a real task.
 export function seedDispatcherPanelTask(project: string) {
   return withLineProgramFixture(db => db.query(`insert into weld_joints(project_title, subtitle_code, line, joint, weld_date)

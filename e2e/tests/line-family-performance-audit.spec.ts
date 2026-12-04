@@ -100,14 +100,14 @@ test('same ten T joints: 50 then 4000 C joints, distinct searches and nested ass
           await expectSectionReady(page, commonCount)
         })
         await probe.measure(`${prefix}:supports-tab`, async () => {
-          const response = waitForRpc(page, 'getLineProgramSection')
+          const response = waitForRpc(page, 'getLineProgramPage')
           await page.getByRole('button', { name: 'Опоры', exact: true }).click()
           expect((await response).ok()).toBe(true)
           await expectSectionReady(page, supportCount)
         })
         for (const [label, search] of [['A', searchA], ['B', searchB]] as const) {
           await probe.measure(`${prefix}:search-${label}-new-key`, async () => {
-            const response = waitForRpc(page, 'getLineProgramSection')
+            const response = waitForRpc(page, 'getLineProgramPage')
             await page.getByLabel('Поиск программы линий', { exact: true }).fill(search)
             expect((await response).ok()).toBe(true)
             await expectSectionReady(page, supportCount)

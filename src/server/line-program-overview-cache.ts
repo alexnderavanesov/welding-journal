@@ -1,5 +1,5 @@
-import { and, eq, inArray } from 'drizzle-orm'
-import { derivedCalculationCache } from '@/db/schema'
+import { and, eq, gte, lte, sql } from 'drizzle-orm'
+import { derivedCalculationCache, lineProgramOverviewRevisions } from '@/db/schema'
 import { getLineProgramIdentityKey, type LineProgramRecord } from '@/lib/line-program'
 import type { LineProgramOverview } from '@/lib/line-program-overview'
 import type { SystemDocumentSequenceTransaction } from './system-document-sequences'
@@ -28,6 +28,7 @@ export async function readLineProgramOverviewCache(
   tx: Pick<SystemDocumentSequenceTransaction, 'select'>,
   sourceRevision: number,
   lines: readonly LineProgramOverviewCacheLine[],
+  floor = sourceRevision,
 ): Promise<Map<number, CachedLineProgramOverview>> {
   const hits = new Map<number, CachedLineProgramOverview>()
   if (!Number.isSafeInteger(sourceRevision) || sourceRevision < 0) return hits
@@ -35,9 +36,14 @@ export async function readLineProgramOverviewCache(
   for (let offset = 0; offset < unique.length; offset += LINE_PROGRAM_OVERVIEW_CACHE_READ_BATCH_SIZE) {
     const batch = unique.slice(offset, offset + LINE_PROGRAM_OVERVIEW_CACHE_READ_BATCH_SIZE)
     const expected = new Map(batch.map(line => [cacheKey(line.id, line.family), line]))
+    const identities = batch.map(getLineProgramIdentityKey)
+    const wanted = sql`unnest(${sql.param([...expected.keys()])}::text[], ${sql.param(identities)}::text[]) as wanted(cache_key, identity_key)`
     const stored = await tx.select({ cacheKey: derivedCalculationCache.cacheKey, payload: derivedCalculationCache.payload })
-      .from(derivedCalculationCache).where(and(eq(derivedCalculationCache.sourceRevision, sourceRevision),
-        inArray(derivedCalculationCache.cacheKey, [...expected.keys()])))
+      .from(derivedCalculationCache)
+      .innerJoin(wanted, eq(derivedCalculationCache.cacheKey, sql`wanted.cache_key`))
+      .leftJoin(lineProgramOverviewRevisions, eq(lineProgramOverviewRevisions.identityKey, sql`wanted.identity_key`))
+      .where(and(lte(derivedCalculationCache.sourceRevision, sourceRevision),
+        gte(derivedCalculationCache.sourceRevision, sql`greatest(${floor}::int, ${lineProgramOverviewRevisions.sourceRevision})`)))
     for (const row of stored) {
       const line = expected.get(row.cacheKey)
       if (!line || utf8ByteLength(row.payload) > MAX_LINE_PROGRAM_OVERVIEW_CACHE_PAYLOAD_BYTES) continue
@@ -53,8 +59,8 @@ export async function readLineProgramOverviewCache(
   return hits
 }
 
-/** Call only after the read transaction has completed. Late calculations are
- * discarded by the state-row revision lock, never promoted by their writer. */
+/** Publish after the read transaction closes. The publisher checks the global
+ * barrier and any intervening changes to these identities under the state lock. */
 export async function writeLineProgramOverviewCache(sourceRevision: number, entries: readonly CachedLineProgramOverview[]): Promise<void> {
   await writeDerivedCalculationCache(sourceRevision, entries.flatMap(entry => {
     if (!isCachedOverview(entry)) return []
@@ -65,7 +71,7 @@ export async function writeLineProgramOverviewCache(sourceRevision: number, entr
     })
     // A cache admission limit, not a feature limit: callers keep the full result.
     return utf8ByteLength(payload) > MAX_LINE_PROGRAM_OVERVIEW_CACHE_PAYLOAD_BYTES
-      ? [] : [{ cacheKey: cacheKey(entry.lineId, entry.family), payload }]
+      ? [] : [{ cacheKey: cacheKey(entry.lineId, entry.family), payload, identityKey: entry.identityKey }]
   }), 'line-overviews')
 }
 

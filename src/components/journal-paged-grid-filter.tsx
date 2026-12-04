@@ -5,6 +5,8 @@ import { useJournalFilter } from './welding-journal-grid-context'
 import { GridFilterValue, GridValueFilterPanel } from './grid-value-filter'
 import { buildWeldColumnFilterOptionsRequestFilters } from '@/lib/dispatcher-task-row-codes'
 import { splitReportQuickSearch } from '@/lib/report-quick-search'
+import { isJournalRevisionError } from '@/lib/journal-read-error'
+import type { JournalRevision } from '@/lib/journal-server-grid'
 import { journalFilterSearchText } from '@/lib/journal-filter-options'
 import { buildWeldColumnValueFilter, normalizeWeldColumnFilterChoiceValues, parseWeldColumnChoiceFilter } from '@/lib/weld-table-filtering'
 import { journalFilterValueLabel } from '@/lib/welding-journal-grid-state'
@@ -32,6 +34,7 @@ export function JournalPagedGridFilter({ column, onModelChange }: CustomFilterDi
   const key = ['weld-column-filter-options', table.report, fieldKey, request, 'paged'] as const
   const settings = { staleTime: 15_000, retry: false, refetchOnWindowFocus: false, refetchOnReconnect: false } as const
   const first = useQuery({ ...settings, queryKey: [...key, 'first'], enabled: visible,
+    retry: (count, error) => count === 0 && isJournalRevisionError(error), retryDelay: 0,
     queryFn: ({ signal }) => readJournalFilterPage({ signal, data: request }) })
   const small = first.data !== undefined && first.data.next === undefined
   useEffect(() => {
@@ -40,13 +43,15 @@ export function JournalPagedGridFilter({ column, onModelChange }: CustomFilterDi
     return () => clearTimeout(timer)
   }, [search, small])
   const remote = !small && (match !== '' || more)
+  const initialPage = { start: 0, revision: undefined as JournalRevision | undefined }
   const pages = useInfiniteQuery({ ...settings, queryKey: [...key, 'matches', match, first.data?.revision],
     enabled: visible && Boolean(first.data) && !small,
-    initialData: match === '' && first.data ? { pages: [first.data], pageParams: [0] } : undefined,
-    initialPageParam: 0,
-    queryFn: ({ signal, pageParam }) => match === '' && pageParam === 0 && first.data ? first.data
-      : readJournalFilterPage({ signal, data: { ...request, match, start: pageParam, revision: first.data?.revision } }),
-    getNextPageParam: last => last.next,
+    initialData: match === '' && first.data ? { pages: [first.data], pageParams: [initialPage] } : undefined,
+    initialPageParam: initialPage,
+    retry: (count, error) => count === 0 && isJournalRevisionError(error), retryDelay: 0,
+    queryFn: ({ signal, pageParam }) => match === '' && pageParam.start === 0 && first.data ? first.data
+      : readJournalFilterPage({ signal, data: { ...request, match, start: pageParam.start, revision: pageParam.revision } }),
+    getNextPageParam: last => last.next === undefined ? undefined : { start: last.next, revision: last.revision },
   })
   const availableOptions = useMemo(() => {
     const values = remote ? pages.data?.pages.flatMap(page => page.options) ?? [] : first.data?.options ?? []
@@ -62,6 +67,21 @@ export function JournalPagedGridFilter({ column, onModelChange }: CustomFilterDi
   const total = small ? options.length : remote ? pages.data?.pages[0]?.total ?? 0 : first.data?.total ?? 0
   const waiting = !small && search !== match
   const stateKey = JSON.stringify([request, filter, search])
+  // An import can expire the root while the operator searches or pages.
+  // Refresh it once for this interaction. The new revision starts a separate
+  // match list, so no page from the previous snapshot can be appended.
+  const recoveredSearch = useRef('')
+  const refetchRoot = first.refetch
+  useEffect(() => {
+    if (!visible || !remote) { recoveredSearch.current = ''; return }
+    if (!isJournalRevisionError(pages.error)) {
+      if (pages.isSuccess && !pages.isFetching) recoveredSearch.current = ''
+      return
+    }
+    if (recoveredSearch.current === stateKey) return
+    recoveredSearch.current = stateKey
+    void refetchRoot()
+  }, [visible, remote, stateKey, pages.error, pages.isSuccess, pages.isFetching, refetchRoot])
   const current = useRef({ stateKey, table, onModelChange }); current.current = { stateKey, table, onModelChange }
   useEffect(() => {
     selectRequest.current?.abort(); selectRequest.current = null; setSelecting(false); setSelectionError(false)
@@ -79,7 +99,7 @@ export function JournalPagedGridFilter({ column, onModelChange }: CustomFilterDi
     const controller = new AbortController(); selectRequest.current = controller
     setSelecting(true); setSelectionError(false)
     try {
-      const result = await selectJournalFilterValues({ signal: controller.signal, data: { ...request, match, revision: first.data?.revision } })
+      const result = await selectJournalFilterValues({ signal: controller.signal, data: { ...request, match, revision: remote ? pages.data?.pages[0]?.revision : first.data?.revision } })
       if (!controller.signal.aborted && current.current.stateKey === stateKey) apply(buildWeldColumnValueFilter(result.values))
     } catch { if (!controller.signal.aborted) setSelectionError(true) }
     finally { if (selectRequest.current === controller) { selectRequest.current = null; setSelecting(false) } }

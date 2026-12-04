@@ -16,11 +16,13 @@ import { resolve, join } from 'node:path'
 import { pathToFileURL } from 'node:url'
 
 const resourceContainer = process.env.AUDIT_RESOURCE_CONTAINER === '1'
+const multiuserScale = process.env.MULTIUSER_SCALE === '1'
 const performanceProfile = process.env.E2E_DATABASE_PROFILE === 'precommit-performance'
 const releaseAccessProfile = process.env.E2E_DATABASE_PROFILE === 'release-access'
 const workflowProfile = process.env.E2E_DATABASE_PROFILE === 'precommit-workflows'
 const fileRestore = process.env.E2E_DATABASE_PROFILE === 'audit-file-restore'
-const scaleVariant = /^scale-500k-(candidate|previous|reference|pilot|cold)$/.exec(process.env.E2E_DATABASE_PROFILE ?? '')?.[1]
+const scaleVariant = /^scale-500k-(candidate|previous|reference|pilot|cold|mixed(?:-(?:candidate|previous|reference|memory-previous))?)$/.exec(process.env.E2E_DATABASE_PROFILE ?? '')?.[1]
+const mixedVariant=scaleVariant?.startsWith('mixed')
 const scaleResource = process.env.AUDIT_SCALE_CONTAINER === '1'
 if (scaleResource) {
   assert.equal(scaleVariant, 'cold')
@@ -46,13 +48,13 @@ if (s3Integration) {
   assert.equal(process.env.LINE_SCHEME_S3_BUCKET, 'welding-journal-schemes-test')
   assert.equal(process.env.LINE_SCHEME_S3_ENDPOINT, 'https://s3.ru-1.storage.selcloud.ru')
 }
-const databaseName = fileRestore ? 'welding_tracker_audit_restore_target_20261008' : scaleVariant ? `welding_tracker_500k_${scaleVariant}_e2e` : s3Restore ? 'welding_tracker_s3_restore_20261111' : s3Integration ? 'welding_tracker_s3_e2e_20261111'
+const databaseName = fileRestore ? 'welding_tracker_audit_restore_target_20261008' : scaleVariant ? `welding_tracker_500k_${scaleVariant.replaceAll('-','_')}_e2e` : s3Restore ? 'welding_tracker_s3_restore_20261111' : s3Integration ? 'welding_tracker_s3_e2e_20261111'
   : performanceProfile ? 'welding_tracker_precommit_perf_e2e'
   : releaseAccessProfile ? 'welding_tracker_release_access_e2e'
   : workflowProfile ? 'welding_tracker_precommit_workflows_e2e' : 'welding_tracker_e2e'
 if (performanceProfile || releaseAccessProfile || workflowProfile) assert.equal(process.env.LINE_SCHEME_STORAGE_DRIVER, 'local')
 assert.equal(process.env.DATABASE_URL, `postgresql://welding:welding@${resourceContainer ? 'host.docker.internal' : '127.0.0.1'}:5432/${databaseName}`)
-assert.equal(process.env.PORT, resourceContainer ? '3000' : fileRestore ? '3192' : scaleVariant ? '3191' : s3Restore ? '3109' : s3Integration ? '3107' : performanceProfile ? '3177' : releaseAccessProfile ? '3175' : '3100')
+assert.equal(process.env.PORT, resourceContainer ? '3000' : fileRestore ? '3192' : mixedVariant ? '3193' : scaleVariant ? '3191' : s3Restore ? '3109' : s3Integration ? '3107' : performanceProfile ? '3177' : releaseAccessProfile ? '3175' : multiuserScale ? process.env.E2E_PORT || '3100' : '3100')
 assert.equal(process.env.E2E_USE_PRODUCTION_BUILD, '1')
 // Saved comparison bundles live outside Vite's mutable .output directory.
 // This changes only the local audit runner and keeps the dev server usable.
@@ -67,7 +69,8 @@ const pgPath = [...(imports ?? '').matchAll(/import\("([^"]+)"\)/g)][1]?.[1]
 assert.match(pgPath ?? '', /^\.\.\/_libs\/[\w.-]+\.mjs$/)
 const pg = (await import(pathToFileURL(resolve(root, '_ssr', pgPath)).href)).default
 assert.equal(typeof pg.Client.prototype.query, 'function')
-if (scaleVariant || fileRestore) {
+if (scaleVariant || fileRestore || multiuserScale || (resourceContainer && process.env.AUDIT_MIXED_LOAD === '1')) {
+  assert.match(process.env.E2E_EXPECTED_DB_OID ?? '', /^[1-9]\d*$/)
   const acquire = pg.Pool.prototype.connect
   const verifyQuery = pg.Client.prototype.query
   const verified = new WeakSet()
@@ -97,11 +100,21 @@ if (timeDocumentReports) {
 let timedGridRpc
 let timedStatisticsRpc
 const statisticsScope = new AsyncLocalStorage()
-if (process.env.AUDIT_500K_GRID_TIMING === '1' || process.env.AUDIT_500K_STATISTICS_READS === '1') {
+const mixedRpcs = new Map()
+const mixedScope = new AsyncLocalStorage()
+const mixedTransactions = new WeakMap()
+if (mixedVariant || process.env.AUDIT_500K_GRID_TIMING === '1' || process.env.AUDIT_500K_STATISTICS_READS === '1') {
   assert(scaleVariant && process.env.AUDIT_MEMORY === '1')
   const manifests = (await readdir(root)).filter(name => name.includes('tanstack-start-server-fn-resolver') && name.endsWith('.mjs'))
   assert.equal(manifests.length, 1)
   const manifest = await readFile(join(root, manifests[0]), 'utf8')
+  if (mixedVariant) {
+    for (const match of manifest.matchAll(/"([a-f0-9]{64})":\s*\{\s*functionName:\s*"(importWeldJoints|updateWeldJoint|changeSystemDocumentDate)_createServerFn_handler"/g)) {
+      mixedRpcs.set(match[1], match[2])
+    }
+    assert.equal(mixedRpcs.size, 3)
+    counts.mixedWrites = []
+  }
   if (process.env.AUDIT_500K_GRID_TIMING === '1') {
     timedGridRpc = manifest.match(/"([a-f0-9]{64})":\s*\{\s*functionName:\s*"readJournalGrid_createServerFn_handler"/)?.[1]
     assert(timedGridRpc)
@@ -157,6 +170,7 @@ if (jointFacetTrace) {
 // Independent of the historical 200k-only experiment. All existing runner and
 // database guards above still apply; no SQL text or bind values are retained.
 const scaleRows = process.env.AG_GRID_SCALE_ROWS
+const scaleProgramTabs = process.env.AUDIT_SCALE_LINE_TAB_TIMING === '1'
 let scaleFacetTrace, scaleFacetScope, scaleFacetRpcNames
 let scaleFacetDirty = false
 const flushScaleFacetTrace = () => {
@@ -166,8 +180,11 @@ const flushScaleFacetTrace = () => {
   renameSync(target + '.tmp', target)
   scaleFacetDirty = false
 }
-if (scaleRows !== undefined) {
-  assert(['50000', '250000'].includes(scaleRows), 'AG_GRID_SCALE_ROWS must be 50000 or 250000')
+if (scaleRows !== undefined || scaleProgramTabs) {
+  if (scaleProgramTabs) {
+    assert.equal(scaleVariant,'cold')
+    assert.equal(scaleRows,undefined)
+  } else assert(['50000', '250000'].includes(scaleRows), 'AG_GRID_SCALE_ROWS must be 50000 or 250000')
   assert.equal(resourceContainer, false)
   assert.equal(jointFacetTrace, false, 'Keep the historical joint-facet trace separate')
   assert.notEqual(process.env.DEEP_FILTER_HTTP_GROUP_REPRO, '1')
@@ -175,14 +192,15 @@ if (scaleRows !== undefined) {
   const manifests = (await readdir(root)).filter(name => name.includes('tanstack-start-server-fn-resolver') && name.endsWith('.mjs'))
   assert.equal(manifests.length, 1)
   const manifest = await readFile(join(root, manifests[0]), 'utf8')
-  const names = new Set(['readJournalFilterPage', 'selectJournalFilterValues', 'listJournalFilterOptions',
+  const names = new Set((scaleProgramTabs ? ['getLineProgramPage','getLineProgramSection'] : ['readJournalFilterPage', 'selectJournalFilterValues', 'listJournalFilterOptions',
     'listWeldColumnFilterOptions', 'listSystemDocumentHistoryFilterOptions', 'listRemoteGeneratedDocumentHistoryFilterOptions',
-    'listPstoLineFilterOptions', 'listPstoExceptionFilterOptions'].map(name => `${name}_createServerFn_handler`))
+    'listPstoLineFilterOptions', 'listPstoExceptionFilterOptions']).map(name => `${name}_createServerFn_handler`))
   scaleFacetRpcNames = new Map([...manifest.matchAll(/"([a-f0-9]{64})":\s*\{\s*functionName:\s*"([^"\n]+)"/g)]
     .filter(match => names.has(match[2])).map(match => [match[1], match[2].replace(/_createServerFn_handler$/, '')]))
   assert.equal(scaleFacetRpcNames.size, names.size, 'Expected all scale facet endpoints in the saved bundle')
   scaleFacetScope = new AsyncLocalStorage()
-  scaleFacetTrace = { version: 'ag-grid-scale-facet-http-sql-v1', rows: Number(scaleRows),
+  scaleFacetTrace = { version: scaleProgramTabs ? 'line-program-tabs-http-sql-v1':'ag-grid-scale-facet-http-sql-v1', rows: scaleProgramTabs ? 500000:Number(scaleRows),
+    ...(scaleProgramTabs ? {timeOrigin:performance.timeOrigin}:{}),
     clock: 'performance.now milliseconds in this server process',
     parameterShapeSampling: 'first 32 parameters; first 8 array items; at most 3 array levels; lengths retained',
     limits: { requests: 256, statements: 4096 }, requests: [], statements: 0, droppedRequests: 0, droppedStatements: 0 }
@@ -211,6 +229,17 @@ Server.prototype.emit = function (event, ...args) {
     return rpcScope.run(args[0].url, () => emit.call(this, event, ...args))
   }
   const rpc = event === 'request' && /^\/_serverFn\/([\w-]+)(?:\?|$)/.exec(args[0]?.url ?? '')?.[1]
+  if (mixedVariant && mixedRpcs.has(rpc)) {
+    const request = { name:mixedRpcs.get(rpc), start:Date.now(), transactions:[], slowStatements:[] }
+    const role = args[0].headers['x-scale-document-workspace']
+    if (request.name === 'changeSystemDocumentDate' && (role === 'lnk' || role === 'psto')) {
+      request.workspace = role
+      request.lockStatements = []
+    }
+    counts.mixedWrites.push(request)
+    args[1].once('finish', () => { request.end=Date.now(); request.status=args[1].statusCode })
+    return rpcScope.run(rpc, () => mixedScope.run(request, () => emit.call(this,event,...args)))
+  }
   if (timedStatisticsRpc && rpc===timedStatisticsRpc && counts.statisticsRequests.length<500) {
     // An initial visit can reuse a persisted value from a previous process.
     // Correlate the cache read and work on welds with this browser request.
@@ -353,6 +382,10 @@ function traceFacetQuery(client, args, sqlText, operation, request, trace = face
     sqlShapeSha256: hash(sqlText ?? ''), parameterShapeSha256: hash(JSON.stringify(parameterShape)),
     ...(scale ? { sqlFeatures: { distinct: /\bdistinct\b/i.test(sqlText ?? ''), groupBy: /\bgroup\s+by\b/i.test(sqlText ?? ''),
       limit: /\blimit\b/i.test(sqlText ?? '') } } : {}) }
+  if(scaleProgramTabs) {
+    entry.tables=[...new Set([...String(sqlText).matchAll(/\b(?:from|join|into|update)\s+(?:"?public"?\.)?"?([a-z_][a-z_0-9]*)/gi)].map(match=>match[1]))]
+    entry.rowLock=/\bfor\s+(?:no\s+key\s+)?update\b/i.test(sqlText)
+  }
   request.sql.push(entry)
   let completed = false
   const end = (error, reply, completion) => {
@@ -470,8 +503,34 @@ pg.Client.prototype.query = function (...args) {
     counts.rpcReleaseReadinessStatements[rpc] = (counts.rpcReleaseReadinessStatements[rpc] ?? 0) + 1
   }
   const operation = /^\s*(\w+)/.exec(sql ?? '')?.[1]?.toUpperCase() ?? 'OTHER'
+  const mixedRequest = mixedVariant ? mixedScope.getStore() : undefined
+  if (mixedRequest) {
+    if (operation === 'BEGIN') {
+      const transaction = { beginSentAt:Date.now() }
+      mixedRequest.transactions.push(transaction)
+      mixedTransactions.set(this,transaction)
+    } else {
+      const transaction = mixedTransactions.get(this)
+      if (transaction) {
+        // A subsequent query has been issued after BEGIN succeeded. COMMIT
+        // submission bounds the interval from below; file/HTTP time is excluded.
+        transaction.activeFrom ??= Date.now()
+        if (/\b(?:insert\s+into|update|delete\s+from)\s+(?:"?public"?\.)?"?weld_joints"?\b/i.test(sql)) {
+          transaction.weldMutationAt ??= Date.now()
+        }
+        if (operation === 'COMMIT' || operation === 'ROLLBACK') {
+          transaction.end=Date.now()
+          transaction.outcome=operation
+          mixedTransactions.delete(this)
+        }
+      }
+    }
+  }
   const statistic = timedStatisticsRpc && rpc===timedStatisticsRpc ? statisticsScope.getStore() : undefined
-  const snapshotRead = statistic && operation==='WITH' && sql.includes('"ensure_state"') && sql.includes('"derived_calculation_cache"')
+  const snapshotRead = statistic && sql?.includes('"derived_calculation_cache"') && (
+    (operation === 'WITH' && sql.includes('"ensure_state"')) ||
+    (operation === 'SELECT' && sql.includes('cache.payload') && sql.includes('cache.source_revision = state.source_revision'))
+  )
   if (statistic) {
     statistic.sqlStatements++
     if (sql?.includes('"weld_joints"')) statistic.weldQueries++
@@ -492,7 +551,7 @@ pg.Client.prototype.query = function (...args) {
     // Store durations, sizes and statement fingerprints. The cache snapshot
     // only records whether it contains a payload, never the payload itself.
     recordRead = reply => {
-      if (snapshotRead) {
+      if (snapshotRead && reply.rows?.length) {
         const row=reply.rows?.[0]
         const payload=Array.isArray(row) ? row[reply.fields.findIndex(field=>field.name==='payload')] : row?.payload
         statistic.cacheHits.push(typeof payload==='string')
@@ -528,6 +587,23 @@ pg.Client.prototype.query = function (...args) {
   // Pool.query forwards a callback to Client.query even when its caller awaits
   // a promise. Transaction clients return promises directly. Observe both
   // contracts without changing the original return value or callback receiver.
+  if (mixedRequest) {
+    const started=performance.now(), recordResources=recordRead
+    recordRead=reply=>{
+      recordResources?.(reply)
+      const duration=performance.now()-started
+      if (mixedRequest.lockStatements && /pg_advisory_xact_lock|for (?:no key )?update/i.test(sql)) {
+        mixedRequest.lockStatements.push({kind:sql.includes('pg_advisory_xact_lock') ? 'advisory' : 'row',
+          ms:Math.round(duration), shape:createHash('sha256').update(sql).digest('hex').slice(0,16)})
+      }
+      if(duration>=50&&mixedRequest.slowStatements.length<64) {
+        const tables=['weld_joints','generated_documents','generated_document_weld_joints','line_programs',
+          'dispatcher_task_pages','dispatcher_row_tasks','app_settings'].filter(table=>sql?.includes(table))
+        mixedRequest.slowStatements.push({operation,tables,ms:Math.round(duration),rows:reply.rowCount,
+          shape:createHash('sha256').update(sql).digest('hex').slice(0,16)})
+      }
+    }
+  }
   const callback = recordRead && typeof args.at(-1) === 'function' ? args.at(-1) : undefined
   const forwarded = callback ? [...args.slice(0, -1), function (...values) {
     if (!values[0]) recordRead(values[1])

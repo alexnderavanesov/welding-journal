@@ -38,7 +38,7 @@ export async function visitDocumentHistoryReport(input: DocumentHistoryReportReq
   // Initialize legacy indexes in a short transaction. Never hold their write
   // lock while a potentially large report is being read/compressed.
   const systemSource = input.source.kind === 'system' ? await requireDb().transaction(tx =>
-    prepareSystemDocumentHistoryOutput(tx, normalized.request as ReturnType<typeof normalizeSystemDocumentHistoryGridRequest>)) : null
+    prepareSystemDocumentHistoryOutput(tx, normalized.request as ReturnType<typeof normalizeSystemDocumentHistoryGridRequest>), { isolationLevel: 'read committed' }) : null
   return requireDb().transaction(async tx => {
     const source = systemSource ?? await prepareGeneratedDocumentHistoryOutput(tx, normalized.request as ReturnType<typeof normalizeGeneratedDocumentHistoryGridRequest>)
     const time = await tx.execute<{ time: string }>(sql`select transaction_timestamp()::text as time`)

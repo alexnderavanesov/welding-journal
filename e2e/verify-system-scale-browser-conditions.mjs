@@ -35,7 +35,9 @@ for (const edition of editions) {
     await db.query('begin isolation level repeatable read read only')
     const totals=(await db.query(`select (select count(*)::int from weld_joints) joints,
       (select count(*)::int from generated_documents) documents`)).rows[0]
-    assert.equal(totals.joints,500000)
+    const added=(await db.query(`select joint,weld_date::text from weld_joints
+      where line='AGS-L-00001' and joint ~ '^F91[0-9]{4}$' order by joint`)).rows
+    assert.equal(totals.joints-added.length,500000)
     const prefix = (await db.query(`select count(*)::int count, min(joint) first, max(joint) last,
       md5(string_agg(id::text,',' order by id)) member_hash,
       count(*) filter(where project_title='АГС второй проект')::int second_project
@@ -77,7 +79,7 @@ for (const edition of editions) {
     }
     assert.equal(hashes.schemes,scheme.sha256)
     await db.query('commit')
-    summaries.push({edition,dispatcher,matched:{totals,prefix,anchor,assigned,documents,newDocuments,dispatcherReady,drawing,hashes}})
+    summaries.push({edition,dispatcher,matched:{totals,added,prefix,anchor,assigned,documents,newDocuments,dispatcherReady,drawing,hashes}})
   } finally { await db.end() }
 }
 await writeFile(join(outputParent,basename(output)),JSON.stringify(summaries,null,2),{flag:'wx',mode:0o600})

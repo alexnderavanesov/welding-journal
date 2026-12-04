@@ -1,6 +1,10 @@
 import { beforeEach, expect, it, vi } from 'vitest'
-const mocks = vi.hoisted(() => ({ list: vi.fn(), context: vi.fn(), revision: vi.fn() }))
-vi.mock('./weld-read', () => ({ listColumnFilterOptions: mocks.list, normalizeWeldColumnFilterOptionsRequest: (value: unknown) => value }))
+const mocks = vi.hoisted(() => ({ list: vi.fn(), context: vi.fn(), revision: vi.fn(), transaction: vi.fn(), publication: vi.fn(), db: {} }))
+vi.mock('@/db', () => ({ requireDb: () => ({ transaction: mocks.transaction }) }))
+vi.mock('./dispatcher-publication-read', () => ({ readDispatcherPublication: mocks.publication }))
+vi.mock('./dispatcher-task-index', () => ({ isDispatcherTaskIndexFresh: () => true }))
+vi.mock('./weld-read', () => ({ listColumnFilterOptions: (data: unknown, snapshot: { read: (query: (db: unknown) => Promise<unknown>) => Promise<unknown> }) =>
+  snapshot.read(db => mocks.list(data, db)), normalizeWeldColumnFilterOptionsRequest: (value: unknown) => value }))
 vi.mock('./journal-grid', () => ({ journalReadIdentity: mocks.context, assertJournalContextRevision: mocks.revision }))
 import { readJournalFilterPage, selectJournalFilterValues } from './journal-filter-options'
 import { journalFilterSearchText, type JournalFilterRequest } from '@/lib/journal-filter-options'
@@ -16,7 +20,9 @@ it('keeps facets of different reports separate at the same revision', async () =
 })
 beforeEach(() => {
   vi.clearAllMocks(); revision++
-  mocks.context.mockResolvedValue({ revision, dispatcher: { computedRevision: revision, computedAt: 'now' } })
+  mocks.transaction.mockImplementation(read => read(mocks.db))
+  mocks.publication.mockResolvedValue({ computedRevision: revision, computedAt: new Date(0) })
+  mocks.context.mockResolvedValue({ revision, dispatcher: { computedRevision: revision, computedAt: new Date(0) } })
   mocks.revision.mockResolvedValue(undefined)
 })
 it('pages an ordered facet and returns every match only on explicit selection, reusing one computation', async () => {
@@ -41,7 +47,8 @@ it('keeps formatted decimal search equivalent and invalidates across revisions a
   expect(mocks.list).toHaveBeenCalledOnce()
   await readJournalFilterPage({ fieldKey: 'wdi', columnFilters: { line: 'Other' } })
   expect(mocks.list).toHaveBeenCalledTimes(2)
-  mocks.context.mockResolvedValue({ revision: ++revision, dispatcher: { computedRevision: revision, computedAt: 'later' } })
+  mocks.context.mockResolvedValue({ revision: ++revision, dispatcher: { computedRevision: revision, computedAt: new Date(1) } })
+  mocks.publication.mockResolvedValue({ computedRevision: revision, computedAt: new Date(1) })
   await readJournalFilterPage({ fieldKey: 'wdi' })
   expect(mocks.list).toHaveBeenCalledTimes(3)
 })
@@ -162,7 +169,8 @@ it('rebuilds the list after a dispatcher publication changes at the same source 
   mocks.list.mockResolvedValueOnce([{value:'J1',label:'J1',count:1}]).mockResolvedValue([{value:'J2',label:'J2',count:2}])
   const input = {fieldKey:'joint' as const,revision}
   expect((await readJournalFilterPage(input)).options[0].value).toBe('J1')
-  mocks.context.mockResolvedValue({revision,dispatcher:{computedRevision:revision,computedAt:'later'}})
+  mocks.context.mockResolvedValue({revision,dispatcher:{computedRevision:revision,computedAt:new Date(1)}})
+  mocks.publication.mockResolvedValue({ computedRevision: revision, computedAt: new Date(1) })
   expect((await readJournalFilterPage(input)).options[0].value).toBe('J2')
   expect(mocks.list).toHaveBeenCalledTimes(2)
 })
@@ -178,4 +186,16 @@ it('expires the cache normally without bypassing freshness checks', async () => 
     expect(mocks.list).toHaveBeenCalledTimes(2)
     expect(mocks.context).toHaveBeenCalledTimes(2)
   } finally { vi.useRealTimers() }
+})
+
+it('finishes a new search on the same read-only snapshot while an import commits', async () => {
+  mocks.list.mockImplementation(async (_data, db) => {
+    expect(db).toBe(mocks.db)
+    // The following live revision check would reject this completed snapshot.
+    mocks.revision.mockRejectedValueOnce(new Error('changed during scan'))
+    return [{ value: 'J2', label: 'J2', count: 2 }]
+  })
+  expect(await readJournalFilterPage({ fieldKey: 'joint', match: 'J2' })).toMatchObject({ total: 1, revision })
+  expect(mocks.transaction).toHaveBeenCalledWith(expect.any(Function), { isolationLevel: 'repeatable read', accessMode: 'read only' })
+  await expect(selectJournalFilterValues({ fieldKey: 'joint', revision })).rejects.toThrow('changed during scan')
 })

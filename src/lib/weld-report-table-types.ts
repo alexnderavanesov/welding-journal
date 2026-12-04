@@ -1,4 +1,4 @@
-import type { ReactNode } from 'react'
+import type { ReactNode, RefObject } from 'react'
 import type { ContextActionMenuItem } from '@/components/context-action-menu'
 import type { WeldRow } from './dispatcher-types'
 import type { ReportRowActions } from './report-row-actions'
@@ -9,6 +9,7 @@ import type { WeldSort } from '@/server/weld-contracts'
 
 export type WeldTableProps = {
   journalServer?: import('./use-journal-server-query').JournalServerSource
+  showSavedJournalRowRef?: RefObject<((row: WeldRow) => void) | null>
   rows: WeldRow[]
   rowsReady?: boolean
   queryIdentity?: string

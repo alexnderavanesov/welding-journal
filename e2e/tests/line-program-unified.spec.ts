@@ -2,7 +2,7 @@ import { lnkRow } from './lnk-grid-helpers'
 import { isAccountRefreshRpc, rpcName } from '../rpc'
 import { expect, test, type Locator, type Page } from '@playwright/test'
 import { withE2eDatabase } from '../database'
-import { cleanupLineProgramProjects, withLineProgramFixture } from '../line-program-fixtures'
+import { cleanupLineProgramProjects, expectedInitialSectionReads, withLineProgramFixture } from '../line-program-fixtures'
 import { calculateLineProgram } from '../../src/lib/line-program-calculation'
 import { programExcessEntries } from '../../src/lib/line-program-workspace'
 
@@ -11,7 +11,7 @@ async function searchProgram(page: Page, search: string) {
   const totals = page.getByTestId('line-program').getByLabel('Итоги раздела')
   await expect(totals).toBeVisible()
   const [response] = await Promise.all([
-    page.waitForResponse(response => response.url().includes('/_serverFn/') && rpcName(response.url()).startsWith('getLineProgramSection_')),
+    page.waitForResponse(response => response.url().includes('/_serverFn/') && rpcName(response.url()).startsWith('getLineProgramPage_')),
     page.getByLabel('Поиск программы линий').fill(search),
   ])
   expect(response.ok()).toBe(true)
@@ -101,7 +101,7 @@ test('семь UX-уточнений: соединения и записи, эт
   await editor.getByRole('button', { name: 'Вернуться к просмотру' }).click()
   await page.evaluate(() => { window.dispatchEvent(new Event('focus')); window.dispatchEvent(new Event('online')) })
   const count = (prefix: string) => calls.filter(name => name.startsWith(prefix)).length
-  expect(count('getLineProgramSection_')).toBe(2)
+  expect(count('getLineProgramSection_')).toBe(await expectedInitialSectionReads())
   expect(count('getLineProgramPage_')).toBe(2)
   expect(count('getLineProgramCalculation_')).toBe(1)
   expect(count('getLineProgramJointPage_')).toBe(1)
@@ -140,7 +140,7 @@ test('галочка только у завершённой линии, без �
   }
   await expect(card('WAIT').getByRole('button', { name: 'К назначению 0', exact: true })).toBeVisible()
   await expect(card('REJECT').getByRole('button', { name: 'К назначению 0', exact: true })).toBeVisible()
-  expect(calls.filter(name => name.startsWith('getLineProgramSection_'))).toHaveLength(2)
+  expect(calls.filter(name => name.startsWith('getLineProgramSection_'))).toHaveLength(await expectedInitialSectionReads())
   expect(calls.filter(name => name.startsWith('getLineProgramPage_'))).toHaveLength(2)
   expect(calls.some(name => name.startsWith('getLineProgramCalculation_') || name.startsWith('getLineProgramJointPage_'))).toBe(false)
   await page.screenshot({ path: 'outputs/line-program-finished-border.png', fullPage: true })
@@ -506,7 +506,7 @@ test('ПКМ линии и клейма: точная область, черно
   await page.screenshot({ path: '/private/tmp/line-program-scope-menu.png' })
   await page.getByRole('menu').getByRole('button', { name: 'К назначению', exact: true }).click()
   await expect(program.locator('[data-scope="stamp:unified-a"]')).toBeVisible()
-  expect(count('getLineProgramSection')).toBe(2)
+  expect(count('getLineProgramSection')).toBe(await expectedInitialSectionReads())
   expect(count('getLineProgramPage')).toBe(2)
   expect(count('getLineProgramCalculation')).toBe(1)
   expect(count('getLineProgramJointPage')).toBe(1)
@@ -629,8 +629,8 @@ test('светлые строки клейм сохраняют явную от�
     await expect(a).toHaveCSS('background-color', 'rgb(237, 246, 253)')
     if (item.name.endsWith('-ALL')) await program.screenshot({ path: 'outputs/line-program-rejection-highlights.png' })
   }
-  // Initial all-lines key plus one full/page read for each of the three searches.
-  expect(requests.filter(url => url.includes('getLineProgramSection'))).toHaveLength(1 + cases.length)
+  // Each new search fits in one page. Only the initial registry can need a full read.
+  expect(requests.filter(url => url.includes('getLineProgramSection'))).toHaveLength(await expectedInitialSectionReads())
   expect(requests.filter(url => url.includes('getLineProgramPage'))).toHaveLength(1 + cases.length)
   expect(requests.filter(url => url.includes('getLineProgramCalculation'))).toHaveLength(3)
   expect(errors).toEqual([])
@@ -716,7 +716,7 @@ test('ширина заголовка не оставляет пустую ко�
       if (width === 1866) await program.screenshot({ path: `outputs/line-program-sidebar-${collapsed ? 'collapsed' : 'expanded'}.png` })
     }
   }
-  expect(calls.filter(call => call.startsWith('getLineProgramSection_'))).toHaveLength(2)
+  expect(calls.filter(call => call.startsWith('getLineProgramSection_'))).toHaveLength(await expectedInitialSectionReads())
   expect(calls.filter(call => call.startsWith('getLineProgramPage_'))).toHaveLength(2)
   expect(errors).toEqual([])
 })
@@ -841,7 +841,7 @@ test('единый блок общего НК и ПВК, простой оста
   await program.getByRole('button', { name: 'Сбросить фильтр', exact: true }).click()
   await expect(program.getByTestId('line-program-filter')).toHaveCount(0)
   await expect(program.getByLabel('Поиск программы линий')).toHaveValue(name)
-  expect(calls.filter(call => call.startsWith('getLineProgramSection_'))).toHaveLength(2)
+  expect(calls.filter(call => call.startsWith('getLineProgramSection_'))).toHaveLength(await expectedInitialSectionReads())
   expect(calls.filter(call => call.startsWith('getLineProgramPage_'))).toHaveLength(2)
   expect(calls.filter(call => call.startsWith('getLineProgramCalculation_'))).toHaveLength(1)
   expect(calls.filter(call => call.startsWith('getLineProgramJointPage_'))).toHaveLength(1)
@@ -1228,16 +1228,16 @@ test('панель раздела: создание и настройки тол
   }
   await program.getByRole('button', { name: 'Сбросить фильтр', exact: true }).click()
   // Two keys are ready: initial all-lines and the searched all-lines selection.
-  expect(calls.filter(name => name.startsWith('getLineProgramSection_'))).toHaveLength(2)
+  expect(calls.filter(name => name.startsWith('getLineProgramSection_'))).toHaveLength(await expectedInitialSectionReads())
   expect(calls.filter(name => name.startsWith('getLineProgramPage_'))).toHaveLength(2)
   for (const [tab, name, reads] of [['Процентные линии', 'UNIFIED-TOOLBAR-PERCENT', 3], ['100%-ные линии', 'UNIFIED-TOOLBAR-FULL', 4]] as const) {
     const [response] = await Promise.all([
-      page.waitForResponse(response => response.url().includes('/_serverFn/') && rpcName(response.url()).startsWith('getLineProgramSection_')),
+      page.waitForResponse(response => response.url().includes('/_serverFn/') && rpcName(response.url()).startsWith('getLineProgramPage_')),
       program.getByRole('button', { name: tab, exact: true }).click(),
     ])
     expect(response.ok()).toBe(true)
     await expect(totals).toBeVisible()
-    expect(calls.filter(name => name.startsWith('getLineProgramSection_'))).toHaveLength(reads)
+    expect(calls.filter(name => name.startsWith('getLineProgramSection_'))).toHaveLength(await expectedInitialSectionReads())
     expect(calls.filter(name => name.startsWith('getLineProgramPage_'))).toHaveLength(reads)
     await expect(program.locator('[data-testid="line-program-card"], [data-testid="line-program-detail"]')).toHaveCount(1)
     await expect(program.locator('[data-testid="line-program-card"], [data-testid="line-program-detail"]')).toHaveAttribute('data-line', name)
@@ -1250,7 +1250,7 @@ test('панель раздела: создание и настройки тол
   await create.click()
   await expect(page.getByRole('dialog', { name: 'Новая линия', exact: true })).toBeVisible()
   // Returning to the same tab/search uses its completed cached selection.
-  expect(calls.filter(name => name.startsWith('getLineProgramSection_'))).toHaveLength(4)
+  expect(calls.filter(name => name.startsWith('getLineProgramSection_'))).toHaveLength(await expectedInitialSectionReads())
   expect(calls.filter(name => name.startsWith('getLineProgramPage_'))).toHaveLength(4)
   expect(calls.filter(name => name.startsWith('getLineProgramCalculation_') || name.startsWith('getLineProgramJointPage_'))).toHaveLength(0)
   expect(errors).toEqual([])
@@ -1303,7 +1303,7 @@ test('оформление программы как у журнала: белы
   await program.getByRole('button', { name: 'Все стыки линии', exact: true }).click()
   await expect(program.getByTestId('line-program-all-joints')).toBeVisible()
   await page.screenshot({ path: 'outputs/line-program-white-details.png' })
-  expect(calls.filter(name => name.startsWith('getLineProgramSection_'))).toHaveLength(2)
+  expect(calls.filter(name => name.startsWith('getLineProgramSection_'))).toHaveLength(await expectedInitialSectionReads())
   expect(calls.filter(name => name.startsWith('getLineProgramPage_'))).toHaveLength(2)
   expect(errors).toEqual([])
 })

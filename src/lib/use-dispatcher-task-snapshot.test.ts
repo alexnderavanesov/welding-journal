@@ -51,6 +51,11 @@ describe('dispatcher task snapshot visibility', () => {
     expect(serverMocks.refreshDispatcherTaskSnapshot).toHaveBeenCalledOnce()
     await act(async () => { finish(snapshot(true, 15)) })
     await waitFor(() => expect(result.current.data?.computedRevision).toBe(15))
+    await waitFor(() => {
+      const superseded = queryClient.getQueryCache().findAll({ queryKey: ['dispatcher-task-refresh'] })
+        .filter(query => query.getObserversCount() === 0 && query.state.data !== undefined)
+      expect(superseded.map(query => query.queryKey)).toEqual([])
+    })
   })
 
   it('makes one sequential catch-up when the shared response predates an already known save', async () => {

@@ -33,6 +33,7 @@ describe('PSTO manager context menus', () => {
         requestDate={request.date}
         requestOptions={[request]}
         requestRows={[row]}
+        compositionNotice={null}
         isManagerPending={false}
         isCorrectionPending={false}
         canOpenDocument

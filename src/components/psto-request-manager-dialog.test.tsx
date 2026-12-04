@@ -1,5 +1,5 @@
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
-import { render as baseRender, screen } from '@testing-library/react'
+import { fireEvent, render as baseRender, screen } from '@testing-library/react'
 import { describe, expect, it, vi } from 'vitest'
 
 import { PstoRequestManagerDialog } from '@/components/psto-request-manager-dialog'
@@ -45,12 +45,13 @@ describe('PstoRequestManagerDialog', () => {
     } as WeldRow
     const request = createRequestDocumentIdentity(row.pstoRequest, row.pstoRequestDate)!
 
-    render(
+    const dialog = (rows: WeldRow[], notice: string | null) => (
       <PstoRequestManagerDialog
         requestName={request.name}
         requestDate={request.date}
         requestOptions={[request]}
-        requestRows={[row]}
+        requestRows={rows}
+        compositionNotice={notice}
         isManagerPending={false}
         isCorrectionPending={false}
         canOpenDocument
@@ -68,13 +69,21 @@ describe('PstoRequestManagerDialog', () => {
         onCopyDocumentName={vi.fn()}
         onClearPosition={vi.fn()}
         onDeleteRequest={vi.fn()}
-      />,
+      />
     )
-
+    const view = render(dialog([], 'Загружаем состав заявки…'))
+    fireEvent.click(screen.getByRole('button', { name: 'Редактировать' }))
+    const remove = screen.getByRole('button', { name: 'Удалить выбранную заявку' })
+    expect(remove).toBeDisabled()
+    expect(screen.getAllByText('Загружаем состав заявки…').length).toBeGreaterThan(0)
+    view.rerender(dialog([row], null))
     const editor = await screen.findByTestId('system-document-date-editor')
     expect(editor).toHaveAttribute('data-title', 'Основная заявка ПСТО')
     expect(editor).toHaveAttribute('data-date', '2026-08-02')
     expect(editor).toHaveAttribute('data-sequences', '1')
+    fireEvent.click(screen.getByRole('tab', { name: 'Стыки' }))
+    expect(remove).toBeDisabled()
+    expect(screen.getByText(/уже есть последующие этапы/)).toBeVisible()
   })
 })
 

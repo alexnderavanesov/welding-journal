@@ -188,6 +188,17 @@ it('pins all refreshed blocks and later scroll reads to one revision, publishing
   expect(view.result.current.rowsReady).toBe(true)
   view.unmount()
 })
+it('refreshes installed grid blocks after save using only their server coordinates', async () => {
+  const view = renderHook(() => useJournalServerQuery({ enabled: true, columnFilters: {}, sort: null }), { wrapper })
+  const nodes: unknown[] = []
+  nodes.push({ parent: nodes })
+  const cached = { start: 0, end: 100, route: [], rowCount: 1, nodes }
+  mocks.batch.mockResolvedValue([{ revision: 2, rows: [{ id: 1, isometry: 'saved' }], rowCount: 1 }])
+  await act(async () => { await view.result.current.source.loadBlocks!([], [cached]) })
+  expect(mocks.batch.mock.lastCall?.[0].data.blocks).toEqual([{ start: 0, end: 100, route: [] }])
+  view.unmount()
+})
+
 it('never publishes a malformed or mixed-revision batch', async () => {
   mocks.batch.mockResolvedValue([resultAt(7), resultAt(8)])
   const view = renderHook(() => useJournalServerQuery({ enabled: true, columnFilters: {}, sort: null }), { wrapper })
@@ -243,9 +254,75 @@ it('keeps a healthy view and its actions when an auxiliary request discovers ano
   expect(mocks.read).toHaveBeenCalledTimes(1)
   expect(result.current.source.updatesAvailable).toBe(true)
   expect(result.current.source.revisionExpired).toBe(true)
-  await expect(result.current.source.load({ ...block, start: 100, end: 200 })).rejects.toThrow('Данные журнала изменились')
+  await act(async () => {
+    await expect(result.current.source.load({ ...block, start: 100, end: 200 })).rejects.toMatchObject({ name: 'AbortError' })
+  })
+  expect(result.current.source.identity).not.toBe(identity)
   expect(mocks.read).toHaveBeenCalledTimes(1)
+  mocks.read.mockResolvedValue(resultAt(2))
+  await act(async () => { await result.current.source.load(block) })
+  expect(mocks.read.mock.lastCall![0].data.revision).toBeUndefined()
 })
+it('retries an expired footer with a fresh row snapshot', async () => {
+  let reject!: (error: Error) => void
+  mocks.summary.mockImplementationOnce(() => new Promise((_resolve, fail) => { reject = fail }))
+  const { result } = renderHook(() => useJournalServerQuery({ enabled: true, columnFilters: {}, sort: null }), { wrapper })
+  await act(async () => { await result.current.source.load(block) })
+  act(() => result.current.source.rowsChanged([{ id: 1 }]))
+  const first = result.current.source.identity
+  await act(async () => { reject(new Error('Данные журнала изменились. Обновите таблицу и повторите действие.')) })
+  expect(result.current.summaryStatus).toBe('error')
+  expect(result.current.totalCount).toBe(200000) // Count belongs to the displayed page even when its WDI summary expires.
+  act(() => result.current.retrySummary())
+  expect(result.current.source.identity).not.toBe(first)
+  mocks.read.mockResolvedValue(resultAt(2))
+  await act(async () => { await result.current.source.load(block) })
+  expect(mocks.read.mock.lastCall![0].data.revision).toBeUndefined()
+  expect(mocks.summary.mock.lastCall![0].data.revision).toBe(2)
+})
+
+it('can install recovered viewport rows even if their counter has already expired', async () => {
+  const view = renderHook(() => useJournalServerQuery({ enabled: true, columnFilters: {}, sort: null }), { wrapper })
+  const changed = new Error('Данные журнала изменились. Обновите таблицу и повторите действие.')
+  const next = { ...block, start: 100, end: 200 }
+  await act(async () => { await view.result.current.source.load(block) })
+  act(() => view.result.current.source.rowsChanged(fullPage))
+  mocks.read.mockRejectedValueOnce(changed)
+  await act(async () => { await expect(view.result.current.source.load(next)).rejects.toThrow() })
+  const replacement = view.result.current.source.identity
+  mocks.batch.mockResolvedValue([resultAt(2), resultAt(2)])
+  mocks.summary.mockRejectedValueOnce(changed)
+  await act(async () => { await view.result.current.source.loadBlocks!([], [block, next]) })
+  expect(view.result.current.source.identity).toBe(replacement)
+  expect(view.result.current.source.error).toBeNull()
+  act(() => view.result.current.source.rowsChanged(fullPage))
+  expect(view.result.current.rowsReady).toBe(true)
+  expect(view.result.current.source.revisionExpired).toBe(true)
+  // The missing block was served in the batch. A subsequent import may
+  // independently expire that demand again, even when AG evicts the block.
+  await act(async () => { await expect(view.result.current.source.load(next)).rejects.toThrow() })
+  expect(view.result.current.source.identity).not.toBe(replacement)
+  view.unmount()
+})
+
+it('does not restart a failing scroll block repeatedly when only replacement roots succeed', async () => {
+  const { result } = renderHook(() => useJournalServerQuery({ enabled: true, columnFilters: {}, sort: null }), { wrapper })
+  const scroll = { ...block, start: 100, end: 200 }
+  const changed = new Error('Данные журнала изменились. Обновите таблицу и повторите действие.')
+  await act(async () => { await result.current.source.load(block) })
+  act(() => result.current.source.rowsChanged([{ id: 1 }]))
+  mocks.read.mockRejectedValueOnce(changed)
+  await act(async () => { await expect(result.current.source.load(scroll)).rejects.toMatchObject({ name: 'AbortError' }) })
+  mocks.read.mockResolvedValueOnce(resultAt(2))
+  await act(async () => { await result.current.source.load(block) })
+  act(() => result.current.source.rowsChanged([{ id: 2 }]))
+  const replacement = result.current.source.identity
+  mocks.read.mockRejectedValueOnce(changed)
+  await act(async () => { await expect(result.current.source.load(scroll)).rejects.toThrow(changed.message) })
+  expect(result.current.source.identity).toBe(replacement)
+  expect(result.current.source.error?.message).toBe(changed.message)
+})
+
 it('background changes only notify and leave editing available with an independent journal revision', async () => {
   const { result } = renderHook(() => useJournalServerQuery({ enabled: true, columnFilters: {}, sort: null }), { wrapper })
   await act(async () => { await result.current.source.load(block) })

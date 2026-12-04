@@ -59,18 +59,18 @@ export function shouldLoadLnkWorkflowSummary({
 export function shouldLoadLnkWorkflowRequestSummary({
   isLnkReportActive,
   shouldLoadFullWeldRows,
-  isLnkRequestModalOpen,
+  isLnkRequestExtensionOpen,
   isLnkRequestManagerOpen,
   isLnkFieldEditing,
 }: {
   isLnkReportActive: boolean
   shouldLoadFullWeldRows: boolean
-  isLnkRequestModalOpen: boolean
+  isLnkRequestExtensionOpen: boolean
   isLnkRequestManagerOpen: boolean
   isLnkFieldEditing: boolean
 }) {
   return isLnkReportActive && !shouldLoadFullWeldRows && (
-    isLnkRequestModalOpen || isLnkRequestManagerOpen || isLnkFieldEditing
+    isLnkRequestExtensionOpen || isLnkRequestManagerOpen || isLnkFieldEditing
   )
 }
 

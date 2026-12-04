@@ -12,7 +12,12 @@ import { WorkflowDialogShell } from '@/components/workflow-dialog-shell'
 const DuplicateControlDialog = lazy(() => import('@/components/duplicate-control-dialog').then((module) => ({ default: module.DuplicateControlDialog })))
 const LnkOfficialityDialog = lazy(() => import('@/components/lnk-officiality-dialog').then((module) => ({ default: module.LnkOfficialityDialog })))
 const LnkRequestDialog = lazy(() => import('@/components/lnk-request-dialog').then((module) => ({ default: module.LnkRequestDialog })))
-const LnkRequestManagerDialog = lazy(() => import('@/components/lnk-request-manager-dialog').then((module) => ({ default: module.LnkRequestManagerDialog })))
+const LazyLnkRequestManagerDialog = lazy(() => import('@/components/lnk-request-manager-dialog').then((module) => ({ default: module.LnkRequestManagerDialog })))
+let loadedRequestManager: typeof import('@/components/lnk-request-manager-dialog')['LnkRequestManagerDialog'] | undefined
+
+export async function preloadLnkRequestManager() {
+  loadedRequestManager ??= (await import('@/components/lnk-request-manager-dialog')).LnkRequestManagerDialog
+}
 const LnkResultDialog = lazy(() => import('@/components/lnk-result-dialog').then((module) => ({ default: module.LnkResultDialog })))
 const LnkResultManagerDialog = lazy(() => import('@/components/lnk-result-manager-dialog').then((module) => ({ default: module.LnkResultManagerDialog })))
 const PreHeatTreatmentLnkWorkflowDialog = lazy(() => import('@/components/pre-heat-treatment-lnk-workflow-dialog').then((module) => ({ default: module.PreHeatTreatmentLnkWorkflowDialog })))
@@ -39,6 +44,7 @@ export function ReportLnkDialogs({
   preHeatTreatmentWorkflowDialogProps,
   preHeatTreatmentResultManagerDialogProps,
 }: ReportLnkDialogsProps) {
+  const LnkRequestManagerDialog = loadedRequestManager ?? LazyLnkRequestManagerDialog
   const preHeatTreatmentRequestDialogProps = preHeatTreatmentWorkflowDialogProps?.mode === 'request'
     ? preHeatTreatmentWorkflowDialogProps
     : null

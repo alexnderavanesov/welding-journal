@@ -4,6 +4,7 @@ import type { ReactNode } from 'react'
 import { beforeEach, expect, it, vi } from 'vitest'
 import { useDispatcherTaskContext, useDispatcherTasksByRow } from './use-dispatcher-task-context'
 import { getDispatcherTasksForJointPicture } from './dispatcher-task-row-codes'
+import { DISPATCHER_CONTEXT_CHANGED_MESSAGE } from './journal-read-error'
 import type { RepeatedJointTask, WeldRow } from './dispatcher-types'
 
 const server = vi.hoisted(() => vi.fn())
@@ -45,6 +46,24 @@ it('does not publish a late previous revision and exposes failure instead of an 
   expect(result.current.tasks).toEqual([])
   expect(result.current.error).toBeTruthy()
   client.clear()
+})
+it('refreshes once per expired publication, including two consecutive imports before a visible next action', async () => {
+  const { wrapper, client } = setup()
+  const invalidate = vi.spyOn(client, 'invalidateQueries')
+  server.mockRejectedValue(new Error(DISPATCHER_CONTEXT_CHANGED_MESSAGE))
+  const view = renderHook(({ revision }) => useDispatcherTaskContext(rows(1), revision, true), { wrapper, initialProps: { revision: 1 } })
+  try {
+    await waitFor(() => expect(invalidate).toHaveBeenCalledTimes(1))
+    view.rerender({ revision: 2 })
+    await waitFor(() => expect(view.result.current.error).toBeTruthy())
+    await waitFor(() => expect(invalidate).toHaveBeenCalledTimes(2))
+    view.rerender({ revision: 2 })
+    expect(invalidate).toHaveBeenCalledTimes(2)
+    server.mockResolvedValue({ tasks: [], total: 0 })
+    view.rerender({ revision: 3 })
+    await waitFor(() => expect(view.result.current.pending).toBe(false))
+    expect(view.result.current.error).toBeNull()
+  } finally { view.unmount(); client.clear() }
 })
 it('reuses rows when appended server pages interleave IDs instead of reloading every old portion', async () => {
   const { wrapper, client } = setup()

@@ -1,6 +1,10 @@
 import { expect, test } from '@playwright/test'
 import { writeFile } from 'node:fs/promises'
+import { eq } from 'drizzle-orm'
 import { requireDb } from '../../src/db'
+import { appSettings, linePrograms } from '../../src/db/schema'
+import journal from '../../drizzle/meta/_journal.json' with { type: 'json' }
+import { DATA_RELEASE_KEY, DATA_RELEASE_VALUE, LINE_PROGRAM_TRANSITION_KEY } from '../../src/lib/release-contract'
 import { prepareReleaseData } from '../../src/server/release-data-transition'
 import { withE2eDatabase } from '../database'
 import { cleanupLineProgramProjects } from '../line-program-fixtures'
@@ -16,6 +20,30 @@ const documentFacts = () => withE2eDatabase(async db => (await db.query(`select
   (select md5(string_agg(md5(to_jsonb(m)::text),'' order by document_id,weld_joint_id)) from generated_document_weld_joints m) memberships`)).rows[0])
 const sourceFacts = (scope: string) => withE2eDatabase(async db => (await db.query(
   'select count(*)::int n,md5(string_agg(md5(to_jsonb(w)::text),\'\' order by id)) hash from weld_joints w where project_title=$1', [scope])).rows[0])
+
+test('release prepares legacy PSTO decisions once and preserves unresolved ones across later upgrades', async () => {
+  const releaseValue = (idx: number) => JSON.stringify({ status: 'complete', schemaTime: journal.entries.find(entry => entry.idx === idx)!.when })
+  await expect(requireDb().transaction(async tx => {
+    const setRelease = (value: string) => tx.update(appSettings).set({ value }).where(eq(appSettings.key, DATA_RELEASE_KEY))
+    await setRelease(releaseValue(77))
+    const [line] = await tx.insert(linePrograms).values({ projectTitle: project, subtitleCode: '', line: 'LEGACY-MIXED' }).returning()
+    await prepareReleaseData(tx)
+    const [retained] = await tx.select().from(linePrograms).where(eq(linePrograms.id, line.id))
+    expect(retained).toEqual(line)
+    const [release] = await tx.select().from(appSettings).where(eq(appSettings.key, DATA_RELEASE_KEY))
+    expect(release.value).toBe(DATA_RELEASE_VALUE)
+    await setRelease('unknown release')
+    await expect(prepareReleaseData(tx)).rejects.toThrow('Неизвестный маркер подготовленного выпуска')
+    await setRelease(releaseValue(43))
+    await prepareReleaseData(tx)
+    const [initialized] = await tx.select().from(linePrograms).where(eq(linePrograms.id, line.id))
+    expect(initialized.pstoAssignment).toBe('unassigned')
+    await setRelease(releaseValue(77))
+    await tx.delete(appSettings).where(eq(appSettings.key, LINE_PROGRAM_TRANSITION_KEY))
+    await expect(prepareReleaseData(tx)).rejects.toThrow('Нет подтверждения перехода')
+    throw new Error('roll back the simulated upgrade')
+  })).rejects.toThrow('roll back the simulated upgrade')
+})
 
 test('release prepares all document indexes atomically and repeat preparation preserves stored facts', async () => {
   test.setTimeout(120_000)

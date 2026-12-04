@@ -107,7 +107,6 @@ type HeatTreatmentHeaderActionsProps = {
   onEditSelectedResults: () => void
   editSelectedResultsDisabled: boolean
   onOpenResultRegistry: () => void
-  resultRegistryDisabled: boolean
   onCreateTvmtRequest: () => void
   createTvmtRequestDisabled: boolean
   onAddTvmtResult: () => void
@@ -136,7 +135,6 @@ export function HeatTreatmentHeaderActions({
   onEditSelectedResults,
   editSelectedResultsDisabled,
   onOpenResultRegistry,
-  resultRegistryDisabled,
   onCreateTvmtRequest,
   createTvmtRequestDisabled,
   onAddTvmtResult,
@@ -148,11 +146,14 @@ export function HeatTreatmentHeaderActions({
   currentReportDisabled,
   onOpenWaitingRequestReport,
   onOpenResultsReport,
-  availability = 'ready',
+  availability: commandAvailability = 'ready',
   onWorkflowMenuOpenChange = () => undefined,
 }: HeatTreatmentHeaderActionsProps) {
   const { can } = useAccess()
+  const canView = can('psto.view')
   const editable = can('psto.edit')
+  const availability = editable ? commandAvailability : 'ready'
+  const editPermissionReason = editable ? undefined : 'Требуется право редактирования ПСТО.'
   const workflowMenuRootRef = useRef<HTMLDivElement | null>(null)
   const cancelPendingAction = useCancelPendingWorkflowAction()
   const [isRequestMenuOpen, setIsRequestMenuOpen] = useState(false)
@@ -234,7 +235,7 @@ export function HeatTreatmentHeaderActions({
               icon={Plus}
               onClick={() => runWorkflowAction(onCreateRequest)}
               disabled={!editable || (availability === 'ready' && createRequestDisabled)}
-              disabledReason="Нет стыков, готовых к ПСТО. Следующий этап — в истории стыка."
+              disabledReason={editPermissionReason ?? 'Нет стыков, готовых к ПСТО. Следующий этап — в истории стыка.'}
               description="Создать заявку для стыков, готовых к ПСТО."
               availability={availability}
             />
@@ -243,7 +244,7 @@ export function HeatTreatmentHeaderActions({
               icon={Pencil}
               onClick={() => runWorkflowAction(onEditSelectedRequest)}
               disabled={!editable || (editSelectedRequestDisabled)}
-              disabledReason="Выберите в таблице стык с созданной заявкой ПСТО."
+              disabledReason={editPermissionReason ?? 'Выберите в таблице стык с созданной заявкой ПСТО.'}
               description="Изменить заявку отмеченного в таблице стыка."
             />
             <div className="my-1 border-t border-slate-100" />
@@ -252,6 +253,8 @@ export function HeatTreatmentHeaderActions({
               icon={ListFilter}
               tone="slate"
               onClick={() => runWorkflowAction(onOpenRequestRegistry)}
+              disabled={!canView}
+              disabledReason="Для просмотра истории требуется право просмотра ПСТО."
             />
           </div>
         ) : null}
@@ -273,7 +276,7 @@ export function HeatTreatmentHeaderActions({
               icon={Plus}
               onClick={() => runWorkflowAction(onAddResult)}
               disabled={!editable || (availability === 'ready' && resultDisabled)}
-              disabledReason="Нет заявок ПСТО, ожидающих результата. Сначала создайте заявку ПСТО."
+              disabledReason={editPermissionReason ?? 'Нет заявок ПСТО, ожидающих результата. Сначала создайте заявку ПСТО.'}
               description="Внести результаты по ожидающим заявкам ПСТО."
               availability={availability}
             />
@@ -282,7 +285,7 @@ export function HeatTreatmentHeaderActions({
               icon={ClipboardCheck}
               onClick={() => runWorkflowAction(onEditSelectedResults)}
               disabled={!editable || (editSelectedResultsDisabled)}
-              disabledReason="Выберите в таблице стык с уже внесенным результатом ПСТО."
+              disabledReason={editPermissionReason ?? 'Выберите в таблице стык с уже внесенным результатом ПСТО.'}
               description="Открыть результаты отмеченных в таблице стыков."
             />
             <div className="my-1 border-t border-slate-100" />
@@ -291,10 +294,9 @@ export function HeatTreatmentHeaderActions({
               icon={ListFilter}
               tone="slate"
               onClick={() => runWorkflowAction(onOpenResultRegistry)}
-              disabled={availability === 'ready' && resultRegistryDisabled}
-              disabledReason="История пока пуста: ни один цикл ПСТО еще не начат."
+              disabled={!canView}
+              disabledReason="Для просмотра истории требуется право просмотра ПСТО."
               description="Посмотреть заявки, результаты и циклы ПСТО/ТВМТ."
-              availability={availability}
             />
           </div>
         ) : null}
@@ -318,7 +320,7 @@ export function HeatTreatmentHeaderActions({
               tone="violet"
               onClick={() => runWorkflowAction(onCreateTvmtRequest)}
               disabled={!editable || (availability === 'ready' && createTvmtRequestDisabled)}
-              disabledReason="Нет стыков с проведенной ПСТО, ожидающих заявку ТВМТ."
+              disabledReason={editPermissionReason ?? 'Нет стыков с проведенной ПСТО, ожидающих заявку ТВМТ.'}
               description="Создать заявку ТВМТ после проведённой ПСТО."
               availability={availability}
             />
@@ -328,7 +330,7 @@ export function HeatTreatmentHeaderActions({
               tone="violet"
               onClick={() => runWorkflowAction(onAddTvmtResult)}
               disabled={!editable || (availability === 'ready' && addTvmtResultDisabled)}
-              disabledReason="Нет заявок ТВМТ, ожидающих результата. Сначала создайте заявку ТВМТ."
+              disabledReason={editPermissionReason ?? 'Нет заявок ТВМТ, ожидающих результата. Сначала создайте заявку ТВМТ.'}
               description="Внести результаты по ожидающим заявкам ТВМТ."
               availability={availability}
             />
@@ -338,10 +340,9 @@ export function HeatTreatmentHeaderActions({
               icon={ListFilter}
               tone="slate"
               onClick={() => runWorkflowAction(onOpenResultRegistry)}
-              disabled={availability === 'ready' && resultRegistryDisabled}
-              disabledReason="История пока пуста: ни один цикл ПСТО еще не начат."
+              disabled={!canView}
+              disabledReason="Для просмотра истории требуется право просмотра ПСТО."
               description="Заявки и заключения ТВМТ всех циклов. Просмотр и изменение во вкладках «Стыки» и «Документы»."
-              availability={availability}
             />
           </div>
         ) : null}
@@ -443,6 +444,10 @@ export function LnkHeaderActions({
   const toggleRequestMenu = () => {
     cancelPendingAction()
     const nextOpen = !isRequestMenuOpen
+    if (nextOpen) {
+      // The registry can open while save-related reads occupy the browser's connections.
+      void import('@/components/report-lnk-dialogs').then(module => module.preloadLnkRequestManager()).catch(() => undefined)
+    }
     setIsRequestMenuOpen(nextOpen)
     setIsResultMenuOpen(false)
     onWorkflowMenuOpenChange(nextOpen)

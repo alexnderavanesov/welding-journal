@@ -50,7 +50,7 @@ test('document transfer: IDs, distant cells, summaries and counters scale indepe
         const idsStart = performance.now()
         const ids = await read(kind, { idsOnly: true, revision: first.revision })
         expect(ids.rows).toEqual([]); expect(ids.ids).toHaveLength(count)
-        expect(statements).toBe(kind === 'generated' ? 2 : 5)
+        expect(statements).toBe(kind === 'generated' ? 2 : 4)
         measurements.push({ kind, count, joints: 100, name: 'full-ids', statements,
           milliseconds: performance.now() - idsStart, bytes: Buffer.byteLength(JSON.stringify(ids)) })
         const scenarios: Array<{ name: string; request: Partial<DocumentHistoryGridRequest> }> = [
@@ -63,7 +63,7 @@ test('document transfer: IDs, distant cells, summaries and counters scale indepe
           statements = 0
           const start = performance.now(), result = await read(kind, { ...request, revision: first.revision })
           const milliseconds = performance.now() - start, bytes = Buffer.byteLength(JSON.stringify(result))
-          expect(statements).toBe(kind === 'generated' ? 2 : 5)
+          expect(statements).toBe(kind === 'generated' ? 2 : 4)
           expect(result.total).toBe(count)
           if (name === 'groups') {
             expect(result.rows).toHaveLength(10)

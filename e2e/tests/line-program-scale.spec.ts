@@ -1,5 +1,5 @@
 import { expect, test } from '@playwright/test'
-import { cleanupLineProgramProjects, withLineProgramFixture } from '../line-program-fixtures'
+import { cleanupLineProgramProjects, expectedInitialSectionReads, withLineProgramFixture } from '../line-program-fixtures'
 import { rpcName } from '../rpc'
 
 test('500 стыков: ограниченный DOM, поиск последней записи и отсутствие повторных RPC', async ({ page }) => {
@@ -39,9 +39,9 @@ test('500 стыков: ограниченный DOM, поиск последн�
     await page.evaluate(() => { window.dispatchEvent(new Event('focus')); window.dispatchEvent(new Event('online')) })
     await editor.getByRole('button', { name: 'Очистить поиск стыков' }).click()
     await editor.getByRole('button', { name: 'Вернуться к просмотру', exact: true }).click()
-    // One initial section and one independent search; opening details, focus
-    // and filtering the already loaded joint editor must not reload sections.
-    expect(calls.filter(name => name.startsWith('getLineProgramSection_'))).toHaveLength(2)
+    // Both selections need one page. Opening details and filtering the editor must not reload either one.
+    expect(calls.filter(name => name.startsWith('getLineProgramPage_'))).toHaveLength(2)
+    expect(calls.filter(name => name.startsWith('getLineProgramSection_'))).toHaveLength(await expectedInitialSectionReads())
     for (const prefix of ['getLineProgramCalculation_', 'getLineProgramJointPage_']) {
       expect(calls.filter(name => name.startsWith(prefix))).toHaveLength(1)
     }

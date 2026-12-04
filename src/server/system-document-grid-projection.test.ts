@@ -129,9 +129,9 @@ describe('compact indexed document grid projection', () => {
 
   it.each(['F1 F2', '1 F', 'F1  F2'])('keeps the complete ordered composition for phrase %s', search => {
     const current = compile(request({ search }))
-    expect(sourcePlan(current.sql)).toContain('as "filter_jointComposition"')
-    expect(sourcePlan(current.sql)).toContain('unnest(coalesce("filter_jointComposition"')
-    expect(sourcePlan(current.sql)).not.toContain('select 1 from weld_joints search_joint')
+    expect(sourcePlan(current.sql)).toContain('string_agg(nullif(btrim(joint.joint)')
+    expect(sourcePlan(current.sql)).toContain('select 1 from weld_joints search_joint')
+    expect(current.params).toContain(search.split(' ')[0].toLowerCase())
     expect(current.params).toContain(search.toLocaleLowerCase('ru-RU'))
   })
 

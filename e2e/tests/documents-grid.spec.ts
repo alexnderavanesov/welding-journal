@@ -448,8 +448,13 @@ test('document grid: exact selections survive unrelated blocks/groups; hydration
         expect(result.rows).toHaveLength(count)
         baseline ??= statements.length
         expect(statements).toHaveLength(baseline)
-        // Settings + aggregate, or transaction + index lock/state + aggregate.
-        expect(statements.length).toBe(kind === 'generated' ? 2 : 5)
+        // The published system registry reads readiness and rows in one snapshot.
+        expect(statements).toHaveLength(kind === 'generated' ? 2 : 4)
+        if (kind === 'system') {
+          expect(statements[0]).toMatch(/^begin isolation level repeatable read read only$/i)
+          expect(statements[1]).toContain('"app_settings"')
+          expect(statements[3]).toMatch(/^commit$/i)
+        }
         expect(statements.filter(statement => statement.includes('"block_rows" as materialized'))).toHaveLength(1)
         measurements.push({ kind, selected: count, statements: statements.length, bytes: Buffer.byteLength(JSON.stringify(result)) })
       }
@@ -952,7 +957,7 @@ scaleTest('document grid real 200k: bounded SQL, browser blocks, DOM and memory 
           expect(new Set(result.rows.map(row => row.id))).toEqual(new Set(scenario.request.selectedIds))
           expect(result.rowCount).toBe(scenario.expected)
         }
-        expect(statements).toHaveLength(kind === 'generated' ? 2 : 5)
+        expect(statements).toHaveLength(kind === 'generated' ? 2 : 4)
         expect(statements.filter(statement => statement.includes('"block_rows" as materialized'))).toHaveLength(1)
         expect(bytes).toBeLessThan(1_000_000)
         if (scenario.path === 'groups') {

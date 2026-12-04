@@ -8,6 +8,7 @@ import type { JournalSelectionSnapshot } from './journal-selection-summary'
 import type { WeldRow } from './dispatcher-types'
 import { journalReport, type JournalGridRequest, type JournalGridResult, type JournalRevision } from './journal-server-grid'
 import { isJournalRevisionError, journalReadErrorMessage, JOURNAL_CHANGED_MESSAGE } from './journal-read-error'
+import { journalBlockKey } from './journal-refresh-blocks'
 import { createJournalLeafCache } from './journal-leaf-cache'
 
 export type JournalServerSource = {
@@ -65,39 +66,49 @@ export function useJournalServerQuery(options: { report?: JournalGridRequest['re
   const installed = useRef('')
   const [notice, setNotice] = useState({ identity: '', expired: false })
   const expired = useRef('')
-  const revision = useRef<{ identity: string; value?: JournalRevision } | null>(null)
+  const revision = useRef<{ identity: string; value?: JournalRevision; total?: number } | null>(null)
   const leafCache = useRef(createJournalLeafCache())
   const summaryRequest = useRef<{ key: string; promise: Promise<WeldReportSummaryResult> } | null>(null)
   const columnFilters = useMemo<Record<string, string>>(() => JSON.parse(filters), [filters])
   const automaticRetry = useRef('')
   const recovering = useRef<string | null>(null)
-  const recoverRevision = useCallback((error: unknown) => {
+  // Installing the replacement root may precede the failed viewport block.
+  // Keep the retry spent until that particular read succeeds, even if a writer
+  // changes the database again between the root and the next scroll request.
+  const pendingBlockRetry = useRef<{ view: string; blocks: Set<string> } | null>(null)
+  const markExpired = useCallback((scope: string) => {
+    expired.current = scope
+    setNotice(previous => previous.identity === scope && previous.expired ? previous : { identity: scope, expired: true })
+  }, [])
+  const recoverRevision = useCallback((error: unknown, demand?: { view: string; blocks: string[] }) => {
     if (!isJournalRevisionError(error)) return false
     leafCache.current.clear()
     // Several blocks/counters can reject the same expired view together.
     if (identity !== current.current || recovering.current === identity) return true
-    if (installed.current === identity) {
+    if (installed.current === identity && !demand) {
       // Even a footer counter can discover a newer database revision. Keep the
       // installed rows and editable cards; refuse only reads pinned to this
       // expired positional snapshot until the user chooses to refresh it.
-      expired.current = identity
-      setNotice(previous => previous.identity === identity && previous.expired ? previous : { identity, expired: true })
+      markExpired(identity)
       return true
     }
     const retryKey = JSON.stringify([report, filters, options.sort, visit.id])
-    if (automaticRetry.current === retryKey) {
+    const pending = pendingBlockRetry.current
+    if (automaticRetry.current === retryKey || demand && pending?.view === demand.view && demand.blocks.some(key => pending.blocks.has(key))) {
       setState(previous => ({ ...previous, identity, ready: false, modelPending: false, error: new Error(JOURNAL_CHANGED_MESSAGE) }))
       return true
     }
+    if (demand) pendingBlockRetry.current = { view: demand.view, blocks: new Set(demand.blocks) }
     automaticRetry.current = retryKey
     recovering.current = identity
     setState(previous => ({ ...previous, ready: false, modelPending: false }))
     setGeneration(value => value + 1)
     return true
-  }, [identity, report, filters, options.sort, visit.id])
+  }, [identity, report, filters, options.sort, visit.id, markExpired])
   const refetch = useCallback(async (refreshDispatcher = true) => {
     leafCache.current.clear()
     automaticRetry.current = ''
+    pendingBlockRetry.current = null
     expired.current = ''
     setNotice({ identity: '', expired: false })
     summaryRequest.current = null
@@ -143,10 +154,15 @@ export function useJournalServerQuery(options: { report?: JournalGridRequest['re
       const summary = await pending.promise
       if (current.current === scope && summaryRequest.current === pending) setState(previous => previous.summary === summary && !previous.summaryError ? previous : ({ ...previous, summary, summaryError: undefined }))
     } catch (error) {
-      if (current.current === scope && isJournalRevisionError(error)) recoverRevision(error)
+      if (current.current === scope && summaryRequest.current === pending && isJournalRevisionError(error)) {
+        // The row response is coherent even if the counter expires before AG
+        // paints it. Never spend the viewport retry or reject those rows here.
+        leafCache.current.clear()
+        markExpired(scope)
+      }
       if (current.current === scope && summaryRequest.current === pending) setState(previous => ({ ...previous, summaryError: new Error(journalReadErrorMessage(error)) }))
     }
-  }, [report, columnFilters, filters, recoverRevision])
+  }, [report, columnFilters, filters, markExpired])
   const loadRequests = useCallback(async (requests: Pick<JournalGridRequest, 'groupBy' | 'route' | 'start' | 'end'>[], batch: boolean, signal?: AbortSignal) => {
     signal?.throwIfAborted()
     const request = requests[0]
@@ -161,16 +177,20 @@ export function useJournalServerQuery(options: { report?: JournalGridRequest['re
       expired.current = ''
       setNotice(previous => previous.identity ? { identity: '', expired: false } : previous)
     }
+    // A cached grid block may also carry AG row nodes with circular parents.
+    // Only its server coordinates identify a read or belong in the transport.
+    const blocks = requests.map(({ route, start, end }) => ({ route, start, end }))
+    const demandView = JSON.stringify([selectionIdentity, visit.id, request.groupBy])
     const activeRevision = revision.current
     const cacheGeneration = leafCache.current.generation
-    if (expired.current === scope) throw new Error(JOURNAL_CHANGED_MESSAGE)
     try {
+      if (expired.current === scope) throw new Error(JOURNAL_CHANGED_MESSAGE)
       const key = JSON.stringify([request.route, request.start, request.end])
       const cached = !batch && request.groupBy.length && request.route.length === request.groupBy.length
         ? leafCache.current.get(key) : undefined
       const results = cached && cached.revision === activeRevision.value ? [cached] : batch
         ? await readJournalGridBlocks({ data: { report, columnFilters, sort: options.sort, groupBy: request.groupBy,
-          blocks: requests.map(({ route, start, end }) => ({ route, start, end })), revision: activeRevision.value }, signal })
+          blocks, revision: activeRevision.value }, signal })
         : [await readJournalGrid({ data: { ...request, report, columnFilters, sort: options.sort,
           revision: activeRevision.value }, signal })]
       const result = results[0]
@@ -185,7 +205,13 @@ export function useJournalServerQuery(options: { report?: JournalGridRequest['re
         const { start, end } = requests[index]
         return page.rows.length !== Math.max(0, Math.min(end, page.rowCount) - start)
       })) throw new Error('Количество строк не совпадает с размером выборки. Повторите загрузку таблицы.')
+      const pending = pendingBlockRetry.current
+      if (pending?.view === demandView) {
+        for (const block of blocks) pending.blocks.delete(journalBlockKey(block))
+        if (!pending.blocks.size) pendingBlockRetry.current = null
+      }
       activeRevision.value = result.revision
+      if (!request.groupBy.length) activeRevision.total = result.rowCount
       requests.forEach((part, index) => {
         if (leafCache.current.generation === cacheGeneration && part.groupBy.length && part.route.length === part.groupBy.length) {
           leafCache.current.set(JSON.stringify([part.route, part.start, part.end]), results[index])
@@ -200,7 +226,7 @@ export function useJournalServerQuery(options: { report?: JournalGridRequest['re
     } catch (error) {
       if (revision.current !== activeRevision || scope !== current.current || signal?.aborted || recovering.current === scope) throw new DOMException('Загрузка отменена: выборка изменилась.', 'AbortError')
       if (scope === current.current && !signal?.aborted) {
-        if (recoverRevision(error)) {
+        if (recoverRevision(error, { view: demandView, blocks: blocks.map(journalBlockKey) })) {
           if (recovering.current === scope) throw new DOMException('Обновление версии журнала', 'AbortError')
           throw error
         }
@@ -208,7 +234,7 @@ export function useJournalServerQuery(options: { report?: JournalGridRequest['re
       }
       throw error
     }
-  }, [report, identity, options.enabled, options.sort, columnFilters, filters, loadSummary, recoverRevision])
+  }, [report, identity, selectionIdentity, visit.id, options.enabled, options.sort, columnFilters, loadSummary, recoverRevision])
   const load = useCallback<JournalServerSource['load']>(async (request, signal) => (await loadRequests([request], false, signal))[0], [loadRequests])
   const loadBlocks = useCallback<NonNullable<JournalServerSource['loadBlocks']>>((groupBy, blocks, signal) =>
     loadRequests(blocks.map(block => ({ ...block, groupBy })), true, signal), [loadRequests])
@@ -236,12 +262,17 @@ export function useJournalServerQuery(options: { report?: JournalGridRequest['re
   const ready = options.enabled && identity === requestedIdentity && state.identity === identity && state.ready
   return {
     source, rows: ready ? state.rows : [], rowsReady: ready, requestedIdentity, selectionIdentity,
-    totalCount: ready ? state.summary?.total : undefined,
+    // Ungrouped pages already include the exact full filtered count at their revision.
+    totalCount: ready ? state.summary?.total ?? revision.current?.total : undefined,
     acceptedWdiTotal: ready ? state.summary?.acceptedWdiTotal : undefined,
     availableRequestCount: ready ? state.summary?.availableRequestCount : undefined,
     summaryStatus: (error || summaryError ? 'error' : ready && state.summary ? 'ready' : 'pending') as 'error' | 'ready' | 'pending',
     summaryError,
-    retrySummary: () => { summaryRequest.current = null; void loadSummary(identity, revision.current?.value) },
+    retrySummary: () => {
+      if (expired.current === identity) { void refetch(false); return }
+      summaryRequest.current = null
+      void loadSummary(identity, revision.current?.value)
+    },
     isFetching: !ready, isLoading: options.enabled && !ready, error, refetch,
   }
 }

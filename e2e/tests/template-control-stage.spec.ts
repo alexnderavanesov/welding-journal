@@ -10,7 +10,7 @@ import { preHeatTreatmentControls, weldJoints } from '../../src/db/schema'
 import { syncSystemDocumentsForWeldChangesInTransaction } from '../../src/server/system-document-index'
 import { syncPreHeatTreatmentDocumentsInTransaction } from '../../src/server/pre-heat-treatment-system-documents'
 import { createDocumentTemplateFileStore, resolveDocumentTemplateStorageDirectory } from '../../src/server/document-template-files'
-import { previewSheetText } from '../document-sheet'
+import { downloadPreviewExcel, previewSheetText } from '../document-sheet'
 import { rpcName } from '../rpc'
 import { documentGridRow } from '../document-grid'
 
@@ -119,6 +119,42 @@ test('shared LNK constructor opens legacy bindings, cancels safely, saves and re
   await expect(dialog.getByRole('button', { name: 'A1 Дефекты ВИК', exact: true })).toBeVisible()
   await dialog.screenshot({ path: info.outputPath('shared-stage-fields.png') })
   await dialog.getByRole('button', { name: 'Закрыть', exact: true }).click()
+})
+
+test('paired material and stamp summary persists its checkbox without a repeating block', async ({ page }) => {
+  const bindings = [{ cell: 'A1', mode: 'summary', uniqueValues: false, parts: [
+    { field: 'element1', lineBreakAfter: true }, { field: 'element2', lineBreakAfter: true },
+    { field: 'stamp1K', lineBreakAfter: true }, { field: 'stamp1Z' },
+  ] }]
+  const config = { version: 1, sheetName: 'Бланк', bindings, nameConfig: { parts: [{ type: 'text', text: 'Общий документ' }] } }
+  await withE2eDatabase(async db => {
+    await db.query("update weld_joints set element_1='Труба', element_2='Труба', stamp_1_k='K31', stamp_1_z='K31' where project_title=$1", [project])
+    await db.query("update document_templates set constructor_config=$1 where id='weldingJournal'", [JSON.stringify(config)])
+  })
+
+  for (const unique of [true, false]) {
+    await page.goto('/settings')
+    const dialog = await builder(page, 'ЖСР')
+    await dialog.getByRole('cell', { name: 'Ячейка A1', exact: true }).click()
+    const toggle = dialog.getByRole('checkbox', { name: /Убрать повторяющиеся значения/ })
+    await expect(toggle).toBeChecked({ checked: !unique })
+    await toggle.setChecked(unique)
+    await dialog.getByRole('button', { name: 'Сохранить конструктор', exact: true }).click()
+    await expect(dialog).toBeHidden()
+    const saved = JSON.parse((await stored('weldingJournal')).constructor_config)
+    expect(saved.repeatRow).toBeUndefined()
+    expect(saved.bindings[0].uniqueValues).toBe(unique)
+
+    await page.goto('/documents')
+    await page.getByRole('button', { name: 'ЖСР', exact: true }).click()
+    const document = await documentGridRow(page, 'E2E-STAGE-GENERAL')
+    await document.titleCell.getByRole('button', { name: 'E2E-STAGE-GENERAL', exact: true }).click()
+    const modal = page.getByRole('dialog', { name: 'Предпросмотр документа', exact: true })
+    const values = unique ? ['Труба', 'K31'] : ['Труба', 'Труба', 'K31', 'K31']
+    expect((await previewSheetText(modal)).match(/Труба|K31/g)).toEqual(values)
+    const { workbook } = await downloadPreviewExcel(page, modal)
+    expect(workbook.Sheets.Бланк.A1.v).toBe(values.join('\n'))
+  }
 })
 
 test('unresaved legacy templates preview and export the correct stage; the general document contains both', async ({ page }) => {

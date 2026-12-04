@@ -58,6 +58,23 @@ describe('weld form suggestions SQL', () => {
     ])
   })
 
+  it('filters a single isometry identifier on raw text while keeping normalized phrase and blank searches', () => {
+    const compile = (isometry: string) => new PgDialect().sqlToQuery(buildWeldFormSuggestionsQuery({
+      fieldKey: 'isometry', draft: { id: 17, isometry },
+    })!)
+    const single = compile('  ИЗО_Ё/12-A.3  ')
+    expect(single.sql).toContain('where strpos(lower("weld_joints"."isometry"),')
+    expect(single.sql).toContain(`regexp_replace(coalesce("weld_joints"."isometry"::text, ''), '[[:space:]]+'`)
+    expect(single.params).toContain('изо_ё/12-a.3')
+    expect(single.params).toContain(17)
+    const phrase = compile('ИЗО\t   12')
+    expect(phrase.sql).toContain('strpos(lower("suggestion_source"."value"),')
+    expect(phrase.params).toContain('изо 12')
+    const blank = compile(' - ')
+    expect(blank.sql).toContain(`"suggestion_source"."value" <> '-'`)
+    expect(blank.sql).not.toContain('strpos(')
+  })
+
   it('returns no query for a virtual field without a database source column', () => {
     expect(buildWeldFormSuggestionsQuery({
       fieldKey: 'dispatcherTasks',

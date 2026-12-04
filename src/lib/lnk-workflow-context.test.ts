@@ -177,22 +177,22 @@ describe('LNK workflow context routing', () => {
     })).toBe(false)
   })
 
-  it('loads request document options separately from the menu counters', () => {
+  it('loads existing documents only for extension, management or field editing', () => {
     const base = {
       isLnkReportActive: true,
       shouldLoadFullWeldRows: false,
-      isLnkRequestModalOpen: false,
+      isLnkRequestExtensionOpen: false,
       isLnkRequestManagerOpen: false,
       isLnkFieldEditing: false,
     }
 
     expect(shouldLoadLnkWorkflowRequestSummary(base)).toBe(false)
-    expect(shouldLoadLnkWorkflowRequestSummary({ ...base, isLnkRequestModalOpen: true })).toBe(true)
+    expect(shouldLoadLnkWorkflowRequestSummary({ ...base, isLnkRequestExtensionOpen: true })).toBe(true)
     expect(shouldLoadLnkWorkflowRequestSummary({ ...base, isLnkRequestManagerOpen: true })).toBe(true)
     expect(shouldLoadLnkWorkflowRequestSummary({ ...base, isLnkFieldEditing: true })).toBe(true)
     expect(shouldLoadLnkWorkflowRequestSummary({
       ...base,
-      isLnkRequestModalOpen: true,
+      isLnkRequestExtensionOpen: true,
       shouldLoadFullWeldRows: true,
     })).toBe(false)
   })

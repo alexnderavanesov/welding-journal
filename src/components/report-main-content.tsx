@@ -1,4 +1,5 @@
 import { lazy, Suspense, type ReactNode } from 'react'
+import { useLineSchemeRegistry } from '@/lib/use-line-scheme-registry'
 import type { WelderStampsRegistryProps } from '@/components/welder-stamps-registry'
 import type { DocumentsPageType } from '@/components/documents-page'
 import type { WeldTableProps } from '@/lib/weld-report-table-types'
@@ -57,6 +58,15 @@ type ReportMainContentProps = {
   reportExportFieldsRef?: WeldReportExportFieldsRef
 }
 
+// Only the authorized scheme section mounts this query. The UI module and
+// project settings may load concurrently with the registry's one observer.
+function LineSchemesSection({ onOpenJoint }: { onOpenJoint?: (id: number) => void }) {
+  const registry = useLineSchemeRegistry()
+  return <Suspense fallback={<ReportSectionFallback label="Загружаем схемы линий" />}>
+    <LineSchemesPage registry={registry} onOpenJoint={onOpenJoint} />
+  </Suspense>
+}
+
 export function ReportMainContent({
   onCancelEarlyCoil,
   activeReport,
@@ -79,7 +89,7 @@ export function ReportMainContent({
   journalSummary,
   reportExportFieldsRef,
 }: ReportMainContentProps) {
-  if (activeReport === 'lineSchemes') return <Suspense fallback={<ReportSectionFallback label="Загружаем схемы линий" />}><LineSchemesPage onOpenJoint={onOpenDocumentJointHistory} /></Suspense>
+  if (activeReport === 'lineSchemes') return <LineSchemesSection onOpenJoint={onOpenDocumentJointHistory} />
   if (activeReport === 'percentageLines') {
     return <Suspense fallback={<ReportSectionFallback label="Загружаем программу линий" />}>
       <LineProgramPage onOpenReportRows={onOpenReportRowIds} navigationRequest={percentageLineNavigationRequest} onNavigationHandled={onPercentageLineNavigationRequestHandled} />

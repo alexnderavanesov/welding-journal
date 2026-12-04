@@ -5,12 +5,13 @@ import { beforeEach, describe, expect, it, vi } from 'vitest'
 import { PstoResultManagerDialog } from '@/components/psto-result-manager-dialog'
 import type { WeldRow } from '@/lib/dispatcher-types'
 
-const access = vi.hoisted(() => ({ canDelete: true }))
+const access = vi.hoisted(() => ({ canDelete: true, canEdit: true }))
 const documents = vi.hoisted(() => ({ list: vi.fn(), context: vi.fn(), change: vi.fn(), confirm: vi.fn(), password: vi.fn() }))
-vi.mock('@/lib/security-context', () => ({ useAccess: () => ({ can: (permission: string) => permission !== 'psto.delete' || access.canDelete }), useSecurityGuard: () => ({ requireEditPassword: documents.password }) }))
+vi.mock('@/lib/security-context', () => ({ useAccess: () => ({ can: (permission: string) => permission === 'psto.edit' ? access.canEdit : permission !== 'psto.delete' || access.canDelete }), useSecurityGuard: () => ({ requireEditPassword: documents.password }) }))
 vi.mock('@/lib/confirm-action-context', () => ({ useConfirmAction: () => documents.confirm }))
 vi.mock('@/server/weld-mutations-api', () => ({ changeSystemDocumentDate: documents.change }))
 beforeEach(() => {
+  access.canEdit = true
   access.canDelete = true
   documents.list.mockReset().mockResolvedValue({ rows: [], total: 0 })
   documents.context.mockReset().mockReturnValue({ data: { rows: [{ id: 1 }, { id: 2 }], sourcePositions: [] }, isPending: false, isError: false })
@@ -20,6 +21,20 @@ beforeEach(() => {
 })
 
 describe('PstoResultManagerDialog', () => {
+  it('distinguishes an empty history from an unfinished or failed read', () => {
+    const props = { rows: [], isPending: false, canOpenDocument: false, onClose: vi.fn(),
+      onRenameDiagram: vi.fn(), onDeleteResult: vi.fn(), onOpenDocument: vi.fn(), onOpenJournalRows: vi.fn(), onCopyDocumentName: vi.fn() }
+    const retry = vi.fn()
+    const { rerender } = render(<PstoResultManagerDialog {...props} rowsLoading />)
+    expect(screen.getByText('Загрузка циклов ПСТО/ТВМТ…')).toBeVisible()
+    expect(screen.queryByText('Циклы ПСТО/ТВМТ не найдены.')).toBeNull()
+    rerender(<PstoResultManagerDialog {...props} onRetryRows={retry} />)
+    fireEvent.click(within(screen.getByRole('alert')).getByRole('button', { name: 'Повторить' }))
+    expect(retry).toHaveBeenCalledOnce()
+    rerender(<PstoResultManagerDialog {...props} />)
+    expect(screen.getByText('Циклы ПСТО/ТВМТ не найдены.')).toBeVisible()
+  })
+
   it('limits documents to all primary and repeat stages of selected joints', async () => {
     const row = { id: 7, pstoRequired: 'да',
       pstoRequest: 'ПСТО-1', pstoRequestDate: '2026-08-02', pstoResult: 'проведено', pstoDate: '2026-08-03', heatTreatmentDiagram: 'Д-1',
@@ -46,6 +61,28 @@ describe('PstoResultManagerDialog', () => {
       expect(list.getByText('Найдено документов: 2')).toBeVisible()
     }
     expect(documents.list).not.toHaveBeenCalled()
+  })
+  it.each([false, true])('preserves stage viewing and permits its editing panel only for an available action (delete=%s)', canDelete => {
+    access.canEdit = false
+    access.canDelete = canDelete
+    const row = { id: 8, rowVersion: '108', pstoRequired: 'да', pstoRequest: 'ПСТО-8', pstoRequestDate: '2026-09-01' } as WeldRow
+    render(<PstoResultManagerDialog rows={[row]} isPending={false} canOpenDocument={false}
+      onClose={vi.fn()} onRenameDiagram={vi.fn()} onDeleteResult={vi.fn()} onOpenDocument={vi.fn()}
+      onOpenJournalRows={vi.fn()} onCopyDocumentName={vi.fn()} />)
+    const heading = screen.getByRole('heading', { name: 'Заявка ПСТО' })
+    const card = within(heading.closest('article')!)
+    expect(card.getByText('ПСТО-8', { exact: true })).toBeVisible()
+    const edit = card.getByRole('button', { name: 'Редактировать' })
+    expect((edit as HTMLButtonElement).disabled).toBe(!canDelete)
+    fireEvent.contextMenu(heading)
+    const menuAction = within(screen.getByTestId('context-action-menu')).getByRole('button', { name: 'Внести изменения' })
+    expect((menuAction as HTMLButtonElement).disabled).toBe(!canDelete)
+    if (canDelete) {
+      fireEvent.click(menuAction)
+      fireEvent.change(card.getByRole('textbox', { name: 'Наименование заявки только этого стыка' }), { target: { value: 'ПСТО-9' } })
+      expect(card.getByRole('button', { name: 'Удалить этап' })).toBeEnabled()
+      expect(card.getByRole('button', { name: 'Сохранить изменения' })).toBeDisabled()
+    }
   })
   it('explains missing stage-delete permission and keeps request correction available', () => {
     access.canDelete = false

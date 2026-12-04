@@ -6,20 +6,20 @@ import { deserializeRpcPayload, rpcName } from './rpc'
 
 // Native input and the first animation frame with the required DOM state are
 // collected in Chrome. Assertions and the Playwright driver can poll later.
-export type Target = { selector: string; text?: string; contains?: boolean; textPattern?: string; nextTextPattern?:string; value?: string; frame?: boolean; nextDocument?: boolean }
+export type Target = { selector: string; text?: string; contains?: boolean; textPattern?: string; nextTextPattern?:string; contextText?:{selector:string;pattern:string}; value?: string; frame?: boolean; nextDocument?: boolean; historyTraversal?: boolean }
 type ReportFields = { report?:string; kind?:string; fieldKeys?:string[]; columnFilters?:Record<string,string> }
 type DownloadHttp = { path:string; bodyHash?:string; requestShape?:{report?:string; kind?:string; columns:number; filterKeys:string[]}; requestStartedAt:number|null; sendToHeadersMs:number|null; sendToLastByteMs:number|null }
 type RequestPhase = { name:string; inputHash?:string; statistic?:{tab:string; from:string; to:string; allDates:boolean; projects:number}; startedAt:number; fromInputMs:number; toHeadersMs:number|null; endFromInputMs:number|null }
 type PaintResult = { name: string; inputToFrameMs: number | null; nativeFrame: boolean; downloadCompleteMs?: number; downloadHttp?: DownloadHttp[]; requestPhases?: RequestPhase[]; observedFrames?: number; emptyParentFrames?: number; hiddenParentFrames?:number }
 
-export async function captureFinishedDownload(page: Page, click: () => Promise<void>) {
+export async function captureFinishedDownload(page: Page, click: () => Promise<void>, timeout?: number) {
   const requests:Request[] = []
   const trackExport = (request:Request) => {
     if (['/api/report-excel','/api/document-history-report'].includes(new URL(request.url()).pathname)) requests.push(request)
   }
   page.on('request',trackExport)
   try {
-    const [download] = await Promise.all([page.waitForEvent('download'), click()])
+    const [download] = await Promise.all([page.waitForEvent('download',{timeout}), click()])
     const file = await download.path()
     const receivedAt = Date.now()
     expect(await download.failure()).toBeNull()
@@ -44,7 +44,7 @@ export async function captureFinishedDownload(page: Page, click: () => Promise<v
     return file!
   } finally { page.off('request',trackExport) }
 }
-function watchTarget(config: { target?: Target; opening?: boolean }) {
+export function watchTarget(config: { target?: Target; opening?: boolean; measureFrames?:boolean; journalPhases?:boolean }) {
   if (window.top !== window || location.origin === 'null') return
   const route = location.pathname
   const params = new URLSearchParams(location.search)
@@ -76,25 +76,61 @@ function watchTarget(config: { target?: Target; opening?: boolean }) {
   const required = target
   const pattern = required.textPattern === undefined ? null : new RegExp(required.textPattern)
   const nextPattern = required.nextTextPattern === undefined ? null : new RegExp(required.nextTextPattern)
+  const contextPattern = required.contextText && new RegExp(required.contextText.pattern)
   const result = config.opening ? 'scale-opening-frame' : 'scale-target-frame'
   const watches = window as unknown as {scaleTargetWatch?: AbortController}
   watches.scaleTargetWatch?.abort()
   const watch = new AbortController()
   watches.scaleTargetWatch = watch
   performance.clearMarks(result)
+  if(config.measureFrames) performance.clearMarks('scale-result-frame-statistics')
   const start = () => {
     const origin = config.opening ? 0 : performance.now()
-    const tick = () => {
+    let previous=config.opening?undefined:origin
+    const deltas:number[]=[]
+    const journalPhases:Array<{at:number;editor:boolean;gridBusy:string|null}>=[]
+    const slowFrames:Array<{from:number;to:number;duration:number}>=[]
+    const tick = (frameTime:number) => {
       if (watch.signal.aborted) return
+      if(config.measureFrames){
+        if(previous!==undefined) {
+          const duration=Math.max(0,frameTime-previous)
+          deltas.push(duration)
+          if(config.journalPhases && duration>=80) slowFrames.push({
+            from:performance.timeOrigin+previous,to:performance.timeOrigin+frameTime,duration})
+        }
+        previous=frameTime
+      }
+      if(config.journalPhases){
+        const editor=!!document.querySelector('[role=dialog]')
+        const gridBusy=document.querySelector('.journal-grid-frame')?.getAttribute('aria-busy')??null
+        const last=journalPhases.at(-1)
+        if(!last||last.editor!==editor||last.gridBusy!==gridBusy)journalPhases.push({at:Date.now(),editor,gridBusy})
+      }
       const root = required.frame ? document.querySelector<HTMLIFrameElement>('[role=dialog] iframe')?.contentDocument : document
-      const visible = root && Array.from(root.querySelectorAll(required.selector)).some(element => {
+      const correctContext = !required.contextText || !!root && Array.from(root.querySelectorAll(required.contextText.selector))
+        .some(element => contextPattern!.test(element.textContent?.trim() ?? ''))
+      const visible = root && correctContext && Array.from(root.querySelectorAll(required.selector)).some(element => {
         const value = element.textContent?.trim() ?? ''
-        return element.getClientRects().length > 0 && (!pattern || pattern.test(value)) &&
+        const view = element.ownerDocument.defaultView
+        const rect = element.getBoundingClientRect()
+        return view && rect.width > 0 && rect.height > 0 && rect.right > 0 && rect.bottom > 0 &&
+          rect.left < view.innerWidth && rect.top < view.innerHeight &&
+          element.checkVisibility({ opacityProperty:true, visibilityProperty:true }) && (!pattern || pattern.test(value)) &&
           (!nextPattern || nextPattern.test(element.nextElementSibling?.textContent ?? '')) &&
           (required.value === undefined || (element as HTMLInputElement).value === required.value) && (required.text === undefined ||
           (required.contains ? value.includes(required.text) : value === required.text))
       })
-      if (visible) performance.mark(result, {detail:performance.now()-origin})
+      if (visible) {
+        performance.mark(result, {detail:performance.now()-origin})
+        if(config.measureFrames){
+          deltas.sort((a,b)=>a-b)
+          performance.mark('scale-result-frame-statistics',{detail:{maxFrameMs:deltas.at(-1)??null,
+            p95FrameMs:deltas[Math.ceil(deltas.length*.95)-1]??null,frames:deltas.length,
+            framesOver50Ms:deltas.filter(delta=>delta>50).length,
+            ...(config.journalPhases?{journalPhases,slowFrames,visibility:document.visibilityState,hasFocus:document.hasFocus()}:{})}})
+        }
+      }
       else if (performance.now()-origin < 300000) requestAnimationFrame(tick)
     }
     requestAnimationFrame(tick)
@@ -104,7 +140,11 @@ function watchTarget(config: { target?: Target; opening?: boolean }) {
     const controller = new AbortController()
     watch.signal.addEventListener('abort',()=>controller.abort(),{once:true})
     const trigger = () => { controller.abort(); start() }
-    for (const type of ['pointerdown','input','keydown']) document.addEventListener(type,trigger,{capture:true,signal:controller.signal})
+    if (required.historyTraversal) {
+      window.addEventListener('popstate',()=>{performance.mark('scale-input');trigger()},{capture:true,once:true,signal:controller.signal})
+    } else {
+      for (const type of ['pointerdown','input','keydown']) document.addEventListener(type,trigger,{capture:true,signal:controller.signal})
+    }
   }
 }
 export async function audit(page: Page, info: TestInfo, run: (measure: ReturnType<typeof createMeasurement>, probe: Awaited<ReturnType<typeof createSmoothnessProbe>>) => Promise<void>) {
@@ -194,11 +234,12 @@ function createMeasurement(page: Page, probe: Awaited<ReturnType<typeof createSm
       const downloadHttp = downloadCompleteMs === undefined ? undefined : await page.evaluate(() =>
         (performance.getEntriesByName('scale-download-http').at(-1) as PerformanceMark | undefined)?.detail as DownloadHttp[] | undefined)
       let requestPhases:RequestPhase[]|undefined
-      if (/^(statistics|default-month:statistics|open:\/statistics|sidebar:\/statistics|search:journal|registry:Все результаты ЛНК|program:(Опоры|support-ready)|docs:(server-search|find-exact-request|report|isolated-preview)|journal:(prefix-8000|expand-group))(?::|$)/.test(name)) {
+      const focusedEntry = (process.env.AUDIT_SCALE_FOCUSED_ENTRIES === '1' || process.env.AUDIT_SCALE_NESTED_ONLY === '1') && name.startsWith('open:/')
+      if (focusedEntry || name.startsWith('docs:') || name.startsWith('journal-18000:') || name.startsWith('wide-statistics:') || /^(statistics|default-month:statistics|open:\/statistics|sidebar:\/statistics|search:journal|registry:Все результаты ЛНК|program:(Опоры|support-ready|stamp-breakdown|nested-joints|full-correct-first-row)|journal:(prefix-8000|expand-group))(?::|$)/.test(name)) {
         const input=await page.evaluate(direct=>{
           const event=performance.getEntriesByName('scale-input')[0]
           return event ? performance.timeOrigin+event.startTime : direct ? performance.timeOrigin : null
-        },name.startsWith('open:/statistics') || name.startsWith('default-month:statistics'))
+        },focusedEntry || name.startsWith('open:/statistics') || name.startsWith('default-month:statistics'))
         if (input) requestPhases=history.flatMap(({request,observedAt})=>{
           const timing=request.timing(), start=(timing.startTime>0 ? timing.startTime : observedAt)-input
           const end=timing.responseEnd<0 ? null : start+timing.responseEnd

@@ -143,25 +143,25 @@ test('family SQL is equivalent to full-line hydration then JS filtering for whit
   // The plain domain snapshot above needs no Start request context. Public
   // createServerFn reads below must use the authenticated HTTP boundary.
   const observed = page.waitForResponse(response => response.url().includes('/_serverFn/') &&
-    /^getLineProgramSection(?:_|$)/.test(rpcName(response.url())))
+    /^getLineProgramPage(?:_|$)/.test(rpcName(response.url())))
   await page.goto('/line-program')
-  const section = await observed
-  expect(section.ok()).toBe(true)
-  await section.finished()
+  const firstPage = await observed
+  expect(firstPage.ok()).toBe(true)
+  await firstPage.finished()
   try {
     for (const { line, rows } of snapshot.expected) {
       const data = { id: line.id, family: line.family }
       const contextual = attachProgramRepairRequirements(rows, new Set(), snapshot.settings)
-      const result = unpackProgramRows(await publicRead(page, section.url(), 'getLineProgramJointPage', data))
+      const result = unpackProgramRows(await publicRead(page, firstPage.url(), 'getLineProgramJointPage', data))
       expect(result.total).toBe(rows.length)
       expect(result.rows.map(row => ({ id: row.id, state: row.programChainState, requirements: row.programRepairRequirements })))
         .toEqual(contextual.map(row => ({ id: row.id, state: row.programChainState, requirements: row.programRepairRequirements })))
-      const calculated = await publicRead(page, section.url(), 'getLineProgramCalculation', data)
+      const calculated = await publicRead(page, firstPage.url(), 'getLineProgramCalculation', data)
       const reference = calculateLineProgram(contextual, line.weldControlPercent!, line.pvkControlPercent!, snapshot.settings, new Set(), line.family === 'supports')
       expect(calculated.stamps.map(value => ({ stamp: value.stamp, count: value.count })))
         .toEqual(reference.map(value => ({ stamp: value.stamp, count: value.rowIds.length })))
       const options = { ...data, kind: 'common' as const, list: 'physical' as const, page: 0 }
-      expect(await publicRead(page, section.url(), 'getLineProgramExplanation', options)).toEqual(explainLineProgram(rows, line.weldControlPercent!, line.pvkControlPercent!, {
+      expect(await publicRead(page, firstPage.url(), 'getLineProgramExplanation', options)).toEqual(explainLineProgram(rows, line.weldControlPercent!, line.pvkControlPercent!, {
         ...options, support: line.family === 'supports', lineId: line.id, approved: new Set(), settings: snapshot.settings,
       }))
     }

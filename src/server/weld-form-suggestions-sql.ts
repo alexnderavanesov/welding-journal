@@ -71,6 +71,13 @@ export function buildWeldFormSuggestionsQuery({
   if (sourceExpressions.length === 0) return null
 
   const query = normalizeWeldFormSuggestionText(draft[fieldKey])
+  // Collapsing whitespace cannot add or remove a match for one identifier
+  // token. The projected value still needs normalization for grouping/display.
+  const valueFilter = fieldKey === 'isometry' && /^[a-zа-яё0-9._/-]+$/.test(query)
+    ? sql`strpos(lower(${weldJoints.isometry}), ${query}) > 0`
+    : sql`"suggestion_source"."value" <> ''
+        and "suggestion_source"."value" <> '-'
+        ${query ? sql`and strpos(lower("suggestion_source"."value"), ${query}) > 0` : sql``}`
   const contextExpression = buildSuggestionContextExpression(fieldKey)
   const scoreExpression = buildSuggestionScoreExpression(draft)
   const currentId = typeof draft.id === 'number' && Number.isInteger(draft.id)
@@ -90,10 +97,8 @@ export function buildWeldFormSuggestionsQuery({
       cross join lateral (
         values ${sql.join(sourceExpressions, sql`, `)}
       ) as "suggestion_source"("value", "source_order")
-      where "suggestion_source"."value" <> ''
-        and "suggestion_source"."value" <> '-'
+      where ${valueFilter}
         ${currentId === null ? sql`` : sql`and ${weldJoints.id} <> ${currentId}`}
-        ${query ? sql`and strpos(lower("suggestion_source"."value"), ${query}) > 0` : sql``}
     )
     select
       "value",

@@ -135,6 +135,40 @@ async function cleanup(project: string, session?: { context: BrowserContext; ema
   if (session) await withE2eDatabase(db => db.query('delete from auth_users where email=$1', [session.email]))
 }
 
+test('читатель ПСТО открывает ссылку на повтор и возвращается к нему после F5 и навигации', async ({ browser, baseURL }) => {
+  const project = `WORKFLOW-READER-${randomUUID()}`
+  const documents = await seed(project)
+  const repeat = documents.find(doc => doc.key === 'repeat')!
+  const session = await login(browser, baseURL!, 'psto', 'view')
+  const { page } = session
+  try {
+    const history = page.getByRole('dialog').filter({ has: page.getByRole('heading', { name: 'История ПСТО и ТВМТ', exact: true }) })
+    const repeated = history.getByRole('tab', { name: 'Повтор #2', exact: true })
+    const primary = history.getByRole('tab', { name: 'Основной цикл', exact: true })
+    const diagram = history.locator('[data-cycle-stage="pstoResult"]')
+    await page.goto(`/psto?panel=history&rowId=${repeat.ids[0]}&cycle=2&stage=tvmtResult`)
+    await expect(repeated).toHaveAttribute('aria-selected', 'true')
+    await expect(diagram).toContainText(repeat.reference.title)
+    await expect(diagram.getByRole('button', { name: 'Редактировать', exact: true })).toBeDisabled()
+    await page.reload()
+    await expect(repeated).toHaveAttribute('aria-selected', 'true')
+    await expect(diagram).toContainText(repeat.reference.title)
+    await primary.click()
+    await expect(diagram).toContainText('Precondition diagram')
+    await page.goBack()
+    await expect(diagram).toContainText(repeat.reference.title)
+    await page.goForward()
+    await expect(primary).toHaveAttribute('aria-selected', 'true')
+    await page.goto('/psto?panel=requests')
+    await expect(history.getByPlaceholder('Стык, линия или документ')).toBeVisible()
+    await page.goto('/psto?panel=program&programTab=exceptions')
+    await expect(page.getByText('Действующие исключения', { exact: true })).toBeVisible()
+    await page.goto('/psto?panel=result-editor')
+    await expect(page.getByText('Это окно или запись недоступны по текущей ссылке.', { exact: true })).toBeVisible()
+    await expect(page.getByRole('dialog')).toHaveCount(0)
+  } finally { await cleanup(project, session) }
+})
+
 for (const area of ['lnk', 'psto'] as const) test(`${area}: own-only editor reads and renames every own stage, keeps foreign data and generic documents closed`, async ({ browser, baseURL }) => {
   const project = `WORKFLOW-RIGHTS-${randomUUID()}`
   const documents = await seed(project)

@@ -91,6 +91,7 @@ test('reference deletion alone allows archive and deletion, while editing stays 
     await expect(technology.getByRole('button', { name: 'Изменить', exact: true })).toBeDisabled()
     await technology.getByRole('button', { name: 'Удалить', exact: true }).click()
     await page.getByRole('dialog').getByRole('button', { name: 'Удалить ТК', exact: true }).click()
+    await expect(page.getByText('Технологическая карта удалена.', { exact: true })).toBeVisible()
     await expect(technology).toHaveCount(0)
     expect(await withE2eDatabase(async db => (await db.query('select id from technology_cards where id=$1', [card.id])).rowCount)).toBe(0)
     expect(await withE2eDatabase(async db => (await db.query("select count(*)::int n from audit_operations where actor_id=(select id from auth_users where email=$1) and action in ('archiveSpecialist','changeTechnologyCard')", [email])).rows[0].n)).toBe(2)

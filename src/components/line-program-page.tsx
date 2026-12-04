@@ -62,6 +62,7 @@ export function LineProgramPage(props: Props) {
 function LineProgramContent({ navigationRequest, onNavigationHandled, onOpenReportRows }: Props) {
   const { can } = useAccess()
   const canEdit = can('lines.edit')
+  const canExport = can('lines.export')
   const [deleting, setDeleting] = useState<LineProgramRecord | null>(null)
   const [overviewApi, setOverviewApi] = useState<GridApi | null>(null)
   const rootRef = useRef<HTMLDivElement>(null)
@@ -101,7 +102,7 @@ function LineProgramContent({ navigationRequest, onNavigationHandled, onOpenRepo
   const [sectionReturn, setSectionReturn] = useState<{ lineId: number; state: ProgramSectionDialogState } | null>(null)
   const openSectionCalculation = (metric: ProgramSectionMetric) => { setSectionReturn(null); setSectionMetric(metric) }
   const reports = useRef<LineProgramReportsHandle>(null)
-  const scopeMenu = useProgramScopeMenu(request => reports.current?.open(request))
+  const scopeMenu = useProgramScopeMenu(canExport ? request => reports.current?.open(request) : undefined)
   const client = useQueryClient()
   const needle = debouncedSearch.trim().slice(0, 200).toLocaleLowerCase('ru')
   const searchReady = search.trim().slice(0, 200).toLocaleLowerCase('ru') === needle
@@ -114,9 +115,21 @@ function LineProgramContent({ navigationRequest, onNavigationHandled, onOpenRepo
   const sectionBehindPage = !!cachedSection?.data && (cachedSection.data.revision ?? 0) < latestPageRevision
   const hasCachedSection = !!cachedSection?.data && !cachedSection.isInvalidated && !sectionBehindPage
   const pageQuery = useQuery({ queryKey: pageKey,
-    queryFn: () => getLineProgramPage({ data: { tab, search: needle, page } }),
+    queryFn: ({ signal }) => getLineProgramPage({ data: { tab, search: needle, page }, signal }),
     enabled: searchReady && !hasCachedSection && cachedPage?.status !== 'error', ...lineProgramQueryPolicy, retry: false, retryOnMount: false })
-  const query = useQuery({ queryKey: sectionKey, queryFn: () => getLineProgramSection({ data: { tab, search: needle } }),
+  const query = useQuery({ queryKey: sectionKey, queryFn: () => {
+    // A freshly fetched first page can already contain the entire selection.
+    // Previously visited or invalidated sections must still verify other users' edits.
+    const first = pageQuery.data
+    const section = client.getQueryState(sectionKey)
+    const pageState = client.getQueryState(pageKey)
+    if (!section?.data && !section?.isInvalidated && pageQuery.isFetchedAfterMount &&
+      first && first.page === 0 && first.total === first.rows.length && first.revision >= latestPageRevision &&
+      pageState?.data === first && !pageState.isInvalidated && pageState.fetchStatus === 'idle') {
+      return { rows: first.rows, revision: first.revision }
+    }
+    return getLineProgramSection({ data: { tab, search: needle } })
+  },
     enabled: searchReady && cachedSection?.status !== 'error' && (hasCachedSection || pageQuery.isSuccess && !pageQuery.isFetching), ...lineProgramQueryPolicy,
     // A new visit must see other users' saves even inside the 30-second cache
     // window. Keep cached rows while reading one fresh section; no extra page
@@ -285,21 +298,30 @@ function LineProgramContent({ navigationRequest, onNavigationHandled, onOpenRepo
   const sectionContext = `${tab === 'lines' ? 'Все линии' : tab === 'full' ? '100%-ные линии' : tab === 'supports' ? 'Опоры' : 'Процентные линии'}${debouncedSearch.trim() ? ` · поиск: ${debouncedSearch.trim()}` : ''}`
   const filterName = tab === 'supports' && filter === 'common' ? SUPPORT_PROGRAM_DEMAND_LABELS.common : filterNames[filter]
   const reportContext = `${sectionContext} · ${filterName}`
-  const reportDisabled = !summaryReady || query.isFetching || gridView?.source !== visible
+  const reportRows = useMemo(() => {
+    if (!gridView) return null
+    // Immutable AG Grid rows emit no rowDataUpdated when only the containing
+    // array changes. Its last filtered/sorted model still describes these rows.
+    const source = gridView.source
+    if (source !== visible && (source.length !== visible.length || source.some((row, i) => row !== visible[i]))) return null
+    return gridView.rows
+  }, [gridView, visible])
+  const reportDisabled = !summaryReady || query.isFetching || reportRows === null
   const filteredCount = summaryReady ? filtered.length : '…'
   const filteredCountLabel = summaryReady ? `Линий: ${filtered.length}` : 'Идёт подсчёт линий'
   const filteredDescription = `${filterName} · ${summaryReady ? `линий: ${filtered.length}` : 'идёт подсчёт'}`
   const reportIds = useMemo(() => {
+    if (!reportRows) return []
     const members = new Set(filtered.map(line => line.id))
-    return gridView?.source === visible ? gridView.rows.filter(line => members.has(line.id)).map(line => line.id) : []
-  }, [gridView, visible, filtered])
+    return reportRows.filter(line => members.has(line.id)).map(line => line.id)
+  }, [reportRows, filtered])
   const selectFilter = (next: Filter) => { update({ ...clearLineFocus, filter: next === 'all' ? null : next }); setPage(0); collapseAll() }
   const openSectionMenu = (event: ProgramScopeMenuEvent) => scopeMenu.openSection(event, {
     description: sectionContext, onSelect: selectFilter, onCalculation: summaryReady ? openSectionCalculation : undefined,
     report: reportDisabled ? undefined : { ids: reportIds, context: reportContext },
   })
   return <div ref={rootRef} className="min-w-0 space-y-3 pb-4 lg:pb-6" data-testid="line-program" onContextMenu={openSectionMenu} onKeyDown={openSectionMenu}>
-    <LineProgramReports family={tab === 'supports' ? 'supports' : undefined} ref={reports} ids={reportIds} context={reportContext} disabled={reportDisabled}>{summaryReady ? <Button variant="ghost" size="sm" className="h-10 gap-2" aria-label="Расчёт итогов раздела" aria-haspopup="dialog" disabled={query.isFetching} onClick={() => openSectionCalculation('common')}><Calculator className="h-4 w-4" />Расчёт итогов</Button> : null}</LineProgramReports>
+    <LineProgramReports canExport={canExport} family={tab === 'supports' ? 'supports' : undefined} ref={reports} ids={reportIds} context={reportContext} disabled={reportDisabled}>{summaryReady ? <Button variant="ghost" size="sm" className="h-10 gap-2" aria-label="Расчёт итогов раздела" aria-haspopup="dialog" disabled={query.isFetching} onClick={() => openSectionCalculation('common')}><Calculator className="h-4 w-4" />Расчёт итогов</Button> : null}</LineProgramReports>
     <div data-testid="line-program-toolbar" className="relative flex flex-wrap items-center justify-between gap-2 border-b border-slate-200 bg-white py-1.5"><div className="flex max-w-full gap-1 overflow-x-auto rounded-md border border-slate-200 bg-white p-1">{([['lines', 'Все линии'], ['full', '100%-ные линии'], ['percentage', 'Процентные линии'], ['supports', 'Опоры']] as const).map(([key, label]) => <button type="button" key={key} aria-pressed={tab === key} className={`whitespace-nowrap rounded px-3 py-1.5 text-sm font-medium focus-visible:outline focus-visible:outline-2 focus-visible:outline-sky-500 ${tab === key ? 'bg-sky-50 text-sky-800' : 'text-slate-500 hover:bg-slate-50 hover:text-slate-900'}`} onClick={tab === key ? undefined : () => { update({ ...clearLineFocus, tab: key, filter: null }); setPage(0); collapseAll() }}>{label}</button>)}</div>
       <div className={`flex min-w-0 flex-1 items-center justify-end gap-2 ${filter === 'all' ? 'basis-[28rem]' : 'basis-[44rem]'}`}>
         {tab === 'lines' && canEdit ? <Button className="shrink-0 gap-2" onClick={() => edit({ projectTitle: '', subtitleCode: '', line: '', category: null, groupName: null, weldControlPercent: null, pvkControlPercent: null })}><Plus className="h-4 w-4" />Новая линия</Button> : null}
@@ -329,7 +351,7 @@ function LineProgramContent({ navigationRequest, onNavigationHandled, onOpenRepo
     {(!summaryReady || query.isFetching) && !query.error && !pageQuery.error ? <p role="status" className="rounded-lg border border-sky-100 bg-sky-50/40 px-3 py-2 text-sm text-slate-500">{pageReady && filter === 'all' ? 'Линии доступны. Рассчитываем итоги всего отбора…' : pageReady ? 'Рассчитываем все подходящие линии для выбранного фильтра…' : 'Загружаем найденные линии…'}</p> : null}
     {editing ? <LineProgramEditor key={editing.id ?? 'new'} value={editing} onClose={() => { setEditing(null); if (!editing.id) update({ panel: null }) }} onSaved={saved => { const line = tab === 'supports' ? asSupportLineProgram(saved) : saved; setEditing(null); setPage(0); choose(line, undefined, true, editingFilters.current, { tab: tab === 'lines' ? 'lines' : programTab(line), panel: null, q: line.line, filter: null }) }} /> : null}
     {outside.length > 0 ? <p className="text-xs text-sky-700">Открытые линии вне текущего отбора добавлены в список.</p> : null}
-    <ProgramOverviewGrid complete={summaryReady} pagination={summaryReady ? { page, onChange: setPage, onNavigate: collapseAll } : undefined} onFilterRows={rows => setGridView({ source: visible, rows })} family={tab === 'supports' ? 'supports' : undefined} onReady={setOverviewApi} rows={visible} expanded={expanded} onToggle={toggle} onAssignments={line => requestCommand(line, 'assignments')} onEdit={canEdit && (tab === 'lines' || tab === 'supports') ? line => edit(line) : undefined} onSelect={choose}
+    <ProgramOverviewGrid complete={summaryReady} pagination={summaryReady ? { page, onChange: setPage, onNavigate: collapseAll } : undefined} onFilterRows={(rows, source) => setGridView({ source, rows })} family={tab === 'supports' ? 'supports' : undefined} onReady={setOverviewApi} rows={visible} expanded={expanded} onToggle={toggle} onAssignments={line => requestCommand(line, 'assignments')} onEdit={canEdit && (tab === 'lines' || tab === 'supports') ? line => edit(line) : undefined} onSelect={choose}
       onMenu={(event, line) => scopeMenu.open(event, {
       line, scope: { slice: 'all' }, expanded: expanded.has(line.id), onToggle: () => toggle(line),
       onAssignments: () => requestCommand(line, 'assignments'), onCalculation: (selection, explain) => requestCommand(line, 'calculation', selection, explain),

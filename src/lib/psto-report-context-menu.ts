@@ -1,4 +1,4 @@
-import { History } from 'lucide-react'
+import { History, ListFilter } from 'lucide-react'
 
 import type { ContextActionMenuItem } from '@/components/context-action-menu'
 import type { WeldRow } from '@/lib/dispatcher-types'
@@ -25,4 +25,25 @@ export function buildPstoCycleHistoryContextMenuItem({
     title: hasHistory ? undefined : 'Для выбранных стыков история ПСТО и ТВМТ пока пуста',
     onSelect: () => onOpen(rows),
   } satisfies ContextActionMenuItem
+}
+
+export function buildPstoReportHistoryActions({
+  rows, canView, onOpenSelected, onOpenAll,
+}: {
+  rows: readonly WeldRow[]
+  canView: boolean
+  onOpenSelected: (rows: readonly WeldRow[]) => void
+  onOpenAll: (panel: 'requests' | 'history') => void
+}) {
+  const selected = buildPstoCycleHistoryContextMenuItem({ rows, onOpen: onOpenSelected })
+  const registry = {
+    icon: ListFilter,
+    disabled: !canView,
+    title: canView ? undefined : 'Для просмотра истории требуется право просмотра ПСТО.',
+  }
+  return {
+    selected,
+    allRequests: { ...registry, id: 'psto-request-registry', label: 'Все заявки', onSelect: () => onOpenAll('requests') },
+    allResults: { ...registry, id: 'psto-result-registry', label: 'Все результаты', onSelect: () => onOpenAll('history') },
+  }
 }

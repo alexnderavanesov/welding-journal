@@ -8,7 +8,7 @@ import { getLnkWorkflowRequestSummary as raw_getLnkWorkflowRequestSummary } from
 import { syncSystemDocumentsForWeldChangesInTransaction } from '../../src/server/system-document-index'
 import { withE2eDatabase } from '../database'
 import { cleanupLineProgramProjects, withLineProgramFixture } from '../line-program-fixtures'
-import { rpcName } from '../rpc'
+import { deserializeRpcPayload, rpcName } from '../rpc'
 
 const project = 'E2E LNK extension after results'
 const line = 'EXT-L1'
@@ -119,6 +119,61 @@ async function chooseFreshPosition(page: Page) {
 function data(targetIds: number[], methodKey: 'vikRequest' | 'rkRequest' = 'vikRequest') {
   return { requestName, requestDate, targets: targetIds.map(rowId => ({ rowId, methodKey })) }
 }
+
+test('новая заявка восстанавливает чтение без потери черновика и загружает реестр только при добавлении', async ({ page }) => {
+  const before = await state()
+  let blockRows = true, blockRules = true, registryReads = 0
+  const candidateSearches: string[] = []
+  await page.route('**/_serverFn/**', async route => {
+    const request = route.request()
+    const name = rpcName(request.url())
+    if (name.startsWith('getLnkWorkflowRequestSummary_')) registryReads++
+    const data = name.startsWith('listLnkWorkflowRows_')
+      ? (deserializeRpcPayload(request.postData()!) as { data: { scope: string; search?: string } }).data : null
+    if (data?.scope === 'requestCandidates') candidateSearches.push(data.search ?? '')
+    if ((blockRows && data?.scope === 'requestCandidates') || (blockRules && name.startsWith('getDocumentGroupingDefaults_'))) {
+      await route.fulfill({ status: 503, contentType: 'application/json', body: JSON.stringify({ error: 'База данных временно недоступна.' }) })
+    } else await route.continue()
+  })
+  await page.goto('/lnk?' + new URLSearchParams({ panel: 'request-editor', stage: 'primary', mode: 'new', rowId: String(ids.F953) }))
+  const dialog = page.getByRole('dialog').filter({ has: page.getByRole('heading', { name: 'Заявка ЛНК', exact: true }) })
+  const date = dialog.getByLabel('Дата заявки', { exact: true })
+  await date.fill(requestDate)
+  const method = dialog.getByRole('button', { name: 'ВИК', exact: true })
+  if (await method.getAttribute('aria-pressed') !== 'true') await method.click()
+  const submit = dialog.getByRole('button', { name: 'Создать заявку', exact: true })
+  await expect(submit).toBeDisabled()
+  await expect(dialog.getByText('Не удалось загрузить доступные стыки.', { exact: true })).toBeVisible()
+  blockRows = false
+  await dialog.getByRole('button', { name: 'Повторить загрузку стыков' }).click()
+  await expect(dialog.getByRole('button', { name: 'Выбрано: 1', exact: true })).toBeVisible()
+  blockRules = false
+  await dialog.getByRole('button', { name: 'Повторить загрузку правил' }).click()
+  await expect(date).toHaveValue(requestDate)
+  await expect(method).toHaveAttribute('aria-pressed', 'true')
+  await expect(submit).toBeEnabled()
+  expect(registryReads).toBe(0)
+  expect(new Set(candidateSearches)).toEqual(new Set(['F953']))
+  const search = dialog.getByPlaceholder('Проект, шифр, линия, спул или стык')
+  await search.fill('')
+  await expect.poll(() => candidateSearches.at(-1)).toBe('')
+  const found = page.waitForResponse(response => rpcName(response.url()).startsWith('listLnkWorkflowRows_') &&
+    Boolean(response.request().postData()?.includes('F954')))
+  await search.fill('F954')
+  expect((await found).ok()).toBe(true)
+  await expect(dialog.getByRole('checkbox', { name: `Выбрать стык ${line} F954` })).toBeVisible()
+  await expect(dialog.getByRole('button', { name: 'Выбрано: 1', exact: true })).toBeVisible()
+  expect(candidateSearches.at(-1)).toBe('F954')
+  page.once('dialog', async confirmation => {
+    expect(confirmation.message()).toContain('Закрыть несохранённые изменения')
+    await confirmation.accept()
+  })
+  await dialog.getByRole('button', { name: 'Добавить в существующую' }).click()
+  await dialog.getByRole('combobox', { name: 'Существующая заявка' }).click()
+  await expect(dialog.getByRole('option', { name: new RegExp(requestName) })).toBeVisible()
+  expect(registryReads).toBe(1)
+  expect(await state()).toEqual(before)
+})
 
 test('оператор дополняет заявку с годным ВИК и ремонтом РК; отмена, старые факты и заключения сохранены', async ({ page }, info) => {
   const before = await state()

@@ -95,7 +95,7 @@ type Props<T> = {
   onRowClick?: (row: T) => void; onRowMenu?: (event: RowEvent, row: T) => void
   rowAttributes?: (row: T) => Record<string, string | undefined>
   getRowClass?: AgGridReactProps<T>['getRowClass']; onReady?: (api: GridApi<T>) => void
-  onFilterRows?: (rows: T[]) => void; children?: ReactNode
+  onFilterRows?: (rows: T[], source: T[]) => void; children?: ReactNode
   filtersReady?: boolean
   pagination?: { page: number; onChange: (page: number) => void; onNavigate: () => void }
 }
@@ -262,7 +262,7 @@ function Grid<T>(props: Props<T>) {
     if (!current.current.onFilterRows) return
     const filtered: T[] = []
     grid.forEachNodeAfterFilterAndSort(node => { if (node.data && !node.group && !node.detail) filtered.push(node.data) })
-    current.current.onFilterRows(filtered)
+    current.current.onFilterRows(filtered, grid.getGridOption('rowData') ?? [])
   }
   const updateRows = (grid: GridApi<T>) => {
     const ids = current.current.rows.map(row => current.current.getId(row))

@@ -37,9 +37,9 @@ test('a new program visit reads another client’s save before the previous snap
     const editor = writer.getByRole('dialog', { name: 'Настройка линии', exact: true })
     await editor.getByLabel('Базовый % контроля', { exact: true }).fill('20')
 
-    const initialSection = reader.waitForResponse(response => response.url().includes('/_serverFn/') && rpcName(response.url()).startsWith('getLineProgramSection_'))
+    const firstPage = reader.waitForResponse(response => response.url().includes('/_serverFn/') && rpcName(response.url()).startsWith('getLineProgramPage_'))
     await reader.goto('/line-program')
-    const response = await initialSection
+    const response = await firstPage
     expect(response.ok()).toBe(true)
     await response.finished()
     snapshotAt = Date.now()

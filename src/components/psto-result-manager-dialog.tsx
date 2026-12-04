@@ -71,6 +71,8 @@ export type PstoResultManagerDialogProps = {
   elevated?: boolean
   rows: WeldRow[]
   registryScope?: 'all' | 'selected'
+  rowsLoading?: boolean
+  onRetryRows?: () => void
   isPending: boolean
   canOpenDocument: boolean
   onClose: () => void
@@ -103,6 +105,8 @@ export function PstoResultManagerDialog({
   elevated = false,
   rows,
   registryScope = 'all',
+  rowsLoading = false,
+  onRetryRows,
   isPending,
   canOpenDocument,
   onClose,
@@ -127,6 +131,8 @@ export function PstoResultManagerDialog({
   onLoadMoreRows,
   onRegistrySearchChange,
 }: PstoResultManagerDialogProps) {
+  const { can } = useAccess()
+  const canManageStage = can('psto.edit') || can('psto.delete')
   const saveCheckSettings = useSaveCheckSettings()
   const { params, update } = useWorkspaceNavigation()
   const urlRow = workspaceRecordId(params.get('rowId'))
@@ -274,7 +280,8 @@ export function PstoResultManagerDialog({
         id: 'edit-stage',
         label: 'Внести изменения',
         icon: Pencil,
-        disabled: isPending,
+        disabled: isPending || !canManageStage,
+        title: canManageStage ? undefined : 'История доступна только для просмотра.',
         onSelect: () => {
           setSelectedRowId(row.id)
           setSelectedSequence(cycle.sequence)
@@ -373,7 +380,14 @@ export function PstoResultManagerDialog({
                 })}
               </div>
             ) : (
-              <RequestManagerEmptyState>Циклы ПСТО/ТВМТ не найдены.</RequestManagerEmptyState>
+              <RequestManagerEmptyState>
+                {rowsLoading ? 'Загрузка циклов ПСТО/ТВМТ…' : onRetryRows ? (
+                  <div role="alert" className="space-y-2">
+                    <p>Не удалось загрузить циклы ПСТО/ТВМТ.</p>
+                    <Button type="button" variant="outline" size="sm" onClick={onRetryRows}>Повторить</Button>
+                  </div>
+                ) : 'Циклы ПСТО/ТВМТ не найдены.'}
+              </RequestManagerEmptyState>
             )}
           </div>
           {hasMoreRows && onLoadMoreRows ? (
@@ -565,7 +579,9 @@ function CycleStageEditor({
   const usesWholeDocumentDateEditor = Boolean(documentReference)
   const editor = useWorkflowPositionDraft(stage, String(row.rowVersion ?? ''), stageData)
   const draft = editor.value
+  const canEdit = can('psto.edit')
   const deletePermissionReason = can('psto.delete') ? '' : 'Нет права удаления в ПСТО. Обратитесь к администратору.'
+  const canManage = canEdit || !deletePermissionReason
   const deleteReason = deletePermissionReason || getPstoCycleStageDeleteBlockReason(row, cycle.sequence, stage)
   const hasChanges = (
     (!usesWholeDocumentDateEditor && draft.date !== stageData.date) ||
@@ -608,7 +624,8 @@ function CycleStageEditor({
       <p className="mt-2 break-words text-sm text-slate-700">{stageData.name || 'Документ не указан'}</p>
       <DocumentConnectionsButton reference={documentReference} />
       <div className="mt-4">
-      <ManagerEditPanel title="Документ и выбранная позиция" requestToken={dateEditorFocusKey ?? rootCauseFocus} onEditingChange={onEditingChange}>
+      <ManagerEditPanel title="Документ и выбранная позиция" disabled={!canManage}
+        requestToken={canManage ? dateEditorFocusKey ?? rootCauseFocus : undefined} onEditingChange={onEditingChange}>
         {documentReference ? <WorkflowDocumentLink reference={documentReference} onOpen={onEditDocument}
           onCompositionLoaded={onCompositionLoaded} focusDate={rootCauseFocus === 'date'} /> : null}
         <ManagerEditSection title={`${stage === 'pstoRequest' || stage === 'tvmtRequest' ? 'Редактирование позиции заявки' : 'Редактирование результата стыка'} · ${text(row.joint) || '-'} · ${getPstoCycleStageInlineLabel(stage)}`}
@@ -719,8 +736,8 @@ function CycleStageEditor({
               <Button
                 type="button"
                 size="sm"
-                disabled={isPending || editor.stale || !hasChanges || !draftComplete || Boolean(saveBlockReason)}
-                title={saveBlockReason || undefined}
+                disabled={!canEdit || isPending || editor.stale || !hasChanges || !draftComplete || Boolean(saveBlockReason)}
+                title={canEdit ? saveBlockReason || undefined : 'Нет права изменения в ПСТО.'}
                 onClick={() => void confirmPositionChange({ previousName: stageData.name, nextName: draft.name,
                   position: `${text(row.line)} · ${text(row.joint)} · ${getPstoCycleStageLabel(stage)}`,
                   save: () => onSave(draft, editor.version) })}

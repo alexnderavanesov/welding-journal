@@ -561,6 +561,13 @@
       "when": 1796117953368,
       "tag": "0079_line_welding_journals",
       "breakpoints": true
+    },
+    {
+      "idx": 80,
+      "version": "7",
+      "when": 1796196868328,
+      "tag": "0080_strong_firebird",
+      "breakpoints": true
     }
   ]
 }

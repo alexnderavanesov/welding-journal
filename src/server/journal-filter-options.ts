@@ -1,3 +1,7 @@
+import { requireDb } from '@/db'
+import { readDispatcherPublication } from './dispatcher-publication-read'
+import { isDispatcherTaskIndexFresh } from './dispatcher-task-index'
+import { JOURNAL_CHANGED_MESSAGE } from '@/lib/journal-read-error'
 import { createHash } from 'node:crypto'
 import { FIELD_BY_KEY } from '@/lib/weld-fields'
 import { journalFilterSearchText, type JournalFilterPage, type JournalFilterRequest } from '@/lib/journal-filter-options'
@@ -40,11 +44,19 @@ async function readSnapshot(input: JournalFilterRequest) {
     groupBy: [], route: [], start: 0, end: 100, revision: input.revision }, data.fieldKey)
   const key = createHash('sha256').update(JSON.stringify([context.revision, context.dispatcher.computedRevision, context.dispatcher.computedAt, data])).digest('hex')
   const snapshot = await facets.load(key, async () => {
-    const options = await listColumnFilterOptions(data)
-    await assertJournalContextRevision(context)
+    // The option counts, labels and version belong to one PostgreSQL snapshot.
+    // In particular a long GROUP BY can finish while another operator imports.
+    const options = await listColumnFilterOptions(data, { key, read: query => requireDb().transaction(async db => {
+      await assertJournalContextRevision(context, db)
+      const publication = await readDispatcherPublication(db)
+      if (!publication || !isDispatcherTaskIndexFresh(publication) ||
+        publication.computedRevision !== context.dispatcher.computedRevision ||
+        publication.computedAt?.getTime() !== context.dispatcher.computedAt?.getTime()) throw new Error(JOURNAL_CHANGED_MESSAGE)
+      return query(db)
+    }, { isolationLevel: 'repeatable read', accessMode: 'read only' }) })
     return compactFacetOptions(options, data.fieldKey)
   })
-  await assertJournalContextRevision(context)
+  if (input.revision !== undefined) await assertJournalContextRevision(context)
   return { snapshot, revision: context.revision, match: (input.match ?? '').toLocaleLowerCase('ru') }
 }
 export async function readJournalFilterPage(input: JournalFilterRequest): Promise<JournalFilterPage> {

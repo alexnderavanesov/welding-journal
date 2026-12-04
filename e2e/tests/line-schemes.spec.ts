@@ -1,4 +1,4 @@
-import { rpcName } from '../rpc'
+import { deserializeRpcPayload, rpcName } from '../rpc'
 import { filterSchemeProject } from '../line-scheme-grid'
 import { expect, test } from '@playwright/test'
 import { PDFDocument, PDFName, StandardFonts, rgb, degrees } from 'pdf-lib'
@@ -80,6 +80,8 @@ test('PDF: разметка, сохранение, листы, архив, бл�
   await layer.click({ position: { x: 210, y: 220 } })
   await dialog.getByRole('button', { name: /^Сохранить/ }).click()
   await expect(dialog.getByRole('button', { name: 'S3 Лист 1', exact: true })).toHaveAttribute('data-scheme-placement', 'saved')
+  // The saved marker appears before its refreshed point state is ready for the next edit.
+  await expect(dialog.getByRole('button', { name: 'Обновить состояния', exact: true })).toBeEnabled()
   await dialog.locator('[data-scheme-point]').click()
   await page.keyboard.press('Delete')
   await dialog.getByRole('button', { name: /^Сохранить/ }).click()
@@ -338,10 +340,23 @@ test('PDF: разметка, сохранение, листы, архив, бл�
   await expect(secondFiles.getByRole('button', { name: 'Удалить PDF', exact: true })).toBeDisabled()
   await second.screenshot({ path: testInfo.outputPath('read-only-files.png') })
   await secondFiles.getByRole('button', { name: 'Открыть', exact: true }).click()
-  await dialog.getByRole('button', { name: 'Закрыть схему' }).click()
+  // Closing the window starts an asynchronous lease release. A check that
+  // reaches the server first must still report the current owner.
+  async function closeOwner(editor: typeof page, editorDialog: typeof dialog) {
+    const [released] = await Promise.all([
+      editor.waitForResponse(response => {
+        if (!/^keepLineSchemeLease(?:_|$)/.test(rpcName(response.url()))) return false
+        const request = deserializeRpcPayload(response.request().postData()!) as { data: { release?: boolean } }
+        return request.data.release === true
+      }),
+      editorDialog.getByRole('button', { name: 'Закрыть схему' }).click(),
+    ])
+    expect(released.ok()).toBe(true)
+  }
+  await closeOwner(page, dialog)
   await secondDialog.getByRole('button', { name: 'Проверить доступ', exact: true }).click()
   await expect(secondDialog.getByText('Редактирование доступно', { exact: true })).toBeVisible()
-  await secondDialog.getByRole('button', { name: 'Закрыть схему' }).click()
+  await closeOwner(second, secondDialog)
   await second.close()
   await page.getByRole('row').filter({ hasText: project }).getByRole('button', { name: 'Drawing A', exact: true }).click()
   await expect(dialog.getByText('Редактирование доступно', { exact: true })).toBeVisible()

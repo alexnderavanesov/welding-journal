@@ -53,6 +53,7 @@ test('early pages, independent search, literal legacy stamp and complete-line no
     await expect(card.getByTestId('line-name')).toHaveText('FIND-065')
     await expect(card.getByRole('button', { name: 'Учитываемых соединений 10', exact: true })).toBeVisible()
     await expect(page.getByLabel('Итоги раздела').getByRole('button', { name: 'Линий 1', exact: true })).toBeVisible()
+    expect(calls.filter(name => name.startsWith('getLineProgramSection_'))).toHaveLength(1)
     release()
     await card.getByRole('button', { name: 'Расчёт линии FIND-065', exact: true }).click()
     await expect(card.getByTestId('line-program-stamp')).toHaveCount(2)
@@ -61,6 +62,7 @@ test('early pages, independent search, literal legacy stamp and complete-line no
     await page.getByLabel('Поиск программы линий').fill('match_X')
     await expect(page.getByLabel('Итоги раздела').getByRole('button', { name: 'Линий 0', exact: true })).toBeVisible()
     await expect(page.locator('[data-testid="line-program-card"], [data-testid="line-program-detail"]')).toHaveCount(0)
+    expect(calls.filter(name => name.startsWith('getLineProgramSection_'))).toHaveLength(1)
     await page.getByLabel('Поиск программы линий').fill(project)
     await page.getByRole('button', { name: '100%-ные линии', exact: true }).click()
     await expect(page.getByLabel('Итоги раздела').getByRole('button', { name: 'Линий 0', exact: true })).toBeVisible()
@@ -100,5 +102,47 @@ test('a late complete summary cannot replace a page read after another client ch
     await expect(page.getByLabel('Итоги раздела')).toBeVisible()
     await expect(card.getByRole('button', { name: 'Расчёт линии FIND-035', exact: true })).toContainText('20%')
     expect(sectionReads).toBe(2)
+  } finally { release(); await page.close() }
+})
+
+test('complete first page at 30 lines, partial first page at 31 and a late search after an empty result', async ({ page }) => {
+  await withLineProgramFixture(db => db.query(`insert into line_programs(project_title,subtitle_code,line,category,group_name,weld_control_percent,pvk_control_percent)
+    select $1,'FILTER',case when n<=30 then 'BOUND-PAGE-'||lpad(n::text,2,'0') else 'BOUND-LAST' end,
+      'II','A',10,0 from generate_series(1,31) n`, [project]))
+  const calls: string[] = []
+  page.on('request', request => { if (request.url().includes('/_serverFn/')) calls.push(rpcName(request.url())) })
+  let holdNextPage = false, captured = false
+  let release!: () => void
+  const gate = new Promise<void>(resolve => { release = resolve })
+  await page.route('**/_serverFn/**', async route => {
+    if (!holdNextPage || !rpcName(route.request().url()).startsWith('getLineProgramPage_')) return route.continue()
+    holdNextPage = false
+    const response = await route.fetch()
+    captured = true
+    await gate
+    await route.fulfill({ response }).catch(() => {})
+  })
+  const totals = page.getByLabel('Итоги раздела'), input = page.getByLabel('Поиск программы линий')
+  const lines = (n: number) => totals.getByRole('button', { name: `Линий ${n}`, exact: true })
+  const sections = () => calls.filter(name => name.startsWith('getLineProgramSection_'))
+  try {
+    await page.goto('/line-program?q=BOUND')
+    await expect(lines(31)).toBeVisible()
+    expect(sections()).toHaveLength(1)
+    await input.fill('BOUND-PAGE')
+    await expect(lines(30)).toBeVisible()
+    expect(sections()).toHaveLength(1)
+    holdNextPage = true
+    await input.fill('BOUND-LAST')
+    await expect.poll(() => captured).toBe(true)
+    await input.fill('BOUND-EMPTY')
+    await expect(lines(0)).toBeVisible()
+    release()
+    await page.waitForLoadState('networkidle')
+    await expect(input).toHaveValue('BOUND-EMPTY')
+    await expect(lines(0)).toBeVisible()
+    await expect(page.getByTestId('line-name')).toHaveCount(0)
+    expect(sections()).toHaveLength(1)
+    expect(calls.filter(name => name.startsWith('getLineProgramPage_'))).toHaveLength(4)
   } finally { release(); await page.close() }
 })

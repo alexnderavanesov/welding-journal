@@ -12,7 +12,40 @@ vi.mock('@/server/journal-grid-api', () => ({
   countJournalGridSelection: vi.fn(), copyJournalGridRange: vi.fn(),
   selectJournalGridRange: vi.fn(), selectJournalGridRows: vi.fn(), summarizeJournalGridRange: vi.fn(),
 }))
-it('applies only changed records after a coherent batch and retains unchanged row objects', async () => {
+it('shows a confirmed card edit on its original row while the server rechecks the full result', () => {
+  const original: WeldRow = { id: 21, joint: 'F21', isometry: 'A', rowVersion: '17', activeDispatcherTasks: 'СП-02' }
+  const node = { data: original, updateData: vi.fn() }
+  const api = { isDestroyed: () => false, getRowNode: () => node, getRowGroupColumns: () => [],
+    setGridOption: vi.fn(), clearCellSelection: vi.fn() } as unknown as GridApi<WeldRow>
+  const receiver = { current: null as ((row: WeldRow) => void) | null }
+  const saved = { id: 21, isometry: 'B', rowVersion: '18', journalDisplayFromVersion: '17', finalStatus: 'raw value' }
+  const source: JournalServerSource = { report: 'weldingJournal', identity: 'view', columnFilters: { search: 'F21' },
+    sort: null, rowsChanged: vi.fn(), load: vi.fn() }
+  const view = renderHook(({ source }) => useJournalServerGrid({ api, source, showSavedJournalRowRef: receiver,
+    selected: new Set(), anchor: 'line', ready: true }), { initialProps: { source } })
+  try {
+    act(() => receiver.current!(saved))
+    expect(node.updateData).toHaveBeenCalledExactlyOnceWith({ ...original, isometry: 'B', rowVersion: '18' })
+    node.updateData.mockClear()
+    // An ordinary workflow response has no proof. A later peer edit also wins.
+    act(() => receiver.current!({ ...saved, journalDisplayFromVersion: undefined } as WeldRow))
+    node.data = { ...original, rowVersion: '19', isometry: 'C' }
+    act(() => receiver.current!(saved))
+    node.data = original
+    // In each of these views the server must first establish position/membership.
+    const changedViews: Partial<JournalServerSource>[] = [
+      { columnFilters: { search: 'A' } }, { columnFilters: { isometry: 'A' } },
+      { sort: { fieldKey: 'isometry', direction: 'asc' } },
+    ]
+    for (const changed of changedViews) {
+      view.rerender({ source: { ...source, ...changed } })
+      act(() => receiver.current!(saved))
+    }
+    expect(node.updateData).not.toHaveBeenCalled()
+    expect(source.rowsChanged).not.toHaveBeenCalled()
+  } finally { view.unmount() }
+})
+it.each([false, true])('patches changed rows and retries failed viewport blocks only when needed (failed=%s)', async failed => {
   vi.useFakeTimers()
   const before = [{ id: 1, isometry: 'A' }, { id: 2, isometry: 'B' }]
   const nodes = before.map((data, rowIndex) => ({ data, rowIndex }))
@@ -21,22 +54,43 @@ it('applies only changed records after a coherent batch and retains unchanged ro
     for (const row of update) nodes.find(node => node.data.id === row.id)!.data = row as typeof before[number]
     return { status: 'Applied' }
   })
-  const api = { isDestroyed: () => false, setGridOption: set, refreshServerSide: refresh, applyServerSideTransaction: apply,
+  const retryLoads = vi.fn()
+  const api = { isDestroyed: () => false, setGridOption: set, refreshServerSide: refresh, retryServerSideLoads: retryLoads, applyServerSideTransaction: apply,
     refreshCells: vi.fn(), clearCellSelection: vi.fn(), flushAllAnimationFrames: vi.fn(), getCellRanges: () => [], getRowGroupColumns: () => [],
     getServerSideGroupLevelState: () => [{ route: [], rowCount: 2, lastRowIndexKnown: true }],
     forEachNode: (visit: (node: unknown) => void) => nodes.forEach(visit),
   } as unknown as GridApi<WeldRow>
   const load = vi.fn(), changed = { ...before[0], isometry: 'saved' }
-  const loadBlocks = vi.fn().mockResolvedValue([{ rows: [changed, { ...before[1] }], rowCount: 2, revision: 2 }])
+  const root = { rows: [changed, { ...before[1] }], rowCount: 2, revision: 2 }
+  const viewport = { rows: [], rowCount: 2, revision: 2 }
+  const loadBlocks = vi.fn().mockResolvedValue(failed ? [root, viewport] : [root])
   const view = renderHook(({ identity }) => useJournalServerGrid({ api,
     source: { identity, viewIdentity: 'same', columnFilters: {}, sort: null, load, loadBlocks, rowsChanged },
     selected: new Set(), anchor: 'line', ready: false,
   }), { initialProps: { identity: 'before' } })
   try {
+    if (failed) {
+      load.mockRejectedValueOnce(new Error('Данные журнала изменились'))
+      const fail = vi.fn()
+      const datasource: IServerSideDatasource = set.mock.calls[0][1]
+      await act(async () => datasource.getRows({ request: { rowGroupCols: [], groupKeys: [], startRow: 100, endRow: 200 },
+        success: vi.fn(), fail } as unknown as IServerSideGetRowsParams))
+      expect(fail).toHaveBeenCalledOnce()
+    }
     await act(async () => view.rerender({ identity: 'after' }))
     await act(async () => vi.advanceTimersByTimeAsync(50))
     expect(loadBlocks).toHaveBeenCalledOnce()
-    expect(load).not.toHaveBeenCalled()
+    expect(load).toHaveBeenCalledTimes(failed ? 1 : 0)
+    expect(retryLoads).toHaveBeenCalledTimes(failed ? 1 : 0)
+    if (failed) {
+      expect(loadBlocks.mock.calls[0][1].map(({ start }: { start: number }) => start)).toEqual([0, 100])
+      const success = vi.fn()
+      const datasource: IServerSideDatasource = set.mock.calls[0][1]
+      await act(async () => datasource.getRows({ request: { rowGroupCols: [], groupKeys: [], startRow: 100, endRow: 200 },
+        success, fail: vi.fn() } as unknown as IServerSideGetRowsParams))
+      expect(success).toHaveBeenCalledWith({ rowData: [], rowCount: 2 })
+      expect(load).toHaveBeenCalledOnce()
+    }
     expect(apply).toHaveBeenCalledExactlyOnceWith({ route: [], update: [changed] })
     expect(refresh).not.toHaveBeenCalled()
     expect(set).toHaveBeenCalledOnce()

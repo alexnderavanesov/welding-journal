@@ -10,6 +10,7 @@ import { revealPstoColumn } from './psto-grid-helpers'
 import { rpcName } from '../rpc'
 
 const PROJECT = 'E2E PSTO grid workflows'
+const historyMenuProject = 'E2E PSTO empty row history menu'
 const fields = ['line', 'joint', 'wdi', 'pstoResult', 'tvmtResult', 'pstoRequest', 'pstoRequestDate']
 const cases = [
   ['PGRID-REPAIR', 'S800001', 'repair'], ['PGRID-REPAIR', 'S800001R1', 'repair'], ['PGRID-REPAIR', 'S800001R2', 'good'],
@@ -49,7 +50,7 @@ test.beforeAll(async () => {
 test.afterAll(async () => {
   await withLineProgramFixture(db => db.query(`delete from weld_joint_program_states s using weld_joints w
     where s.weld_joint_id=w.id and w.project_title=$1`, [PROJECT]))
-  await cleanupLineProgramProjects([PROJECT])
+  await cleanupLineProgramProjects([PROJECT, historyMenuProject])
 })
 
 test.beforeEach(async ({ page }) => {
@@ -136,6 +137,25 @@ test('ПСТО: текущая версия и Excel повторяют види
   expect(XLSX.utils.sheet_to_json(workbook.Sheets[workbook.SheetNames[0]], { header: 1 })).toEqual([expectedColumns, expectedRow])
   await page.keyboard.press('Escape')
   await expect(group(page, 'PGRID-REPEAT')).toBeVisible()
+})
+
+test('ПСТО: из меню строки без цикла открываются все заявки и результаты других стыков', async ({ page }) => {
+  await withLineProgramFixture(db => db.query(`insert into weld_joints
+    (project_title,line,joint,weld_date,connection_type,officiality,revision_actuality,psto_required,psto_cancellation_date,psto_control_basis)
+    values ($1,'PGRID-EMPTY','S899997','2026-09-01','С17','действующий','актуальная','отменен','2026-09-02','Отмена до заявки')`, [historyMenuProject]))
+  await open(page, 'S899997')
+  const history = page.getByRole('dialog').filter({ has: page.getByRole('heading', { name: 'История ПСТО и ТВМТ', exact: true }) })
+  for (const [group, action] of [['Заявки', 'Все заявки'], ['Результаты и заключения', 'Все результаты']]) {
+    await page.getByRole('button', { name: 'S899997', exact: true }).click({ button: 'right' })
+    await expect(page.getByRole('button', { name: 'История циклов ПСТО/ТВМТ', exact: true })).toBeDisabled()
+    await page.getByRole('button', { name: group, exact: true }).click()
+    await page.getByRole('button', { name: action, exact: true }).click()
+    await expect.poll(() => new URL(page.url()).searchParams.get('panel')).toBe(group === 'Заявки' ? 'requests' : 'history')
+    await history.getByPlaceholder('Стык, линия или документ').fill('ПСТО-ТЕКУЩАЯ')
+    await expect(history.getByRole('button', { name: /PGRID-REPEAT.*S800002/ })).toBeVisible()
+    await page.keyboard.press('Escape')
+    await expect(history).toBeHidden()
+  }
 })
 
 test('ПСТО: ссылка текущего цикла открывает его документ, а история остаётся отдельным действием', async ({ page }) => {

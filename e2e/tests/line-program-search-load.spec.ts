@@ -1,6 +1,7 @@
 import { readFile } from 'node:fs/promises'
 import { expect, test } from '@playwright/test'
 import { withE2eDatabase } from '../database'
+import { assertMixedDatabase, seedMixedDocumentProfile, verifyMixedDocumentProfile } from '../mixed-document-profile'
 import { observeMixedClient, sampleMixedResources } from '../mixed-resource-telemetry'
 import { rpcName } from '../rpc'
 
@@ -12,6 +13,7 @@ test('200k: first complete lines and independent search before the full summary 
   test.skip(process.env.AUDIT_LINE_SEARCH_LOAD !== '1', 'Opt-in fresh isolated database and explicitly resource-limited server')
   test.setTimeout(900_000)
   const totalLines = await withE2eDatabase(async db => {
+    await assertMixedDatabase(db)
     expect((await db.query('select count(*)::int n from weld_joints')).rows[0].n).toBe(1)
     await db.query(`insert into line_programs(project_title,subtitle_code,line,category,group_name,weld_control_percent,pvk_control_percent)
       select $1,'SEARCH','SEARCH-L'||lpad(n::text,4,'0'),'II','A',10,0 from generate_series(1,1000) n`, [project])
@@ -24,6 +26,7 @@ test('200k: first complete lines and independent search before the full summary 
     await db.query('analyze weld_joints')
     return (await db.query('select count(*)::int n from line_programs')).rows[0].n as number
   })
+  const documentProfile = await seedMixedDocumentProfile('empty')
   const contexts = await Promise.all(Array.from({ length: 3 }, () => browser.newContext({ storageState: process.env.E2E_AUTH_STATE,
     baseURL, viewport: { width: 1600, height: 1000 },
   })))
@@ -71,7 +74,7 @@ test('200k: first complete lines and independent search before the full summary 
       await page.waitForTimeout(700)
       expect(clients[i].calls.slice(before).filter(call => /^getLineProgram/.test(call.name))).toEqual([])
       expect(clients[i].calls.filter(call => /^getLineProgramPage_/.test(call.name))).toHaveLength(2)
-      expect(clients[i].calls.filter(call => /^getLineProgramSection_/.test(call.name))).toHaveLength(2)
+      expect(clients[i].calls.filter(call => /^getLineProgramSection_/.test(call.name))).toHaveLength(1)
     }))
     await pages[0].reload()
     const search = pages[0].getByLabel('Поиск программы линий')
@@ -93,10 +96,10 @@ test('200k: first complete lines and independent search before the full summary 
     // batches. No browser receives 200k joints and no full table is hydrated.
     const reads = counts.resources.reads.weld_joints_join_line_programs
     expect(reads.maxWideRows).toBeLessThanOrEqual(10_000)
-    // 20 full batches, one early page, two single-line reads per search,
+    // 20 full batches, one early page, one single-line read per search,
     // and two count queries. Three users share the same initial calculation.
-    expect(reads.calls).toBeLessThanOrEqual(20 + 1 + 3 * 2 + 2)
-    expect(counts.resources.reads.line_programs.calls).toBeLessThanOrEqual(2 + 3 * 2)
+    expect(reads.calls).toBeLessThanOrEqual(20 + 1 + 3 + 2)
+    expect(counts.resources.reads.line_programs.calls).toBeLessThanOrEqual(2 + 3)
     record({ action: 'server query bounds', statements: counts.statements, reads: counts.resources.reads })
 
     const retainedSignature = () => withE2eDatabase(async db => (await db.query(`select count(*)::int n,
@@ -133,6 +136,7 @@ test('200k: first complete lines and independent search before the full summary 
     record({ action: 'unchanged lines retained after edit', retainedLines: unchanged.n,
       additionalLineReads: changedReads.calls - reads.calls, additionalRows: changedReads.rows - reads.rows })
     for (const client of clients) expect(client.errors).toEqual([])
+    await verifyMixedDocumentProfile(documentProfile)
   } finally {
     console.log(JSON.stringify({ phase: 'line search resources', ...await stopResources() }))
     for (const client of clients) console.log(JSON.stringify({ phase: 'line search client', ...await client.summary() }))

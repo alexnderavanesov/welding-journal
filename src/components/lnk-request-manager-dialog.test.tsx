@@ -50,6 +50,7 @@ function renderDialog(overrides: Partial<Parameters<typeof LnkRequestManagerDial
     requestOptions: [openRequest, fixedRequest],
     allRows: [row],
     requestRows: [row],
+    compositionNotice: null,
     requestMethods: [LNK_METHODS[0]],
     isManagerPending: false,
     isCorrectionPending: false,

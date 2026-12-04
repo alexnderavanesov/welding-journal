@@ -209,7 +209,15 @@ export function useDocumentGridSession<T>(
   }, [frame])
   // Capture while the viewport and its latest rendered rows still exist.
   // Passive cleanup runs after React removes them on registry tab changes.
-  useLayoutEffect(() => () => { capture(); cancelAnimationFrame(scheduled.current) }, [capture])
+  useLayoutEffect(() => {
+    // A native reload can leave before AG's next rendered-position snapshot.
+    window.addEventListener('pagehide', capture)
+    return () => {
+      window.removeEventListener('pagehide', capture)
+      capture()
+      cancelAnimationFrame(scheduled.current)
+    }
+  }, [capture])
   const isRestoring = useCallback(() => Boolean(pending.current), [])
   return { capture, restore, bodyScrollEnd, rememberRows, groupOpened, isGroupOpen, isRestoring, initialRowCount: initialRowCount.current }
 }

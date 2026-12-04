@@ -248,37 +248,35 @@ for (const kind of ['system', 'layered'] as const) {
     await filter.getByRole('button', { name: 'Закрыть фильтр', exact: true }).click()
     await expect(grid.getByText('Найдено: 2', { exact: true })).toBeVisible()
     await expect(cells).toHaveText(['Z99', 'Z99'])
-    // Position/search persistence follows the rendered grid on an animation
-    // frame. Do not reload before this snapshot exists, especially in WebKit.
     const viewId = await grid.getAttribute('data-document-history-grid')
+    const visibleIds = () => grid.locator('.ag-row[row-id]:not(.ag-opacity-zero)')
+      .evaluateAll(rows => rows.map(row => row.getAttribute('row-id')))
+    const position = () => grid.locator('.ag-grid-viewport').evaluate(view => ({
+      x: view.scrollLeft, y: view.scrollTop,
+      maxX: view.scrollWidth - view.clientWidth, maxY: view.scrollHeight - view.clientHeight,
+    }))
+    const before = { url: page.url(), ids: await visibleIds(), position: await position() }
+    // A user can reload as soon as the filtered rows appear, before another
+    // scroll, menu or rendered-frame callback has saved the new position.
+    await page.reload()
+    await expect(grid).toHaveAttribute('data-document-history-grid', viewId!)
+    await expect(grid.getByText('Найдено: 2', { exact: true })).toBeVisible()
+    await expect(cells).toHaveText(['Z99', 'Z99'])
+    await expect(grid.getByRole('textbox', { name: 'Поиск документов', exact: true })).toHaveValue('COMPOSITION-EXTRA-')
+    await expect(page).toHaveURL(before.url)
+    expect(await visibleIds()).toEqual(before.ids)
+    await expect(grid.locator('.ag-header-cell[col-id="jointComposition"]')).toHaveAttribute('aria-sort', 'descending')
     try {
-      await expect.poll(() => page.evaluate(id => {
-        const key = Object.keys(sessionStorage).find(key => key.endsWith(`welding-journal:documents:grid-session:v1:${id}`))
-        const saved = key ? JSON.parse(sessionStorage.getItem(key)!) : null
-        return saved?.search === 'COMPOSITION-EXTRA-' && JSON.parse(saved.scope)[0].some(([field]: [string, string]) => field === 'jointComposition')
-      }, viewId)).toBe(true)
+      await expect.poll(async () => {
+        const after = await position()
+        return Math.max(Math.abs(after.x - before.position.x), Math.abs(after.y - before.position.y),
+          Math.abs(after.maxX - before.position.maxX), Math.abs(after.maxY - before.position.maxY))
+      }).toBeLessThanOrEqual(1)
     } catch (failure) {
-      // Inspect only after failure so diagnostics cannot change capture/RAF timing.
-      const state = await page.evaluate(id => {
-        const frame = document.querySelector<HTMLElement>('[data-document-history-grid]')
-        const viewport = frame?.querySelector<HTMLElement>('.ag-grid-viewport')
-        const rect = (element: Element | null | undefined) => element?.getBoundingClientRect().toJSON() ?? null
-        return {
-          viewId: id,
-          sessions: Object.fromEntries(Object.keys(sessionStorage)
-            .filter(key => key.endsWith(`welding-journal:documents:grid-session:v1:${id}`))
-            .map(key => [key, JSON.parse(sessionStorage.getItem(key)!)])),
-          window: { scrollX, scrollY, innerWidth, innerHeight },
-          frame: rect(frame), viewport: { rect: rect(viewport), top: viewport?.scrollTop, left: viewport?.scrollLeft },
-          header: rect(frame?.querySelector('.ag-header')),
-          navigation: rect(document.querySelector('[data-documents-navigation]')),
-          rows: Array.from(frame?.querySelectorAll<HTMLElement>('.ag-row[row-id]') ?? []).map(row => ({
-            id: row.getAttribute('row-id'), index: row.getAttribute('row-index'), classes: row.className,
-            rect: rect(row), text: row.textContent,
-          })),
-        }
-      }, viewId)
-      await testInfo.attach('document-grid-session-state', { body: JSON.stringify(state, null, 2), contentType: 'application/json' })
+      await testInfo.attach('document-grid-reload-position', {
+        body: JSON.stringify({ before, after: { url: page.url(), ids: await visibleIds(), position: await position() } }),
+        contentType: 'application/json',
+      })
       throw failure
     }
     await grid.getByRole('button', { name: 'Показать', exact: true }).click()
@@ -293,11 +291,6 @@ for (const kind of ['system', 'layered'] as const) {
     expect(rows.flat()).not.toContain('A10')
     await page.keyboard.press('Escape')
     await expect(preview).toBeHidden()
-    await page.reload()
-    await page.getByRole('button', { name: tab, exact: true }).click()
-    await expect(grid.getByText('Найдено: 2', { exact: true })).toBeVisible()
-    await revealDocumentColumn(page, 'jointComposition')
-    await expect(grid.locator('.ag-header-cell[col-id="jointComposition"]')).toHaveAttribute('aria-sort', 'descending')
     filter = await openDocumentGridFilter(page, 'jointComposition', 'Состав стыков')
     await filter.getByRole('button', { name: 'Сбросить фильтр', exact: true }).click()
     await filter.getByRole('button', { name: 'Закрыть фильтр', exact: true }).click()
@@ -344,4 +337,39 @@ for (const kind of ['system', 'layered'] as const) test(`composition ${kind}: lo
   await expect(line.getByRole('alert')).toHaveCount(0)
   await expect.poll(() => calls.some(call => call.field === 'line' && call.length > 16_384 && call.method === 'POST' && call.status === 200)).toBe(true)
   if (kind === 'system') await expect.poll(() => calls.some(call => call.field === 'method' && call.length > 16_384 && call.method === 'POST' && call.status === 200)).toBe(true)
+})
+
+test('numbered registry search includes titles, specialists, decoded metadata and complete joint phrases', async () => {
+  const needle = 'Метка № 8421'
+  await withE2eDatabase(async db => {
+    const { rows: joints } = await db.query<{ id: number }>(
+      "insert into weld_joints(project_title,subtitle_code,line,joint) values ($1,'REG','R','Фраза'), ($1,'REG','R','№ 8421'), ($1,'REG','R','СТЫК-610002') returning id", [project])
+    for (const [label, specialists, metadata] of [
+      [needle, {}, '{}'],
+      ['specialist', { second: { name: needle } }, '{}'],
+      ['metadata', {}, '{"lines":["L","\\u041cетка № 8421","АГС-610001"]}'],
+      ['composition', {}, '{}'],
+      ['different values', {}, '{"lines":["Метка","№ 8421","A\\u001fB"]}'],
+    ] as const) {
+      const { rows: [doc] } = await db.query(
+        "insert into generated_documents(type,title,file_name,mime_type,row_count,specialists,source_metadata) values ('system:lnkRequest',$1,'r.xlsx','application/octet-stream',$2,$3,$4) returning id",
+        ['REG-REFERENCE-' + label, label === 'composition' ? joints.length : 1, JSON.stringify(specialists), metadata])
+      const members = label === 'composition' ? joints.map(row => row.id) : [joints[1].id]
+      await db.query('insert into generated_document_weld_joints(document_id,weld_joint_id) select $1,unnest($2::int[])', [doc.id, members])
+    }
+  })
+  const filter = { title: 'REG-REFERENCE-' }
+  const load = (search: string) => loadIndexedSystemDocumentHistoryGrid(normalizeSystemDocumentHistoryGridRequest({
+    type: 'lnkRequest', startRow: 0, endRow: 100, rowGroupCols: [], groupKeys: [], sortModel: [], columnFilters: filter, search,
+  }))
+  const found = await load(needle.toLowerCase())
+  expect(found.rows.map(row => row.title).sort()).toEqual([needle, 'metadata', 'specialist'].map(value => 'REG-REFERENCE-' + value).sort())
+  expect((await load('Фраза № 8421')).rows.map(row => row.title)).toEqual(['REG-REFERENCE-composition'])
+  expect((await load('агс-610001')).rows.map(row => row.title)).toEqual(['REG-REFERENCE-metadata'])
+  expect((await load('стык-610002')).rows.map(row => row.title)).toEqual(['REG-REFERENCE-composition'])
+  expect((await load('A\u001fB')).total).toBe(1)
+  const facet = await loadIndexedSystemDocumentHistoryFilterOptions(normalizeSystemDocumentHistoryFilterOptionsRequest({
+    type: 'lnkRequest', fieldKey: 'title', gridSearch: needle,
+  }))
+  expect(facet.options.map(option => option.value).sort()).toEqual(found.rows.map(row => row.title).sort())
 })

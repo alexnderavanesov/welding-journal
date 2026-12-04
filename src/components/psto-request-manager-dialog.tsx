@@ -44,6 +44,7 @@ export type PstoRequestManagerDialogProps = {
   requestOptionsHasMore?: boolean
   requestSearch?: string
   requestRows: WeldRow[]
+  compositionNotice: string | null
   isManagerPending: boolean
   isCorrectionPending: boolean
   canOpenDocument: boolean
@@ -70,6 +71,7 @@ export function PstoRequestManagerDialog({
   requestOptionsHasMore = false,
   requestSearch = '',
   requestRows,
+  compositionNotice,
   isManagerPending,
   isCorrectionPending,
   canOpenDocument,
@@ -93,9 +95,9 @@ export function PstoRequestManagerDialog({
   const rowsWithLaterStages = requestRows.filter((row) => (
     getPstoCycleStageDeleteBlockReason(row, 1, 'pstoRequest')
   )).length
-  const requestDeleteBlockReason = rowsWithLaterStages > 0
+  const requestDeleteBlockReason = compositionNotice ?? (rowsWithLaterStages > 0
     ? `В ${rowsWithLaterStages} ${formatJointCount(rowsWithLaterStages)} уже есть последующие этапы. Сначала удалите их с конца цепочки в окне «История ПСТО и ТВМТ».`
-    : ''
+    : requestRows.length === 0 ? 'В заявке нет стыков.' : null)
   const selectedIdentity = createRequestDocumentIdentity(requestName, requestDate)
   const documentReference = useMemo(
     () => requestRows[0]
@@ -172,7 +174,7 @@ export function PstoRequestManagerDialog({
           ) : null}
         </div>
 
-        {requestName ? (
+        {requestName && compositionNotice ? <RequestManagerEmptyState>{compositionNotice}</RequestManagerEmptyState> : requestName ? (
           <RequestManagerUsagePanel>
             <div className="flex flex-wrap items-center gap-2 text-sm">
               <span className="font-semibold text-slate-800">Используется:</span>
@@ -189,7 +191,7 @@ export function PstoRequestManagerDialog({
           requestToken={dateEditorFocusKey || (rootCauseTarget?.stage === 'pstoRequest' && rootCauseTarget.sequence === 1 &&
             requestRows.some(row => row.id === rootCauseTarget.rowId) ? rootCauseTarget.focus : undefined)}
           summary={(editing) => !editing ? <RequestPositionPanel title="Состав заявки" description="Для изменения заявки или её состава нажмите «Редактировать»."
-            hasRows={requestRows.length > 0} emptyText="В заявке нет стыков.">
+            hasRows={requestRows.length > 0} emptyText={compositionNotice ?? 'В заявке нет стыков.'}>
             {requestRows.map(row => <PstoRequestManagerPosition key={row.id} row={row} readOnly
               isCorrectionPending={isCorrectionPending} onClearPosition={onClearPosition} />)}
           </RequestPositionPanel> : null}>
@@ -206,7 +208,7 @@ export function PstoRequestManagerDialog({
           title="Очистить конкретный стык"
           description="Можно удалить заявку только у выбранного стыка, не затрагивая остальные стыки этой заявки."
           hasRows={Boolean(requestName && requestRows.length > 0)}
-          emptyText="Выберите заявку, чтобы увидеть ее стыки."
+          emptyText={compositionNotice ?? 'В заявке нет стыков.'}
         >
           {requestRows.map((row) => (
             <PstoRequestManagerPosition

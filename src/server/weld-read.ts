@@ -1,3 +1,4 @@
+import { REPORT_STATUS_CHANGED_MESSAGE } from '@/lib/journal-read-error'
 import { closureFieldKeys } from '@/lib/work-closure-columns'
 import { projectClosureRow, selectClosurePositions } from './work-closure-query'
 import { createHash } from 'node:crypto'
@@ -628,7 +629,7 @@ function assertCurrentDispatcherStatuses(state: Parameters<typeof isDispatcherTa
   // A bounded refresh may return stale after concurrent writes. Waiting for the
   // promise is not proof that status-dependent selection is now safe.
   if (!isDispatcherTaskIndexFresh(state)) {
-    throw new Error('Не удалось подтвердить актуальность итоговых статусов: данные менялись во время пересчёта. Повторите загрузку.')
+    throw new Error(REPORT_STATUS_CHANGED_MESSAGE)
   }
 }
 
@@ -1387,39 +1388,49 @@ export async function loadWeldRowsByIdsInBatches(
     .where(buildNumberArrayMatch(weldJoints.id, ids))
 }
 
-export async function listColumnFilterOptions(data: ReturnType<typeof normalizeWeldColumnFilterOptionsRequest>) {
+type FilterReadDb = Pick<ReturnType<typeof requireDb>, 'select' | 'execute'>
+type FilterSnapshot = {
+  key: string
+  read: (query: (db: FilterReadDb) => Promise<WeldColumnFilterOption[]>) => Promise<WeldColumnFilterOption[]>
+}
+export async function listColumnFilterOptions(data: ReturnType<typeof normalizeWeldColumnFilterOptionsRequest>, snapshot?: FilterSnapshot) {
   if (!FIELD_BY_KEY.has(data.fieldKey)) return []
   const columnFilters = getColumnFilterOptionFilters(data.columnFilters, data.fieldKey)
-  if (String(data.finalStatus ?? '').trim() || shouldEnsureDispatcherTaskIndexForColumnFilter(data.fieldKey, columnFilters)) {
+  if (!snapshot && (String(data.finalStatus ?? '').trim() || shouldEnsureDispatcherTaskIndexForColumnFilter(data.fieldKey, columnFilters))) {
     assertCurrentDispatcherStatuses(await readDispatcherPublicationStatus(true))
   }
   const filters = { ...data, columnFilters }
-  const compute = async () => {
-      // Settings are captured inside the cache's revision guard.
-      const settings = data.fieldKey === 'wdi' || data.fieldKey === 'rkExposureScheme' || columnFilters.wdi || columnFilters.rkExposureScheme
-        ? await loadServerOtherSettings() : DEFAULT_OTHER_SETTINGS
-      const where = buildReportQueryWhere(data.report, filters, settings)
-      const documentType = GENERATED_DOCUMENT_FIELD_TYPES[data.fieldKey as keyof typeof GENERATED_DOCUMENT_FIELD_TYPES]
-      if (documentType) return listGeneratedDocumentColumnFilterOptions(filters, documentType, where)
-      if (data.fieldKey === DISPATCHER_TASKS_FIELD_KEY) return listDispatcherTaskColumnFilterOptionsByWhere(where)
-      if (data.fieldKey === 'finalStatus') return listFinalStatusColumnFilterOptions(filters, where)
-      const column = buildCalculatedReportValueSql(data.report, data.fieldKey, settings) ?? getWeldColumn(data.fieldKey)
-      if (!column) return []
-      const value = reportTextSql(column)
-      const rows = await requireDb().select({ value, count: count() }).from(weldJoints).where(where).groupBy(sql`1`)
-      return normalizeWeldColumnFilterOptions(data.fieldKey,
-        rows.map(row => ({ value: row.value, count: Number(row.count), label: row.value || '(пусто)' })))
+  const compute = async (db: FilterReadDb) => {
+    // Settings are captured inside the cache's revision guard.
+    const settings = data.fieldKey === 'wdi' || data.fieldKey === 'rkExposureScheme' || columnFilters.wdi || columnFilters.rkExposureScheme
+      ? await loadServerOtherSettings(db) : DEFAULT_OTHER_SETTINGS
+    const where = buildReportQueryWhere(data.report, filters, settings)
+    const documentType = GENERATED_DOCUMENT_FIELD_TYPES[data.fieldKey as keyof typeof GENERATED_DOCUMENT_FIELD_TYPES]
+    if (documentType) return listGeneratedDocumentColumnFilterOptions(filters, documentType, where, db)
+    if (data.fieldKey === DISPATCHER_TASKS_FIELD_KEY) return listDispatcherTaskColumnFilterOptionsByWhere(where, db)
+    if (data.fieldKey === 'finalStatus') return listFinalStatusColumnFilterOptions(filters, where, db)
+    const column = buildCalculatedReportValueSql(data.report, data.fieldKey, settings) ?? getWeldColumn(data.fieldKey)
+    if (!column) return []
+    const value = reportTextSql(column)
+    const rows = await db.select({ value, count: count() }).from(weldJoints).where(where).groupBy(sql`1`)
+    return normalizeWeldColumnFilterOptions(data.fieldKey,
+      rows.map(row => ({ value: row.value, count: Number(row.count), label: row.value || '(пусто)' })))
   }
+  const read = () => snapshot ? snapshot.read(compute) : compute(requireDb())
   const calculated = !isReportSourceColumnFilter(data.fieldKey, data.report) ||
     !canPaginateReportSource(columnFilters, data.report) || data.fieldKey === 'wdi' || Boolean(columnFilters.wdi)
-  return calculated ? getOrComputeDerivedCalculation(
+  if (!calculated) return read()
+  // Keep the durable cache for expensive calculated fields. A miss reads a
+  // verified snapshot, and publication happens after its read transaction ends.
+  const publication = snapshot ? { snapshot: snapshot.key } : await getReportTaskPublicationCacheIdentity(columnFilters, data.fieldKey)
+  return getOrComputeDerivedCalculation(
     buildDerivedReportCacheKey('report-column-options:v6', data.report, filters,
-      { fieldKey: data.fieldKey, ...await getReportTaskPublicationCacheIdentity(columnFilters, data.fieldKey) }), compute,
-  ) : compute()
+      { fieldKey: data.fieldKey, ...publication }), read,
+  )
 }
 
-export async function listDispatcherTaskColumnFilterOptionsByWhere(where: SQL) {
-  const result = await requireDb().execute<{ value: string; count: number | string }>(sql`
+export async function listDispatcherTaskColumnFilterOptionsByWhere(where: SQL, db: FilterReadDb = requireDb()) {
+  const result = await db.execute<{ value: string; count: number | string }>(sql`
     select
       "dispatcher_task_codes"."code" as "value",
       count(distinct "dispatcher_task_codes"."weld_joint_id")::int as "count"
@@ -1452,8 +1463,8 @@ export async function listDispatcherTaskColumnFilterOptionsByWhere(where: SQL) {
 export async function listFinalStatusColumnFilterOptions(
   data: ReturnType<typeof normalizeWeldColumnFilterOptionsRequest>,
   where: SQL | undefined = buildWhere(data),
+  db: FilterReadDb = requireDb(),
 ) {
-  const db = requireDb()
   const rejectedDuplicateMethods = db
     .select({
       weldJointId: duplicateControls.weldJointId,
@@ -1494,9 +1505,10 @@ export async function listGeneratedDocumentColumnFilterOptions(
   where: SQL = (data.report === 'weldingJournal'
     ? buildWhere(data)
     : and(buildReportKindWhere(data.report), buildReportSourceWhere(data, data.report))) ?? sql`true`,
+  db: FilterReadDb = requireDb(),
 ) {
   if (documentType === 'weldingJournal') {
-    const rows = await requireDb().select({ value: lineWeldingJournalTitle, count: count() })
+    const rows = await db.select({ value: lineWeldingJournalTitle, count: count() })
       .from(weldJoints).leftJoin(generatedDocuments, buildLineWeldingJournalMembership())
       .leftJoin(legacyWeldingJournalAssignments(), sql`legacy_jsr.weld_joint_id = ${weldJoints.id}`)
       .where(where).groupBy(sql`1`)
@@ -1506,7 +1518,6 @@ export async function listGeneratedDocumentColumnFilterOptions(
   const typeWhere = documentTypes.length === 1
     ? eq(generatedDocuments.type, documentTypes[0])
     : inArray(generatedDocuments.type, documentTypes)
-  const db = requireDb()
   const valueExpression = sql<string>`coalesce(${generatedDocuments.title}, '')`
   const rows = await db
     .select({ value: valueExpression, count: countDistinct(weldJoints.id) })

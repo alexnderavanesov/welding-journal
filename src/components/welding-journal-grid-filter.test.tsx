@@ -189,3 +189,26 @@ it('cancels pending Select Found when Escape closes a retained filter popup', as
   expect(change).not.toHaveBeenCalled()
   expect(mocks.select.mock.lastCall![0].signal.aborted).toBe(true)
 })
+
+it('starts a new remote search at the current revision and pins later reads to its result', async () => {
+  let revision = 7
+  const option = (value: string) => ({ value, label: value, count: 1 })
+  mocks.page.mockImplementation(async ({ data }) => {
+    if (!data.match) return { revision, total: 1200, options: [option('J001')], next: 150 }
+    if (data.start && data.revision !== revision) throw new Error('Данные журнала изменились. Обновите таблицу и повторите действие.')
+    return { revision, total: 3, options: [option(data.start ? 'J842b' : 'J842')], next: data.start ? undefined : 1 }
+  })
+  mocks.select.mockResolvedValue({ revision: 8, values: ['J842', 'J842b', 'J842c'] })
+  const change = setup('joint', ['J842'])
+  await screen.findByRole('checkbox', { name: /J001/ })
+  revision++
+  fireEvent.change(screen.getByRole('textbox'), { target: { value: '842' } })
+  expect(await screen.findByRole('checkbox', { name: /J842/ })).toBeChecked()
+  expect(screen.getByRole('textbox')).toHaveValue('842')
+  fireEvent.click(screen.getByRole('button', { name: /Ещё значения/ }))
+  await screen.findByRole('checkbox', { name: /J842b/ })
+  expect(mocks.page.mock.calls.filter(([{ data }]) => data.match === '842').map(([{ data }]) => data.revision)).toEqual([undefined, 8])
+  expect(change).not.toHaveBeenCalled()
+  fireEvent.click(screen.getByRole('button', { name: 'Выбрать найденные' }))
+  await waitFor(() => expect(mocks.select.mock.lastCall?.[0].data).toMatchObject({ match: '842', revision: 8 }))
+})

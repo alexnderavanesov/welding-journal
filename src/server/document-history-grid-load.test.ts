@@ -42,7 +42,7 @@ describe('document registry grid bounded query execution', () => {
 
   it('searches indexed system date facets in the displayed format, preserving their exact filter token', async () => {
     const value = '02.10.2026'
-    const execute = vi.fn().mockResolvedValueOnce({ rows: [] }).mockResolvedValueOnce({ rows: [{ value, count: 4 }] })
+    const execute = vi.fn().mockResolvedValue({ rows: [{ value, count: 4 }] })
     const limit = vi.fn().mockResolvedValue([{ value: '4' }])
     const select = vi.fn(() => ({ from: () => ({ where: () => ({ limit }) }) }))
     const transaction = vi.fn(async callback => callback({ execute, select }))
@@ -52,9 +52,9 @@ describe('document registry grid bounded query execution', () => {
     }))
     expect(result).toEqual({ options: [{ value, label: value, count: 4 }], hasMore: false })
     expect(transaction).toHaveBeenCalledTimes(1)
-    expect(execute).toHaveBeenCalledTimes(2)
+    expect(execute).toHaveBeenCalledTimes(1)
     expect(select).toHaveBeenCalledTimes(1)
-    const query = new PgDialect().sqlToQuery(execute.mock.calls[1][0])
+    const query = new PgDialect().sqlToQuery(execute.mock.calls[0][0])
     expect(query.sql).toContain('to_char("document_source"."date"::date, \'DD.MM.YYYY\')')
     expect(query.sql).toContain('"option_document"."filter_date"')
     expect(query.sql).toMatch(/position\(\$\d+ in lower\("option_value"\."value"\)\) > 0/)
@@ -107,14 +107,14 @@ describe('document registry grid bounded query execution', () => {
     }
   })
 
-  it.each(['block', 'group', 'selection'] as const)('keeps the indexed system %s path at three statements and preserves operation identity', async kind => {
+  it.each(['block', 'group', 'selection'] as const)('keeps the indexed system %s path at two read-only statements and preserves operation identity', async kind => {
     const metadata = {
       label: 'Повтор ПСТО', sourceKind: 'pstoCycle', cycleSequences: [2, 4], methodCode: 'ТВМТ', methodCodes: ['ТВМТ'],
       positionCount: 7, projects: ['П1', 'П2'], subtitleCodes: ['Ш1'], lines: ['Л1', 'Л2'], periodFrom: '2026-10-01', periodTo: '2026-10-03',
     }
     const document = { documentId: 42, type: 'pstoConclusion', title: 'Имя', date: '2026-10-03', fileName: 'a.xlsx', rowCount: 5,
       metadata, documentVersion: 'v42', specialistsRevision: 7, specialists: { first: { id: 9, name: 'Иванов' }, second: null }, updatedAt: '2026-10-04' }
-    const execute = vi.fn().mockResolvedValueOnce({ rows: [] }).mockResolvedValueOnce({ rows: [{
+    const execute = vi.fn().mockResolvedValueOnce({ rows: [{
       rows: kind === 'group' ? [{ groupKey: ['multiple'], childCount: 200_000 }] : [document],
       rowCount: 1, total: 200_000, matchingSelectedIds: [42],
     }] })
@@ -128,7 +128,8 @@ describe('document registry grid bounded query execution', () => {
     })
     const result = await loadIndexedSystemDocumentHistoryGrid(request)
     expect(transaction).toHaveBeenCalledTimes(1)
-    expect(execute).toHaveBeenCalledTimes(2) // Existing index lock plus one summary/group/count/selection statement.
+    expect(transaction).toHaveBeenCalledWith(expect.any(Function), { isolationLevel: 'repeatable read', accessMode: 'read only' })
+    expect(execute).toHaveBeenCalledTimes(1)
     expect(select).toHaveBeenCalledTimes(1) // Existing initialized-index check.
     expect(limit).toHaveBeenCalledTimes(1)
     expect(result.matchingSelectedIds).toEqual(['system-document:42'])
@@ -138,7 +139,7 @@ describe('document registry grid bounded query execution', () => {
       documentVersion: 'v42', specialistsRevision: 7, specialists: document.specialists, rowIds: [],
       projects: ['П1', 'П2'], subtitleCodes: ['Ш1'], lines: ['Л1', 'Л2'],
     })
-    const query = new PgDialect().sqlToQuery(execute.mock.calls[1][0])
+    const query = new PgDialect().sqlToQuery(execute.mock.calls[0][0])
     expect(query.sql).not.toContain('"generated_document_weld_joints"')
     expect(query.sql).not.toContain('"weld_joints"')
     expect(query.sql).toContain("'cycleSequences',")

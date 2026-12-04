@@ -17,11 +17,12 @@ export function requireDb() {
 export async function closeDatabase() { await databasePool?.end() }
 
 async function createDatabase(): Promise<Database> {
-  const [drizzleModule, pgModule, serverEnvModule, sslModule] = await Promise.all([
+  const [drizzleModule, pgModule, serverEnvModule, sslModule, { errorDiagnostics }] = await Promise.all([
     import('drizzle-orm/node-postgres'),
     import('pg'),
     import('@/server-env'),
     import('./ssl'),
+    import('@/server/error-diagnostics'),
   ])
   serverEnvModule.loadServerEnv()
 
@@ -35,6 +36,11 @@ async function createDatabase(): Promise<Database> {
     connectionTimeoutMillis: 10_000,
     idleTimeoutMillis: 30_000,
     allowExitOnIdle: true,
+  })
+  // pg-pool discards the disconnected idle client before emitting the error.
+  // The driver attaches that client to the error, so never log the raw object.
+  pool.on('error', error => {
+    console.error(JSON.stringify({ event: 'database-pool-idle-error', code: errorDiagnostics(error)[0]?.code }))
   })
   databasePool = pool
   const { withAuditedTransactions } = await import('@/server/audited-database')

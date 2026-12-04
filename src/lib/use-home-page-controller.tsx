@@ -1,6 +1,6 @@
 import { useReportScreenLocation, workspaceRecordId } from '@/lib/use-report-screen-location'
 import { useWeldRecordLocation } from '@/lib/use-weld-record-location'
-import { useWorkspaceNavigationGuard, useWorkspaceUpdate } from '@/lib/workspace-navigation'
+import { useWorkspaceNavigationGuard, useWorkspaceParam, useWorkspaceQueryValue, useWorkspaceUpdate } from '@/lib/workspace-navigation'
 import { listLnkWorkflowRows, listPstoWorkflowRows } from '@/server/weld-read-api'
 import { getAppReportPath } from '@/lib/app-report-routes'
 import { getDuplicateControlForEditor } from '@/server/duplicate-controls'
@@ -113,6 +113,7 @@ import { getPageScrollPosition } from '@/lib/page-scroll-position'
 import { createReportChainDialogProps } from '@/lib/report-chain-dialog-props'
 import { createReportWeldEditorProps } from '@/lib/report-weld-editor-props'
 import { createReportFieldEditorProps } from '@/lib/report-field-editor-props'
+import { getRequestCompositionNotice } from '@/lib/request-document-identity'
 import { createReportPstoDialogsProps } from '@/lib/report-psto-dialog-props'
 import { createReportLnkDialogsProps } from '@/lib/report-lnk-dialog-props'
 import {
@@ -204,7 +205,7 @@ import { buildWorkflowContextMenuItems } from '@/lib/workflow-context-menu-items
 import { changeLayeredControl } from '@/server/line-program-control'
 import { getExpectedWeldRowVersions } from '@/lib/weld-save-utils'
 import { getLayeredControlContextActionBlockReason } from '@/lib/layered-control-rules'
-import { buildPstoCycleHistoryContextMenuItem } from '@/lib/psto-report-context-menu'
+import { buildPstoReportHistoryActions } from '@/lib/psto-report-context-menu'
 import {
 	getPreHeatTreatmentControl,
 	getPreHeatTreatmentControls,
@@ -343,7 +344,7 @@ export function useHomePageController(options: UseHomePageControllerOptions = {}
   const lnkController = useHomeLnkController()
   const { isDuplicateControlRegistryOpen, setIsDuplicateControlRegistryOpen, isSelectingDuplicateControlRows, setIsSelectingDuplicateControlRows, lnkWorkflowRequestSearch, setLnkWorkflowRequestSearch, lnkResultRegistrySearch, setLnkResultRegistrySearch, lnkResultRegistryFilter, setLnkResultRegistryFilter, lnkResultRegistryLimit, setLnkResultRegistryLimit, preRegistry, setPreRegistry, preHeatTreatmentCandidateSearch, setPreHeatTreatmentCandidateSearch, preHeatTreatmentCandidateIds, setPreHeatTreatmentCandidateIds, preHeatTreatmentCandidateFilter, setPreHeatTreatmentCandidateFilter, handlePreHeatTreatmentCandidateFilterChange } = lnkController
   const pstoController = useHomePstoController()
-  const { pstoResultRegistrySearch, setPstoResultRegistrySearch, pstoResultRegistryLimit, setPstoResultRegistryLimit, pstoWorkflowRequestSearch, setPstoWorkflowRequestSearch, pstoRepeatCandidateIds, setPstoRepeatCandidateIds, tvmtCandidateIds, setTvmtCandidateIds, pstoRepeatCandidateSearch, setPstoRepeatCandidateSearch, tvmtCandidateSearch, setTvmtCandidateSearch, pstoRepeatCandidateRequest, setPstoRepeatCandidateRequest, tvmtCandidateRequest, setTvmtCandidateRequest, handlePstoRepeatCandidateRequestChange, handleTvmtCandidateRequestChange, closePstoResultManager, openAllPstoHistory } = pstoController
+  const { pstoResultRegistrySearch, setPstoResultRegistrySearch, pstoResultRegistryLimit, setPstoResultRegistryLimit, pstoWorkflowRequestSearch, setPstoWorkflowRequestSearch, pstoRepeatCandidateIds, setPstoRepeatCandidateIds, tvmtCandidateIds, setTvmtCandidateIds, pstoRepeatCandidateSearch, setPstoRepeatCandidateSearch, tvmtCandidateSearch, setTvmtCandidateSearch, pstoRepeatCandidateRequest, setPstoRepeatCandidateRequest, tvmtCandidateRequest, setTvmtCandidateRequest, handlePstoRepeatCandidateRequestChange, handleTvmtCandidateRequestChange, closePstoResultManager, openAllPstoHistory: openAllPstoRows } = pstoController
   const weldEditorController = useHomeJournalController()
   const { coilCorrectionTarget, setCoilCorrectionTarget, coilCorrectionReturnTarget, setCoilCorrectionReturnTarget, isImportDialogOpen, setIsImportDialogOpen } = weldEditorController
   const {
@@ -584,6 +585,8 @@ export function useHomePageController(options: UseHomePageControllerOptions = {}
     managedLnkRequestName,
     managedLnkRequestDate,
     lnkRequestSearch,
+    lnkRequestQuery,
+    typeLnkRequestSearch,
     lnkRequestComposerMode,
     lnkRequestTargetKey,
     setLnkRequestDraft,
@@ -596,6 +599,7 @@ export function useHomePageController(options: UseHomePageControllerOptions = {}
     setLnkRequestComposerMode,
     setLnkRequestTargetKey,
   } = lnkController
+  const [lnkRequestMode] = useWorkspaceParam('mode', ['new', 'add'] as const, lnkRequestComposerMode === 'extend' ? 'add' : 'new', { path: '/lnk' })
   const {
     pstoRequestNaming,
     pstoRequestDate,
@@ -646,7 +650,6 @@ export function useHomePageController(options: UseHomePageControllerOptions = {}
     setManagedLnkPendingResultChanges,
     setPreservedLnkOrderIds,
   } = lnkController
-  const debouncedLnkRequestSearch = useDebouncedValue(lnkRequestSearch, 250)
   const debouncedLnkResultSearch = useDebouncedValue(lnkResultDraft.search, 250)
   const debouncedLnkOfficialitySearch = useDebouncedValue(lnkOfficialityDraft.search, 250)
   const debouncedLnkResultRegistrySearch = useDebouncedValue(lnkResultRegistrySearch, 250)
@@ -870,13 +873,13 @@ export function useHomePageController(options: UseHomePageControllerOptions = {}
       }
     }
     if (currentWorkflowRootCauseDestination === 'lnk-request-manager') {
-      const requestName = String(target.documentName ?? '').trim()
+      const requestName = managedLnkRequestName.trim()
       return requestName
         ? {
             scope: 'requestRegistry' as const,
             rowIds: null,
             requestName,
-            requestDate: String(target.documentDate ?? '').trim(),
+            requestDate: managedLnkRequestDate,
           }
         : { scope: 'fieldRows' as const, rowIds: [target.rowId] }
     }
@@ -887,7 +890,7 @@ export function useHomePageController(options: UseHomePageControllerOptions = {}
       return { scope: 'resultCandidates' as const, rowIds: null, includeRowIds: [target.rowId] }
     }
     return { scope: 'resultRegistry' as const, rowIds: [target.rowId] }
-  }, [currentWorkflowRootCauseAction, currentWorkflowRootCauseDestination])
+  }, [currentWorkflowRootCauseAction, currentWorkflowRootCauseDestination, managedLnkRequestName, managedLnkRequestDate])
   const lnkWorkflowRowsRequest = useMemo(
     () => rootCauseLnkRowsRequest ?? buildLnkWorkflowRowsRequest({
       shouldLoadFullWeldRows: false,
@@ -908,7 +911,7 @@ export function useHomePageController(options: UseHomePageControllerOptions = {}
       managedLnkRequestName,
       managedLnkRequestDate,
       requestCandidateRowIds: [...selectedLnkIds],
-      requestCandidateSearch: debouncedLnkRequestSearch,
+      requestCandidateSearch: lnkRequestQuery,
       requestCandidateMethodKeys: [...lnkRequestDraft.methods],
       resultCandidateRowIds: [...lnkResultDraft.rowIds],
       resultCandidateSearch: debouncedLnkResultSearch,
@@ -941,7 +944,7 @@ export function useHomePageController(options: UseHomePageControllerOptions = {}
       managedLnkRequestName,
       lnkOfficialityDraft.rowIds,
       debouncedLnkOfficialitySearch,
-      debouncedLnkRequestSearch,
+      lnkRequestQuery,
       debouncedLnkResultRegistrySearch,
       debouncedLnkResultSearch,
       debouncedPreHeatTreatmentCandidateSearch,
@@ -1034,7 +1037,7 @@ export function useHomePageController(options: UseHomePageControllerOptions = {}
     enabled: shouldLoadLnkWorkflowRequestSummary({
       isLnkReportActive: activeReport === 'lnk',
       shouldLoadFullWeldRows: false,
-      isLnkRequestModalOpen,
+      isLnkRequestExtensionOpen: isLnkRequestModalOpen && lnkRequestMode === 'add',
       isLnkRequestManagerOpen,
       isLnkFieldEditing: heatTreatmentFieldEditing?.report === 'lnk',
     }),
@@ -1042,7 +1045,7 @@ export function useHomePageController(options: UseHomePageControllerOptions = {}
   })
   const lnkWorkflowRowsQuery = useLnkWorkflowRowsQuery({ request: lnkWorkflowRowsRequest })
   const pstoWorkflowAvailabilityQuery = usePstoWorkflowAvailabilityQuery({
-    enabled: shouldLoadPstoWorkflowSummary({
+    enabled: can('psto.edit') && shouldLoadPstoWorkflowSummary({
       isPstoReportActive: activeReport === 'heatTreatment',
       shouldLoadFullWeldRows: false,
       isPstoWorkflowMenuOpen,
@@ -1053,15 +1056,19 @@ export function useHomePageController(options: UseHomePageControllerOptions = {}
     search: debouncedPstoWorkflowRequestSearch,
   })
   const pstoWorkflowRowsQuery = usePstoWorkflowRowsQuery({ request: pstoWorkflowRowsRequest })
+  const workflowTab = useWorkspaceQueryValue('workTab')
+  const needsWorkflowFinalStatus = [lnkWorkflowRowsRequest, pstoWorkflowRowsRequest].some(request =>
+    request !== null && (
+      workflowTab !== 'documents' || request.scope !== 'resultRegistry' || request.rowIds !== null ||
+      currentWorkflowRootCauseAction || heatTreatmentFieldEditing
+    ),
+  )
   const finalStatusContextQuery = useWeldFinalStatusContextQuery({
     enabled:
       canReadFinalStatusContext &&
       isServerPagedTab &&
-      (
-        lnkWorkflowRowsRequest !== null ||
-        pstoWorkflowRowsRequest !== null ||
-        documentGenerationRequest !== null
-      ),
+      (lnkWorkflowRowsRequest !== null || pstoWorkflowRowsRequest !== null || documentGenerationRequest !== null),
+    deferRefresh: !needsWorkflowFinalStatus && documentGenerationRequest === null,
   })
   const remoteFinalStatusContext = useMemo(
     () => ({
@@ -1136,9 +1143,15 @@ export function useHomePageController(options: UseHomePageControllerOptions = {}
   const isLnkRowsContextReady = isRemoteFinalStatusContextReady &&
     lnkWorkflowRowsRequest !== null &&
     lnkWorkflowRowsQuery.isContextReady
+  const retryLnkWorkflowRows = lnkWorkflowRowsQuery.isError && !lnkWorkflowRowsQuery.isFetching
+    ? () => { void lnkWorkflowRowsQuery.refetch() }
+    : undefined
+  const lnkRowsUnavailableReason = retryLnkWorkflowRows ? 'Не удалось загрузить доступные стыки.' : 'Загрузка выбранных стыков…'
   const isPstoRowsContextReady = pstoWorkflowRowsRequest !== null &&
     pstoWorkflowRowsQuery.isContextReady &&
     isRemoteFinalStatusContextReady
+  const lnkCompositionNotice = getRequestCompositionNotice(lnkWorkflowRowsRequest, lnkWorkflowRowsQuery, managedLnkRequestName, managedLnkRequestDate)
+  const pstoCompositionNotice = getRequestCompositionNotice(pstoWorkflowRowsRequest, pstoWorkflowRowsQuery, managedPstoRequestName, managedPstoRequestDate)
   const dispatcherTaskSnapshot = useDispatcherTaskSnapshot({
     dismissedRepeatedJointTaskKeys,
     workspaceOpen: isDispatcherWorkspaceOpen,
@@ -1413,13 +1426,17 @@ export function useHomePageController(options: UseHomePageControllerOptions = {}
     setIsLnkRequestManagerOpen(false)
     openCreateLnkRequestModal()
   }
+  const showSavedJournalRowRef = useRef<((row: WeldRow) => void) | null>(null)
   function followSavedWeldRowInActiveReport(previousRow: WeldRow, savedRow: WeldRow) {
     const updateFilters = (filters: Record<string, string>) =>
       followUpdatedWeldRowFilters(filters, previousRow, savedRow)
 
     if (activeReport === 'lnk') setLnkFilters(updateFilters)
     else if (activeReport === 'heatTreatment') setHeatTreatmentFilters(updateFilters)
-    else if (activeReport === 'weldingJournal') setColumnFilters(updateFilters)
+    else if (activeReport === 'weldingJournal') {
+      showSavedJournalRowRef.current?.(savedRow)
+      setColumnFilters(updateFilters)
+    }
   }
   const {
     deleteManyMutation,
@@ -1604,7 +1621,7 @@ export function useHomePageController(options: UseHomePageControllerOptions = {}
     lnkRows,
     draft: lnkResultDraft,
     selectedRows: selectedLnkResultRows,
-    saveBlockReason: isLnkRowsContextReady ? lnkResultSaveBlockReason : 'Загрузка выбранных стыков…',
+    saveBlockReason: isLnkRowsContextReady ? lnkResultSaveBlockReason : lnkRowsUnavailableReason,
     nextConclusionName: nextLnkConclusionName,
     nextConclusionNumber: nextLnkConclusionNumber,
     requestConclusionSettings,
@@ -2016,7 +2033,7 @@ export function useHomePageController(options: UseHomePageControllerOptions = {}
     isLnkRequestModalOpen,
     isLnkResultManagerOpen,
     isLnkResultModalOpen,
-    isPstoRowsContextReady,
+    isPstoRowsContextReady: isPstoRowsContextReady && !isPstoRequestManagerOpen,
     isPstoRequestModalOpen,
     isPstoResultModalOpen,
     lnkRows,
@@ -2474,12 +2491,22 @@ export function useHomePageController(options: UseHomePageControllerOptions = {}
     setMessage(`Показана линия ${String(row.line ?? '-')} в текущем отчете.`)
   }
 
+  function openAllPstoHistory(panel: 'requests' | 'history' = 'history') {
+    historyPanel.current = panel
+    openAllPstoRows()
+  }
+
+  function openSelectedPstoHistory(rows: readonly WeldRow[], panel: 'requests' | 'history' = 'history') {
+    historyPanel.current = panel
+    setIsPstoResultRegistryAll(false)
+    openPstoResultManagerForRows(rows)
+  }
+
   const openPstoHistoryFromDialog = (row: WeldRow) => {
     openPstoHistoryRowsFromDialog([row])
   }
 
   const openPstoHistoryRowsFromDialog = (rowsToOpen: readonly WeldRow[]) => {
-    historyPanel.current = 'history'
     if (!canLeaveLnkResultEditor()) return
     setIsLnkRequestModalOpen(false)
     setIsLnkRequestManagerOpen(false)
@@ -2493,8 +2520,7 @@ export function useHomePageController(options: UseHomePageControllerOptions = {}
     setIsPstoResultManagerOpen(false)
     setTvmtWorkflowMode(null)
     setPstoRepeatWorkflowMode(null)
-    setIsPstoResultRegistryAll(false)
-    openPstoResultManagerForRows(rowsToOpen)
+    openSelectedPstoHistory(rowsToOpen)
   }
 
   useReportModalEscapeKey({
@@ -3237,6 +3263,7 @@ export function useHomePageController(options: UseHomePageControllerOptions = {}
     }
 
     if (activeReport === 'heatTreatment') {
+      const editPermissionReason = can('psto.edit') ? undefined : 'Нет права изменения в ПСТО.'
       const hasPstoRequestCandidate = contextRows.some((candidate) => (
         canCreatePstoWorkflowRequest(candidate)
       ))
@@ -3245,23 +3272,21 @@ export function useHomePageController(options: UseHomePageControllerOptions = {}
       ))
       const hasTvmtRequestCandidate = contextRows.some(canCreateTvmtRequest)
       const hasTvmtResultCandidate = contextRows.some(canAddTvmtResult)
-      const pstoCycleHistoryItem = buildPstoCycleHistoryContextMenuItem({
+      const history = buildPstoReportHistoryActions({
         rows: contextRows,
-        onOpen: (rows) => {
-          setIsPstoResultRegistryAll(false)
-          openPstoResultManagerForRows(rows)
-        },
+        canView: can('psto.view'),
+        onOpenAll: openAllPstoHistory,
+        onOpenSelected: openSelectedPstoHistory,
       })
-      const hasPstoHistory = !pstoCycleHistoryItem.disabled
-      items.push(pstoCycleHistoryItem)
+      items.push(history.selected)
       items.push(...buildWorkflowContextMenuItems({
         requests: [
           {
             id: 'psto-request-create',
             label: 'Новая заявка · ПСТО',
             icon: FilePlus2,
-            disabled: !hasPstoRequestCandidate,
-            title: hasPstoRequestCandidate ? undefined : 'Нет стыков, ожидающих заявку ПСТО',
+            disabled: Boolean(editPermissionReason) || !hasPstoRequestCandidate,
+            title: editPermissionReason ?? (hasPstoRequestCandidate ? undefined : 'Нет стыков, ожидающих заявку ПСТО'),
             onSelect: () => {
               setSelectedHeatTreatmentIds(new Set(contextRows.map((candidate) => candidate.id)))
               openPstoRepeatWorkflow('request')
@@ -3271,29 +3296,22 @@ export function useHomePageController(options: UseHomePageControllerOptions = {}
             id: 'tvmt-request-create',
             label: 'Новая заявка · ТВМТ',
             icon: FilePlus2,
-            disabled: !hasTvmtRequestCandidate,
-            title: hasTvmtRequestCandidate ? undefined : 'Нет проведенной ПСТО, ожидающей заявку ТВМТ',
+            disabled: Boolean(editPermissionReason) || !hasTvmtRequestCandidate,
+            title: editPermissionReason ?? (hasTvmtRequestCandidate ? undefined : 'Нет проведенной ПСТО, ожидающей заявку ТВМТ'),
             onSelect: () => {
               setSelectedHeatTreatmentIds(new Set(contextRows.map((candidate) => candidate.id)))
               openTvmtWorkflow('request')
             },
           },
-          {
-            id: 'psto-request-registry',
-            label: 'Все заявки',
-            icon: ListFilter,
-            disabled: !hasPstoHistory,
-            title: hasPstoHistory ? undefined : 'История ПСТО и ТВМТ пока пуста',
-            onSelect: openAllPstoHistory,
-          },
+          history.allRequests,
         ],
         results: [
           {
             id: 'psto-result-create',
             label: 'Внести результат · ПСТО',
             icon: ClipboardCheck,
-            disabled: !hasPstoResultCandidate,
-            title: hasPstoResultCandidate ? undefined : 'Нет заявок ПСТО, ожидающих результата',
+            disabled: Boolean(editPermissionReason) || !hasPstoResultCandidate,
+            title: editPermissionReason ?? (hasPstoResultCandidate ? undefined : 'Нет заявок ПСТО, ожидающих результата'),
             onSelect: () => {
               setSelectedHeatTreatmentIds(new Set(contextRows.map((candidate) => candidate.id)))
               openPstoRepeatWorkflow('result')
@@ -3303,21 +3321,14 @@ export function useHomePageController(options: UseHomePageControllerOptions = {}
             id: 'tvmt-result-create',
             label: 'Внести результат · ТВМТ',
             icon: ClipboardCheck,
-            disabled: !hasTvmtResultCandidate,
-            title: hasTvmtResultCandidate ? undefined : 'Нет заявок ТВМТ, ожидающих результата',
+            disabled: Boolean(editPermissionReason) || !hasTvmtResultCandidate,
+            title: editPermissionReason ?? (hasTvmtResultCandidate ? undefined : 'Нет заявок ТВМТ, ожидающих результата'),
             onSelect: () => {
               setSelectedHeatTreatmentIds(new Set(contextRows.map((candidate) => candidate.id)))
               openTvmtWorkflow('result')
             },
           },
-          {
-            id: 'psto-result-registry',
-            label: 'Все результаты',
-            icon: ListFilter,
-            disabled: !hasPstoHistory,
-            title: hasPstoHistory ? undefined : 'История ПСТО и ТВМТ пока пуста',
-            onSelect: openAllPstoHistory,
-          },
+          history.allResults,
         ],
         editing: [],
       }))
@@ -3507,9 +3518,6 @@ export function useHomePageController(options: UseHomePageControllerOptions = {}
       : heatTreatmentRows.some(canAddPstoWorkflowResult),
     [heatTreatmentRows, pstoWorkflowAvailabilityQuery.data],
   )
-  const hasPstoResultRegistryRows = pstoWorkflowAvailabilityQuery.data
-    ? pstoWorkflowAvailabilityQuery.data.resultRegistry
-    : pstoResultRegistryRows.length > 0
   const preHeatTreatmentResultRegistryRows = useMemo(() => {
     // Do not merge the report's visible rows into a server-filtered page.
     return (lnkWorkflowRowsQuery.data ?? []).slice(0, PRE_HEAT_TREATMENT_REGISTRY_PAGE_SIZE)
@@ -3598,34 +3606,21 @@ export function useHomePageController(options: UseHomePageControllerOptions = {}
     createPstoRequestDisabled:
       !reportSelectionReady || pstoWorkflowAvailabilityQuery.isLoading || !hasAvailablePstoWorkflowRequestRows,
     onOpenPstoLineProgram: openPstoLineProgram,
-    onEditSelectedPstoRequest: () => runReportSelectionAction(rows => {
-      setIsPstoResultRegistryAll(false)
-      openPstoResultManagerForRows(rows)
-    }),
+    onEditSelectedPstoRequest: () => runReportSelectionAction(rows => openSelectedPstoHistory(rows)),
     editSelectedPstoRequestDisabled:
       !reportSelectionReady ||
       selectedPstoHeaderRows.length === 0 ||
       !selectedPstoHeaderRows.some((row) => Boolean(getCurrentPstoCycle(row)?.pstoRequest)),
-    onOpenPstoRequestRegistry: () => {
-      historyPanel.current = 'requests'
-      openAllPstoHistory()
-    },
+    onOpenPstoRequestRegistry: () => openAllPstoHistory('requests'),
     pstoRequestPending: pstoRequestMutation.isPending,
     pstoAvailability: !reportGridQuery.rowsReady || pstoWorkflowAvailabilityQuery.isFetching ? 'loading'
       : pstoWorkflowAvailabilityQuery.isError ? 'error' : pstoWorkflowAvailabilityQuery.data !== undefined ? 'ready' : 'loading',
     onAddPstoResult: () => runReportSelectionAction(() => openPstoRepeatWorkflow('result')),
     pstoResultDisabled:
       !reportSelectionReady || pstoWorkflowAvailabilityQuery.isLoading || !hasAvailablePstoWorkflowResultRows,
-    onEditSelectedPstoResults: () => runReportSelectionAction(rows => {
-      setIsPstoResultRegistryAll(false)
-      openPstoResultManagerForRows(rows)
-    }),
+    onEditSelectedPstoResults: () => runReportSelectionAction(rows => openSelectedPstoHistory(rows)),
     editSelectedPstoResultsDisabled: !reportSelectionReady || !selectedPstoHeaderRows.some(hasPstoResultData),
-    onOpenPstoResultRegistry: () => {
-      openAllPstoHistory()
-    },
-    pstoResultRegistryDisabled:
-      pstoWorkflowAvailabilityQuery.isLoading || !hasPstoResultRegistryRows,
+    onOpenPstoResultRegistry: () => openAllPstoHistory('history'),
     onCreateTvmtRequest: () => runReportSelectionAction(() => openTvmtWorkflow('request')),
     createTvmtRequestDisabled:
       !reportSelectionReady || pstoWorkflowAvailabilityQuery.isLoading || !hasAvailableTvmtRequestRows,
@@ -3878,9 +3873,11 @@ export function useHomePageController(options: UseHomePageControllerOptions = {}
       const previous = {
         open: isPstoResultManagerOpen,
         registryAll: isPstoResultRegistryAll,
+        panel: historyPanel.current,
         resultDraft: pstoResultDraft,
       }
       return () => {
+        historyPanel.current = previous.panel
         setIsPstoResultRegistryAll(previous.registryAll)
         setPstoResultDraft(previous.resultDraft)
         setIsPstoResultManagerOpen(previous.open)
@@ -4007,6 +4004,7 @@ export function useHomePageController(options: UseHomePageControllerOptions = {}
         setPstoWorkflowRequestSearch(identity.name)
         setIsPstoRequestManagerOpen(true)
       } else if (destination === 'psto-result-manager' && target.kind === 'psto-cycle') {
+        historyPanel.current = 'history'
         setPstoResultDraft((current) => ({ ...current, rowIds: new Set([row.id]) }))
         setIsPstoResultRegistryAll(false)
         setIsPstoResultManagerOpen(true)
@@ -4648,7 +4646,8 @@ export function useHomePageController(options: UseHomePageControllerOptions = {}
       requestOptions: pstoRequestManagerOptions,
       requestOptionsHasMore: pstoWorkflowRequestOptionsQuery.data?.hasMore ?? false,
       requestSearch: pstoWorkflowRequestSearch,
-      requestRows: managedPstoRequestRows,
+      requestRows: pstoCompositionNotice ? [] : managedPstoRequestRows,
+      compositionNotice: pstoCompositionNotice,
       isManagerPending: pstoRequestManagerMutation.isPending,
       isCorrectionPending: pstoRequestCorrectionMutation.isPending,
       canOpenDocument: availableSystemDocumentTypes.has('pstoRequest'),
@@ -4720,6 +4719,10 @@ export function useHomePageController(options: UseHomePageControllerOptions = {}
     resultManager: {
       elevated: currentWorkflowRootCauseDestination === 'psto-result-manager',
       rows: isPstoResultRegistryAll ? pstoResultRegistryRows : managedPstoResultRows,
+      rowsLoading: isPstoResultRegistryAll && pstoWorkflowRowsQuery.isFetching,
+      onRetryRows: isPstoResultRegistryAll && pstoWorkflowRowsQuery.isError
+        ? () => { void pstoWorkflowRowsQuery.refetch() }
+        : undefined,
       registryScope: isPstoResultRegistryAll ? 'all' as const : 'selected' as const,
       isPending:
         pstoResultCorrectionMutation.isPending ||
@@ -4890,6 +4893,7 @@ export function useHomePageController(options: UseHomePageControllerOptions = {}
       requestExtensionOptions: lnkRequestExtensionOptions,
       requestOptionsHasMore: lnkWorkflowRequestSummaryQuery.data?.hasMore ?? false,
       isContextReady: isLnkRowsContextReady,
+      onRetryRows: retryLnkWorkflowRows,
       initialMode: lnkRequestComposerMode,
       initialRequestKey: lnkRequestTargetKey,
       initialSelectedMethods: lnkRequestDraft.methods,
@@ -4909,7 +4913,7 @@ export function useHomePageController(options: UseHomePageControllerOptions = {}
       onOpenRequestRegistry: () => openLnkRequestRegistry(),
       onRequestNamingChange: setLnkRequestNaming,
       onRequestDateChange: (requestDate) => setLnkRequestDraft((current) => ({ ...current, requestDate })),
-      onRequestSearchChange: setLnkRequestSearch,
+      onRequestSearchChange: typeLnkRequestSearch,
       onCandidateMethodsChange: (methodKeys) => setLnkRequestDraft((current) => ({
         ...current,
         methods: new Set(methodKeys),
@@ -4948,8 +4952,9 @@ export function useHomePageController(options: UseHomePageControllerOptions = {}
       requestOptions: lnkRequestExtensionOptions,
       requestOptionsHasMore: lnkWorkflowRequestSummaryQuery.data?.hasMore ?? false,
       allRows: lnkRows,
-      requestRows: managedLnkRequestRows,
-      requestMethods: managedLnkRequestMethods,
+      requestRows: lnkCompositionNotice ? [] : managedLnkRequestRows,
+      requestMethods: lnkCompositionNotice ? [] : managedLnkRequestMethods,
+      compositionNotice: lnkCompositionNotice,
       isManagerPending: lnkRequestManagerMutation.isPending,
       isCorrectionPending: lnkRequestCorrectionMutation.isPending,
       canOpenDocument: (fieldKey) => {
@@ -5164,9 +5169,10 @@ export function useHomePageController(options: UseHomePageControllerOptions = {}
       systemDocumentCreationPlan: lnkResultSystemDocumentCreationPlan,
       saveCheckSettings,
       controlProcessSettings,
-      saveBlockReason: isLnkRowsContextReady ? lnkResultSaveBlockReason : 'Загрузка выбранных стыков…',
+      saveBlockReason: isLnkRowsContextReady ? lnkResultSaveBlockReason : lnkRowsUnavailableReason,
       isSaving: lnkResultMutation.isPending,
       saveError: lnkResultMutation.isError ? lnkResultMutation.error.message : null,
+      onRetryRows: retryLnkWorkflowRows,
       rootCauseActions: lnkResultRootCauseActions,
       onRunRootCauseAction: openWorkflowRootCauseAction,
       isSaveDisabled: isLnkResultSaveDisabled,
@@ -5341,7 +5347,7 @@ export function useHomePageController(options: UseHomePageControllerOptions = {}
     editorContext.current = { key: panelKey, rowId, officiality: currentPanel === 'officiality' && rowId ? lnkOfficialityDraft.officiality || null : null }
   }
   const lnkRegistryRowIds = beforeHeat ? preHeatTreatmentResultManagerRowIds : managedLnkResultOrderIds
-  const rowContext = rkExposureEditing?.record.id ?? (currentPanel === 'history' ? registryRowId
+  const rowContext = rkExposureEditing?.record.id ?? (isPstoResultManagerOpen ? registryRowId
     : (currentPanel === 'results' || (beforeHeat && currentPanel === 'requests')) && lnkRegistryRowIds?.length === 1 ? lnkRegistryRowIds[0]
     : currentPanel === 'pre-fill' && preHeatTreatmentFillRowIds?.length === 1 ? preHeatTreatmentFillRowIds[0] : editorContext.current.rowId)
   const panelLocation = { panel: currentPanel, stage: panelStage, mode: tvmtWorkflowMode ?? (currentPanel === 'request-editor' ?
@@ -5376,7 +5382,8 @@ export function useHomePageController(options: UseHomePageControllerOptions = {}
         return
       }
       if (activeReport === 'heatTreatment' || panel === 'history') {
-        if (!can('psto.edit')) { unavailable(); return }
+        const reading = panel === 'history' || panel === 'requests' || panel === 'program'
+        if (!can(reading ? 'psto.view' : 'psto.edit')) { unavailable(); return }
         if (panel === 'program') openPstoLineProgram()
         else if (panel === 'tvmt' || panel === 'request-editor' || panel === 'result-editor') {
           if (location.has('rowId')) {
@@ -5390,13 +5397,12 @@ export function useHomePageController(options: UseHomePageControllerOptions = {}
           else openPstoRepeatWorkflow(panel === 'request-editor' ? 'request' : 'result')
         }
         else if (panel === 'requests' || panel === 'history') {
-          historyPanel.current = panel
           if (location.has('rowId') && !rowId) unavailable()
-          else if (!rowId) openAllPstoHistory()
+          else if (!rowId) openAllPstoHistory(panel)
           else {
             const rows = await listPstoWorkflowRows({ signal, data: { scope: 'resultRegistry', rowIds: [rowId] } })
             if (signal.aborted) return
-            if (rows.length) openPstoResultManagerForRows(rows)
+            if (rows.length) openSelectedPstoHistory(rows, panel)
             else unavailable()
           }
         }
@@ -5509,7 +5515,7 @@ export function useHomePageController(options: UseHomePageControllerOptions = {}
     documentGenerationFinalStatusContext: remoteFinalStatusContext,
     welderStamps,
     welderStampsRegistryProps: { ...welderStampsRegistryProps, onTasksVisibilityChange: setAreWelderTasksVisible },
-    weldTableProps: isServerPagedTab ? { ...weldTableProps, journalServer: reportGridQuery.source } : weldTableProps,
+    weldTableProps: isServerPagedTab ? { ...weldTableProps, journalServer: reportGridQuery.source, showSavedJournalRowRef } : weldTableProps,
     reportExportFieldsRef,
     onOpenPercentageLineStampRows: openPercentageLineStampRows,
     onOpenReportRowIds: openReportRowIds,

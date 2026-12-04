@@ -666,6 +666,24 @@ function getConstructorRowValue(
   return applyConstructorEmptyValue(value, binding)
 }
 
+const pairedSummaryFields = new Map<DocumentTemplateFieldKey, string>([
+  ['stamp1K', 'official'], ['stamp1Z', 'official'],
+  ['stamp1KFact', 'factual'], ['stamp1ZFact', 'factual'],
+  ['__welderName:stamp1K', 'name'], ['__welderName:stamp1Z', 'name'],
+])
+
+// Material, certificate and dimension fields use the same key with a side number.
+// Stamp slots predate that naming rule and have their explicit pairs above.
+for (const first of WELD_FIELDS) {
+  if (!first.key.endsWith('1')) continue
+  const secondKey = first.key.slice(0, -1) + '2'
+  const second = WELD_FIELDS.find(field => field.key === secondKey && field.group === first.group && field.kind === first.kind)
+  if (second) {
+    pairedSummaryFields.set(first.key, first.key)
+    pairedSummaryFields.set(second.key, first.key)
+  }
+}
+
 function getConstructorAggregateValue(
   binding: DocumentTemplateCellBinding,
   records: WeldInput[],
@@ -674,6 +692,7 @@ function getConstructorAggregateValue(
 ) {
   const separator = getConstructorListSeparator(binding)
   const parts = getConstructorBindingParts(binding)
+  const emittedByPair = new Map<string, Set<string>>()
   let singleNumericValue: number | undefined
   const value = parts
     .map((part) => {
@@ -690,12 +709,22 @@ function getConstructorAggregateValue(
           return { rawValue, text: String(rawValue ?? '').trim() }
         })
         .filter((entry) => Boolean(entry.text))
-      const outputValues =
-        binding.uniqueValues === false
-          ? values
-          : Array.from(
-              new Map(values.map((entry) => [entry.text.toLocaleLowerCase('ru'), entry])).values(),
-            )
+      let outputValues = values
+      if (binding.uniqueValues !== false) {
+        const unique = new Map(values.map(entry => [entry.text.toLocaleLowerCase('ru'), entry]))
+        const pair = parts.length > 1 && !part.numericOperation && !part.multiplier?.trim()
+          ? pairedSummaryFields.get(part.field)
+          : undefined
+        if (pair) {
+          const emitted = emittedByPair.get(pair) ?? new Set<string>()
+          for (const key of unique.keys()) {
+            if (emitted.has(key)) unique.delete(key)
+            else emitted.add(key)
+          }
+          emittedByPair.set(pair, emitted)
+        }
+        outputValues = Array.from(unique.values())
+      }
       if (!outputValues.length) return ''
       if (
         parts.length === 1 &&

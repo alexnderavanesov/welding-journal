@@ -1,6 +1,5 @@
-import { useWorkspaceNavigation } from '@/lib/workspace-navigation'
+import type { useLineSchemeRegistry } from '@/lib/use-line-scheme-registry'
 import { useMemo, useState, useCallback, useRef } from 'react'
-import { useQuery } from '@tanstack/react-query'
 import type { ColDef, ICellRendererParams } from 'ag-grid-community'
 import { ReadOnlyGrid } from './read-only-grid'
 import { Button } from './ui/button'
@@ -8,8 +7,7 @@ import { RefreshCw, Archive } from 'lucide-react'
 import { SchemeFilterContext, SCHEME_SERVER_FILTER } from './line-scheme-grid-filter'
 import './line-schemes-registry.css'
 import { useSchemeRegistryHeader } from './line-scheme-registry-header'
-import { getLineSchemes } from '@/server/line-schemes-api'
-import { SCHEME_FILTER_FIELDS, SCHEME_PAGE_SIZE, schemeFilterLabel, schemeFilterValue, type SchemeLine, type SchemeFilters, type SchemeFilterField, type SchemeRegistrySort } from '@/lib/line-schemes'
+import { SCHEME_FILTER_FIELDS, SCHEME_PAGE_SIZE, schemeFilterLabel, schemeFilterValue, type SchemeLine, type SchemeFilterField } from '@/lib/line-schemes'
 import { useDocumentEscapeKey } from '@/lib/use-document-escape-key'
 import { prepareSchemeDrawing } from './line-scheme-drawing-load'
 import { useAccess } from '@/lib/security-context'
@@ -25,14 +23,12 @@ export function SchemePagination({ page, total, onChange, busy = false }: { page
     <Button variant="outline" size="sm" disabled={(page + 1) * SCHEME_PAGE_SIZE >= total || busy} onClick={() => onChange(page + 1)}>Далее</Button>
   </div>
 }
-export function LineSchemesPage({ onOpenJoint }: { onOpenJoint?: (id: number) => void }) {
+export function LineSchemesPage({ registry, onOpenJoint }: { registry: ReturnType<typeof useLineSchemeRegistry>; onOpenJoint?: (id: number) => void }) {
+  const { params, update, page, filters, setSort, query } = registry
   const root = useRef<HTMLElement>(null)
   useSchemeRegistryHeader(root)
   const { can } = useAccess()
   const canEdit = can('schemes.edit')
-  const { params, update } = useWorkspaceNavigation(['schemePage', 'schemeFilters', 'lineId', 'schemeView'])
-  const requestedPage = Number(params.get('schemePage'))
-  const page = Number.isSafeInteger(requestedPage) && requestedPage > 0 ? requestedPage : 0
   const setPage = (value: number) => update({ schemePage: value > 0 ? String(value) : null })
   const clicked = useRef<{ line: SchemeLine; file?: File } | null>(null)
   const lineId = Number(params.get('lineId'))
@@ -43,13 +39,6 @@ export function LineSchemesPage({ onOpenJoint }: { onOpenJoint?: (id: number) =>
   }, [update])
   const fileInput = useRef<HTMLInputElement>(null), uploadLine = useRef<SchemeLine | null>(null)
   const choosePdf = (line: SchemeLine) => { uploadLine.current = line; fileInput.current?.click() }
-  const encodedFilters = params.get('schemeFilters')
-  const filters = useMemo<SchemeFilters>(() => {
-    try {
-      const values = JSON.parse(encodedFilters ?? '{}')
-      return Object.fromEntries(SCHEME_FILTER_FIELDS.flatMap(field => Array.isArray(values?.[field]) && values[field].every((value: unknown) => typeof value === 'string') && values[field].length ? [[field, values[field]]] : []))
-    } catch { return {} }
-  }, [encodedFilters])
   const [filterRevision, setFilterRevision] = useState(0)
   const changeFilter = useCallback((field: SchemeFilterField, values: string[]) => {
     const next = { ...filters }
@@ -57,8 +46,6 @@ export function LineSchemesPage({ onOpenJoint }: { onOpenJoint?: (id: number) =>
     else delete next[field]
     update({ schemeFilters: Object.keys(next).length ? JSON.stringify(next) : null, schemePage: null })
   }, [filters, update])
-  const [sort, setSort] = useState<SchemeRegistrySort>()
-  const query = useQuery({ queryKey: ['line-schemes', page, filters, sort], queryFn: ({ signal }) => getLineSchemes({ data: { page, filters, sort }, signal }), refetchOnWindowFocus: false, retry: false })
   const filterContext = useMemo(() => ({ filters, change: changeFilter, sourceRevision: filterRevision }), [filters, changeFilter, filterRevision])
   const refresh = () => { void query.refetch(); setFilterRevision(value => value + 1) }
   const hasFilters = Object.keys(filters).length > 0

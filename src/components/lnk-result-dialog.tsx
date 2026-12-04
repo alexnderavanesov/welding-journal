@@ -71,6 +71,7 @@ export type LnkResultDialogProps = {
   isSaveDisabled: boolean
   isSaving?: boolean
   saveError?: string | null
+  onRetryRows?: () => void
   contextReady: boolean
   canBulkToggleRows: boolean
   areAllFilteredRowsSelected: boolean
@@ -113,6 +114,7 @@ export function LnkResultDialog({
   isSaveDisabled,
   isSaving = false,
   saveError,
+  onRetryRows,
   contextReady,
   canBulkToggleRows,
   areAllFilteredRowsSelected,
@@ -402,11 +404,13 @@ export function LnkResultDialog({
       <ResultDialogFooter
         submitLabel={systemDocumentCreationPlan?.batchSubmitLabel}
         saveBlockReason={saveBlockReason}
-        blockReasonActions={rootCauseActions.map((action) => ({
-          key: action.key,
-          label: action.label,
-          onAction: () => runRootCauseAction(action),
-        }))}
+        blockReasonActions={onRetryRows
+          ? [{ key: 'retry-rows', label: 'Повторить загрузку стыков', onAction: onRetryRows }]
+          : rootCauseActions.map((action) => ({
+              key: action.key,
+              label: action.label,
+              onAction: () => runRootCauseAction(action),
+            }))}
         isSaveDisabled={isSaveDisabled}
         isSaving={isSaving}
         saveError={saveError}

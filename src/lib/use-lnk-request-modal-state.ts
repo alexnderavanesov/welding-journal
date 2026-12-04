@@ -1,4 +1,4 @@
-import { useState } from 'react'
+import { useCallback, useEffect, useState, type SetStateAction } from 'react'
 import { createDefaultLnkRequestDraft, type LnkRequestDraftState } from '@/lib/report-draft-state'
 import {
   defaultRequestNamingState,
@@ -14,7 +14,24 @@ export function useLnkRequestModalState() {
   const [isLnkRequestManagerOpen, setIsLnkRequestManagerOpen] = useState(false)
   const [managedLnkRequestName, setManagedLnkRequestName] = useState('')
   const [managedLnkRequestDate, setManagedLnkRequestDate] = useState('')
-  const [lnkRequestSearch, setLnkRequestSearch] = useState('')
+  const [search, setSearch] = useState({ input: '', query: '' })
+  // Opening or restoring a form already knows its filter. Only typing needs a delay.
+  const setLnkRequestSearch = useCallback((next: SetStateAction<string>) => {
+    setSearch(current => {
+      const value = typeof next === 'function' ? next(current.input) : next
+      return current.input === value && current.query === value ? current : { input: value, query: value }
+    })
+  }, [])
+  const typeLnkRequestSearch = useCallback((input: string) => {
+    setSearch(current => current.input === input ? current : { ...current, input })
+  }, [])
+  useEffect(() => {
+    if (search.input === search.query) return
+    const timer = window.setTimeout(() => {
+      setSearch(current => current === search ? { ...search, query: search.input } : current)
+    }, 250)
+    return () => window.clearTimeout(timer)
+  }, [search])
   const [lnkRequestComposerMode, setLnkRequestComposerMode] = useState<LnkRequestComposerMode>('create')
   const [lnkRequestTargetKey, setLnkRequestTargetKey] = useState('')
 
@@ -25,7 +42,9 @@ export function useLnkRequestModalState() {
     isLnkRequestManagerOpen,
     managedLnkRequestName,
     managedLnkRequestDate,
-    lnkRequestSearch,
+    lnkRequestSearch: search.input,
+    lnkRequestQuery: search.query,
+    typeLnkRequestSearch,
     lnkRequestComposerMode,
     lnkRequestTargetKey,
     setLnkRequestDraft,

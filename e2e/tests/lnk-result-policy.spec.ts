@@ -2,7 +2,7 @@ import { lnkRow as lnkGridRow } from './lnk-grid-helpers'
 import { expect, test, type Locator, type Page } from '@playwright/test'
 import { withE2eDatabase } from '../database'
 import { cleanupLineProgramProjects } from '../line-program-fixtures'
-import { rpcName } from '../rpc'
+import { deserializeRpcPayload, rpcName } from '../rpc'
 
 const project = 'E2E LNK result policy'
 const line = 'LNK-POLICY-L1'
@@ -61,6 +61,46 @@ test('обязательные реквизиты, нейтральное сох
   await expect.poll(async () => withE2eDatabase(async db => (await db.query(
     'select vik_result,vik_conclusion,vik_conclusion_date::text from weld_joints where project_title=$1 and joint=$2', [project, 'F910'],
   )).rows[0])).toEqual({ vik_result: 'ремонт', vik_conclusion: 'РЕМОНТ-910', vik_conclusion_date: '2026-09-03' })
+})
+
+test('повтор чтения стыков для результата сохраняет фильтр, выбранный стык, дату и результат', async ({ page }) => {
+  await seed([{ joint: 'F930', diameter: 159, method: 'ВИК' }])
+  const dialog = await openResults(page, 'F930', 'vikRequest')
+  const date = dialog.getByLabel('Дата контроля', { exact: true })
+  const good = dialog.getByRole('group', { name: 'Результат для всех выбранных', exact: true })
+    .getByRole('button', { name: 'годен', exact: true })
+  const save = dialog.getByRole('button', { name: 'Сохранить результат', exact: true })
+  const search = dialog.getByPlaceholder('Проект, шифр, линия, спул или стык')
+  await date.fill('2026-09-04')
+  await good.click()
+  await expect(save).toBeEnabled()
+
+  let reads = 0, writes = 0
+  await page.route('**/_serverFn/**', async route => {
+    const request = route.request()
+    const name = rpcName(request.url())
+    if (name.startsWith('updateWeldJoints_')) writes++
+    if (name.startsWith('listLnkWorkflowRows_')) {
+      const { data } = deserializeRpcPayload(request.postData()!) as { data: { scope: string; search?: string } }
+      if (data.scope === 'resultCandidates' && data.search === line) {
+        reads++
+        if (reads === 1) return route.abort('failed')
+      }
+    }
+    await route.continue()
+  })
+  await search.fill(line)
+  await expect(dialog.getByRole('group', { name: 'Сохранение результата', exact: true })).toContainText('Не удалось загрузить доступные стыки.')
+  await expect(save).toBeDisabled()
+  await dialog.getByRole('button', { name: 'Повторить загрузку стыков', exact: true }).click()
+  await expect(save).toBeEnabled()
+  await expect(search).toHaveValue(line)
+  await expect(date).toHaveValue('2026-09-04')
+  await expect(dialog.getByLabel('Метод контроля', { exact: true })).toHaveValue('vikRequest')
+  await expect(dialog.getByRole('checkbox', { name: `Выбрать стык ${line} F930`, exact: true })).toBeChecked()
+  await expect(good).toHaveAttribute('aria-pressed', 'true')
+  expect(reads).toBe(2)
+  expect(writes).toBe(0)
 })
 
 test('ранний клик меню ждёт одну проверку без серого мигания и лишних RPC', async ({ page }) => {

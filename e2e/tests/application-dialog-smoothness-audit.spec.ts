@@ -115,17 +115,22 @@ test('program: isolated SQL boundaries for opening the full-control tab', async 
     }
     return { total: (after?.statements ?? 0) - (before?.statements ?? 0), byRpc }
   }
-  const assertProgramCalls = (calls: Call[], tab: string, search = '') => {
+  const assertProgramCalls = async (calls: Call[], tab: string, search = '') => {
+    const lineCount = await page.locator('[data-section-metric="lines"] [data-metric-value]').innerText()
+    expect(lineCount).toMatch(/^\d+$/)
+    const needsSection = build === 'baseline' || Number(lineCount) > 30
     expect(calls.filter(call => call.name.startsWith('getLineProgram')).map(call => [call.name, call.data])).toEqual([
-      ['getLineProgramPage', { tab, search, page: 0 }], ['getLineProgramSection', { tab, search }],
+      ['getLineProgramPage', { tab, search, page: 0 }],
+      ...(needsSection ? [['getLineProgramSection', { tab, search }]] : []),
     ])
+    return needsSection
   }
   const initial = await auditSqlDetails()
   await page.goto('/line-program')
   await expect(page.locator('[data-program-grid="lines"] .ag-row').first()).toBeVisible()
   const firstRow = now(), atFirstRow = await auditSqlDetails()
   const sourceReady = await settled()
-  assertProgramCalls(all, 'lines')
+  await assertProgramCalls(all, 'lines')
   const fullTab = page.getByRole('button', { name: '100%-ные линии', exact: true })
   await fullTab.evaluate(tab => {
     const firstLine = () => document.querySelector<HTMLButtonElement>(
@@ -168,17 +173,18 @@ test('program: isolated SQL boundaries for opening the full-control tab', async 
     return { ...ready.detail, pointerToFrameMs: ready.startTime - performance.getEntriesByName('full-tab-input')[0].startTime }
   })
   const clickCalls = all.slice(firstOfFull)
-  assertProgramCalls(clickCalls, 'full')
+  const needsFullSection = await assertProgramCalls(clickCalls, 'full')
   const switchSql = delta(sourceReady, fullReady)
   expect(switchSql.byRpc.getLineProgramPage).toBeGreaterThan(0)
-  expect(switchSql.byRpc.getLineProgramSection).toBeGreaterThan(0)
+  if (needsFullSection) expect(switchSql.byRpc.getLineProgramSection).toBeGreaterThan(0)
+  else expect(switchSql.byRpc.getLineProgramSection ?? 0).toBe(0)
   expect(switchSql.byRpc.listAppSettingsSnapshot ?? 0).toBe(0)
 
   const firstOfDirect = all.length
   await page.goto('/line-program?' + new URLSearchParams({ tab: 'full', q: 'SM-0003' }))
   const directReady = await settled()
   const directCalls = all.slice(firstOfDirect)
-  assertProgramCalls(directCalls, build === 'candidate' ? 'full' : 'lines', build === 'candidate' ? 'sm-0003' : '')
+  await assertProgramCalls(directCalls, build === 'candidate' ? 'full' : 'lines', build === 'candidate' ? 'sm-0003' : '')
   if (build === 'candidate') await expect(page.getByTestId('line-program-card')).toHaveCount(1)
   await writeFile(info.outputPath('program-tab-sql.json'), JSON.stringify({ build, firstRow, switchAt, firstWorkingRow, calls: all,
     initialSql: delta(initial, sourceReady), remainingAtFirstRow: delta(atFirstRow, sourceReady),

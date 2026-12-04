@@ -1,7 +1,7 @@
 import { describe, expect, it, vi } from 'vitest'
 
 import type { WeldRow } from '@/lib/dispatcher-types'
-import { buildPstoCycleHistoryContextMenuItem } from '@/lib/psto-report-context-menu'
+import { buildPstoCycleHistoryContextMenuItem, buildPstoReportHistoryActions } from '@/lib/psto-report-context-menu'
 
 describe('PSTO report context menu', () => {
   it('opens the exact cycle history from a direct report menu item', () => {
@@ -43,6 +43,20 @@ describe('PSTO report context menu', () => {
     expect(item.disabled).toBe(false)
     item.onSelect()
     expect(onOpen).toHaveBeenCalledWith([row])
+  })
+
+  it.each([true, false])('opens the two global registries by view permission (%s) even when the selected joint has no cycle', (canView) => {
+    const row = { id: 8, weldDate: '2026-09-01', pstoRequired: 'отменен' } as WeldRow
+    const onOpenSelected = vi.fn()
+    const onOpenAll = vi.fn()
+    const menu = buildPstoReportHistoryActions({ rows: [row], canView, onOpenSelected, onOpenAll })
+    expect(menu.selected.disabled).toBe(true)
+    for (const registry of [menu.allRequests, menu.allResults]) {
+      expect(registry.disabled).toBe(!canView)
+      if (canView) registry.onSelect()
+    }
+    expect(onOpenAll.mock.calls).toEqual(canView ? [['requests'], ['history']] : [])
+    expect(onOpenSelected).not.toHaveBeenCalled()
   })
 
   it('names a selected-row history action explicitly', () => {

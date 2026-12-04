@@ -33,6 +33,14 @@ describe('PSTO workflow context routing', () => {
     })
   })
 
+  it('reads the selected whole request above a draft and resumes its candidate list after closing', () => {
+    const draft = { ...createState(), isPstoRequestModalOpen: true, requestCandidateSearch: 'F27', requestCandidateRowIds: [27] }
+    expect(getPstoWorkflowRowsRequest({
+      ...draft, isPstoRequestManagerOpen: true, managedRequestName: 'ПСТО-5', managedRequestDate: '2026-12-01',
+    })).toEqual({ scope: 'requestRegistry', rowIds: null, requestName: 'ПСТО-5', requestDate: '2026-12-01' })
+    expect(getPstoWorkflowRowsRequest(draft)).toEqual({ scope: 'requestCandidates', rowIds: null, includeRowIds: [27], search: 'F27' })
+  })
+
   it('bounds the all-history registry and loads selected histories only by id', () => {
     expect(getPstoWorkflowRowsRequest({
       ...createState(),

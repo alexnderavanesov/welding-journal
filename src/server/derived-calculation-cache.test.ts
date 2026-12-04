@@ -19,7 +19,7 @@ beforeEach(() => {
   revision = 17
   cachePayload = null
   mocks.query.mockReset().mockImplementation(async (config: { text: string }) => {
-    if (config.text.includes('with "ensure_state"')) return { rows: [{ sourceRevision: revision, payload: cachePayload }] }
+    if (config.text.includes('select state.source_revision as "sourceRevision"')) return { rows: [{ sourceRevision: revision, payload: cachePayload }] }
     if (config.text.includes('with "derived_state"')) { revision++; cachePayload = null }
     if (config.text.includes('for update')) return { rows: [{ sourceRevision: revision }] }
     return { rows: [] }
@@ -68,6 +68,7 @@ describe('atomic bounded derived cache publication', () => {
     expect(sql[1]).toContain('for update')
     expect(sql[2]).toContain('on conflict ("cache_key") do update')
     expect(sql[2]).toContain('"source_revision" <= excluded."source_revision"')
+    expect(sql[2]).toContain('"payload" is distinct from excluded."payload"')
     expect(sql[3]).toContain('"cache_key" not like')
     expect(mocks.query.mock.calls[3][1]).toEqual(['line-program-overview:%', 96])
     expect(sql[4]).toBe('commit')
@@ -161,7 +162,7 @@ describe('atomic bounded derived cache publication', () => {
     cachePayload = '{broken'
     expect(await getOrComputeDerivedCalculation('corrupt-unit', async () => ({ ok: true }))).toEqual({ ok: true })
     expect(insertCalls()).toHaveLength(1)
-    expect(statements().filter(text => text.includes('delete from'))).toHaveLength(2) // floor guard + bounded eviction
+    expect(statements().filter(text => text.includes('delete from'))).toHaveLength(1) // bounded eviction
     expect(statements().some(text => text.startsWith('delete from'))).toBe(false)
   })
 })

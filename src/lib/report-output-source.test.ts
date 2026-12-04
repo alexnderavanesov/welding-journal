@@ -2,6 +2,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import type { WeldSort } from '@/server/weld-contracts'
 const serverMocks = vi.hoisted(() => ({ readReportOutputSnapshot: vi.fn() }))
 vi.mock('@/server/weld-read-api', () => serverMocks)
+import { REPORT_STATUS_CHANGED_MESSAGE } from './journal-read-error'
 import { loadReportOutputSnapshot } from './report-output-source'
 
 describe('explicit report snapshots', () => {
@@ -17,6 +18,12 @@ describe('explicit report snapshots', () => {
     expect(await loadReportOutputSnapshot({ report: 'lnk' })).toMatchObject(second)
     expect(first.sourceRows).toBe(501)
     expect(second.sourceRows).toBe(502)
+    expect(serverMocks.readReportOutputSnapshot).toHaveBeenCalledTimes(2)
+  })
+  it('reopens the read transaction once when import invalidates the report before its snapshot', async () => {
+    const changed = new Error(REPORT_STATUS_CHANGED_MESSAGE)
+    serverMocks.readReportOutputSnapshot.mockRejectedValue(changed)
+    await expect(loadReportOutputSnapshot({ report: 'lnk' })).rejects.toBe(changed)
     expect(serverMocks.readReportOutputSnapshot).toHaveBeenCalledTimes(2)
   })
   it('captures filters and sort before awaiting the server', async () => {

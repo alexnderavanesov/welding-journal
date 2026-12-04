@@ -102,6 +102,9 @@ export function useDispatcherTaskSnapshot({
     queryKey: getRefreshQueryKey(query.data),
     enabled: enabled && !automaticRefreshPaused && Boolean(query.data && !query.data.isFresh),
     queryFn: () => refreshAfterKnownRevision(queryClient, query.data?.sourceRevision),
+    // The published snapshot owns the result. A superseded refresh can hold
+    // several MiB per save until the default query-cache timeout expires.
+    gcTime: 0,
     staleTime: Number.POSITIVE_INFINITY,
     retry: false,
     refetchOnWindowFocus: false,
@@ -216,6 +219,7 @@ export function useDispatcherTaskSnapshot({
     const refreshed = await queryClient.fetchQuery({
       queryKey: getRefreshQueryKey(latest.data),
       queryFn: () => refreshAfterKnownRevision(queryClient, latest.data?.sourceRevision),
+      gcTime: 0,
       staleTime: 0,
       retry: false,
     })

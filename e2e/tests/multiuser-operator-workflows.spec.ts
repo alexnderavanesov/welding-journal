@@ -3,6 +3,7 @@ import { randomUUID } from 'node:crypto'
 import { hashPassword } from 'better-auth/crypto'
 import { withE2eDatabase } from '../database'
 import { cleanupLineProgramProjects, withLineProgramFixture } from '../line-program-fixtures'
+import { assertMixedDatabase, cleanupMixedDocumentProfile, seedMixedDocumentProfile, verifyMixedDocumentProfile, type MixedDocumentProfile } from '../mixed-document-profile'
 import { deserializeRpcResponse, rpcName, serializeRpcData, siblingRpcUrl } from '../rpc'
 
 const scopes = ['welding', 'welding', 'lnk', 'psto', 'lnk'] as const
@@ -23,23 +24,29 @@ async function openJoint(page: Page, joint: string) {
 
 test('five signed-in operators save in three sections and two open cards cannot overwrite each other', async ({ browser, baseURL }, info) => {
   test.skip(process.env.E2E_USE_PRODUCTION_BUILD !== '1', 'Uses the compiled RPC manifest')
-  const size = process.env.MULTIUSER_SCALE === '1' ? 200000 : 100
+  const scale = process.env.MULTIUSER_SCALE === '1'
+  const size = scale ? 200000 : 100
+  const sharedDocumentMembers = scale ? 10000 : size
   test.setTimeout(size > 100 ? 420000 : 120000)
   const project = 'MU-' + randomUUID(), joint = 'F700000', password = randomUUID()
   const users = Array.from({ length: 30 }, () => ({ id: randomUUID(), email: `${randomUUID()}@e2e.test` }))
   const contexts: BrowserContext[] = []
+  let documentProfile: MixedDocumentProfile | undefined
   try {
     const hash = await hashPassword(password)
     const ids = await withLineProgramFixture(async db => {
+      await assertMixedDatabase(db)
       await db.query(`insert into weld_joints(project_title,subtitle_code,line,joint,connection_type,material_group,welding_method,d1,d2,t1,t2,psto_required)
         select $1,'MU','L-'||((n-1)%1000),'F'||(699999+n),'С17','М01','РД',57,57,3,3,
           case when n=4 then 'отменен' end from generate_series(1,$2::int) n`, [project, size])
       await db.query(`with docs as (
         insert into generated_documents(type,title,file_name,mime_type,document_number,row_count)
-        select 'system:lnkConclusionVik',$1,'lnk.xlsx','application/octet-stream',n,5 from generate_series(0,$2::int/5-1) n returning id,document_number
+        select $3,$1,$4,'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',n+1,5
+        from generate_series(0,$2::int/5-1) n returning id,document_number
       ) insert into generated_document_weld_joints(document_id,weld_joint_id)
         select docs.id,j.id from (select id,(row_number() over(order by id)-1)/5 as batch from weld_joints where project_title=$1) j
-        join docs on docs.document_number=j.batch`, [project, size])
+        join docs on docs.document_number=j.batch+1`,
+      [project, sharedDocumentMembers, scale ? 'weldingJournal' : 'system:lnkConclusionVik', scale ? 'journal.xlsx' : 'lnk.xlsx'])
       for (const table of ['weld_joints', 'generated_documents', 'generated_document_weld_joints']) await db.query('analyze ' + table)
       for (const [i, user] of users.entries()) {
         const scope = scopes[i % scopes.length]
@@ -49,6 +56,7 @@ test('five signed-in operators save in three sections and two open cards cannot 
       }
       return (await db.query('select id from weld_joints where project_title=$1 order by id limit 5', [project])).rows.map(r => Number(r.id))
     })
+    if (scale) documentProfile = await seedMixedDocumentProfile('journals')
     for (const _ of scopes) contexts.push(await browser.newContext({ baseURL, viewport: { width: 1600, height: 1000 } }))
     const clients = await Promise.all(contexts.map(async (context, i) => {
       const login = await context.request.post('/api/auth/sign-in/email', { data: { email: users[i].email, password }, headers: { origin: baseURL! } })
@@ -124,7 +132,7 @@ test('five signed-in operators save in three sections and two open cards cannot 
       links: (await db.query(`with joints as (
           select id,(row_number() over(order by id)-1)/5 as batch from weld_joints where project_title=$1
         ) select count(*)::int as n,count(distinct d.id)::int as docs,count(distinct j.id)::int as welds,
-          count(*) filter(where j.batch is distinct from d.document_number)::int as mismatches
+          count(*) filter(where j.batch+1 is distinct from d.document_number)::int as mismatches
         from generated_documents d join generated_document_weld_joints a on a.document_id=d.id
         left join joints j on j.id=a.weld_joint_id where d.title=$1`, [project])).rows[0],
     }))
@@ -136,10 +144,12 @@ test('five signed-in operators save in three sections and two open cards cannot 
     }
     expect(facts.history).toContainEqual({ actor_id: users[winner].id, joint_id: ids[0], key: 'isometry', value: values[winner] })
     expect(facts.history).toContainEqual({ actor_id: users[loser].id, joint_id: ids[0], key: 'isometry', value: 'ISO-после-сверки' })
-    expect(facts.links).toEqual({ n: size, docs: size / 5, welds: size, mismatches: 0 })
+    expect(facts.links).toEqual({ n: sharedDocumentMembers, docs: sharedDocumentMembers / 5, welds: sharedDocumentMembers, mismatches: 0 })
+    if (documentProfile) await verifyMixedDocumentProfile(documentProfile)
     await info.attach('operator-saves', { contentType: 'application/json', body: JSON.stringify({ joints: size, accounts: 30, active: 5, saveRpcMs: rounds, reviewedCardSaveToCloseMs }) })
   } finally {
     await Promise.all(contexts.map(c => c.close()))
+    if (documentProfile) await cleanupMixedDocumentProfile(documentProfile)
     await cleanupLineProgramProjects([project])
     await withE2eDatabase(db => db.query('delete from auth_users where id=any($1::text[])', [users.map(u => u.id)]))
   }

@@ -1,7 +1,9 @@
-import { useMemo } from 'react'
+import { useEffect, useMemo, useRef } from 'react'
 import { useQuery, useQueryClient } from '@tanstack/react-query'
 import { isLineScopedDispatcherTask, type RepeatedJointTask, type WeldRow } from './dispatcher-types'
 import { loadDispatcherTaskContext } from './dispatcher-task-context-loader'
+import { DISPATCHER_CONTEXT_CHANGED_MESSAGE } from './journal-read-error'
+import { DISPATCHER_TASK_SNAPSHOT_QUERY_KEY } from './weld-query-utils'
 
 const EMPTY_TASKS: RepeatedJointTask[] = []
 
@@ -15,6 +17,15 @@ export function useDispatcherTaskContext(rows: readonly WeldRow[], revision: num
     staleTime: Infinity, gcTime: 60_000, retry: false,
     refetchOnWindowFocus: false, refetchOnReconnect: false,
   })
+  const requestedPublication = useRef<number | null>(null)
+  useEffect(() => {
+    if (!needed || query.isSuccess) { requestedPublication.current = null; return }
+    if (revision === null || query.error?.message !== DISPATCHER_CONTEXT_CHANGED_MESSAGE || requestedPublication.current === revision) return
+    // A second import can expire the replacement before its row context arrives.
+    // Each distinct server publication triggers at most one snapshot request.
+    requestedPublication.current = revision
+    void client.invalidateQueries({ queryKey: DISPATCHER_TASK_SNAPSHOT_QUERY_KEY }, { cancelRefetch: false })
+  }, [client, needed, revision, query.error, query.isSuccess])
   const tasks = needed && revision !== null ? query.data ?? EMPTY_TASKS : EMPTY_TASKS
   return { tasks, pending: needed && ids.length > 0 && !query.data && !query.error,
     error: needed ? query.error : null, refetch: query.refetch }

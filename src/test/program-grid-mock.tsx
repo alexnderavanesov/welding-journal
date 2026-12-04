@@ -7,7 +7,7 @@ import { ProgramPagination } from '@/components/line-program-primitives'
 export function ProgramGrid<T>(props: ComponentProps<typeof RealProgramGrid<T>>) {
   const visited = useRef(new Set<string>())
   const latest = useRef(props); latest.current = props
-  useEffect(() => { latest.current.onFilterRows?.(props.rows) }, [props.rows])
+  useEffect(() => { latest.current.onFilterRows?.(props.rows, props.rows) }, [props.rows])
   const Detail = props.detailRenderer as ComponentType<any> | undefined
   return <div data-program-grid={props.kind}>
     {props.toolbar}

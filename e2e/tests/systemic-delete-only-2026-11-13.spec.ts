@@ -6,7 +6,7 @@ import type { Permission } from '../../src/lib/access-permissions'
 import { latestE2eToken, resetE2eAccountFixtureLimits } from '../authentication'
 import { withE2eDatabase } from '../database'
 import { withLineProgramFixture } from '../line-program-fixtures'
-import { deserializeRpcResponse, serializeRpcData, siblingRpcUrl } from '../rpc'
+import { deserializeRpcPayload, deserializeRpcResponse, rpcName, serializeRpcData, siblingRpcUrl } from '../rpc'
 import { asE2eOwner } from '../with-owner-access'
 
 test.beforeEach(resetE2eAccountFixtureLimits)
@@ -85,17 +85,52 @@ for (const scenario of scenarios) test(`${scenario.operation}: delete-only ${sce
       await confirm.getByRole('button', { name: 'Удалить этап', exact: true }).click()
       await expect.poll(async () => (await readFacts()).row.psto_request).toBeNull()
     } else if (scenario.ui) {
+      let release!: () => void
+      const delivery = new Promise<void>(resolve => { release = resolve })
+      let compositionRead = false
+      const deletions: unknown[] = []
+      await page.route('**/_serverFn/**', async route => {
+        const request = route.request()
+        const operation = rpcName(request.url()).split('_')[0]
+        if (operation !== 'listLnkWorkflowRows' && operation !== 'manageLnkRequestDocument') return route.continue()
+        const encoded = request.postData() ?? new URL(request.url()).searchParams.get('payload')!
+        const { data } = deserializeRpcPayload(encoded) as { data: { scope?: string; requestName?: string; requestDate?: string } }
+        if (operation === 'manageLnkRequestDocument') {
+          deletions.push(data)
+          return route.continue()
+        }
+        if (data.scope !== 'requestRegistry' || data.requestName !== requestName || data.requestDate !== payload.requestDate) return route.continue()
+        const response = await route.fetch()
+        const result = await deserializeRpcResponse(await response.text()) as { result: { id: number; rowVersion: string }[] }
+        expect(result.result.map(row => ({ id: row.id, version: row.rowVersion }))).toEqual(payload.expectedVersions)
+        compositionRead = true
+        await delivery
+        await route.fulfill({ response })
+      })
       await page.goto('/lnk')
       await page.locator('header').getByRole('button', { name: 'Заявка', exact: true }).click()
       await page.getByRole('button', { name: 'Все заявки ЛНК', exact: true }).click()
       const manager = page.getByRole('dialog').filter({ has: page.getByRole('heading', { name: 'Все заявки ЛНК', exact: true }) })
       await manager.getByPlaceholder('Название, дата, стык или линия').fill(requestName)
       await manager.getByRole('button').filter({ hasText: requestName }).click()
-      await manager.getByRole('button', { name: 'Редактировать', exact: true }).click()
-      await manager.getByRole('button', { name: 'Удалить выбранную заявку', exact: true }).click()
+      const remove = manager.getByRole('button', { name: 'Удалить выбранную заявку', exact: true })
+      try {
+        await manager.getByRole('button', { name: 'Редактировать', exact: true }).click()
+        await expect.poll(() => compositionRead).toBe(true)
+        await expect(remove).toBeDisabled()
+        await expect(manager.getByText('Загружаем состав заявки…', { exact: true }).first()).toBeVisible()
+        expect(deletions).toEqual([])
+      } finally {
+        release()
+      }
+      await expect(remove).toBeEnabled()
+      await remove.click()
       const confirmation = page.getByRole('dialog').filter({ has: page.getByRole('heading', { name: 'Удалить заявку ЛНК', exact: true }) })
       await confirmation.getByRole('button', { name: 'Удалить', exact: true }).click()
       await expect.poll(async () => (await readFacts()).row.vik_request).toBeNull()
+      expect(deletions).toEqual([expect.objectContaining({
+        action: 'delete', requestName, requestDate: payload.requestDate, expectedVersions: payload.expectedVersions,
+      })])
     } else {
       // Extraneous edit fields cannot turn an explicit delete into an edit.
       const saved = await call(scenario.operation, { ...payload, nextRequestName: 'FORGED', name: 'FORGED', result: 'годен' })
