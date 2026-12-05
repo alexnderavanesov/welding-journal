@@ -1,7 +1,7 @@
 import { withE2eDatabase } from './database'
 import { drizzle } from 'drizzle-orm/node-postgres'
 import type { Client } from 'pg'
-import { DISPATCHER_BACKGROUND_INDEX_LOCK_ID, DISPATCHER_REFRESH_LOCK_ID } from '../src/server/dispatcher-task-index-constants'
+import { DISPATCHER_REFRESH_LOCK_ID } from '../src/server/dispatcher-task-index-constants'
 import { markDispatcherTaskIndexDirty } from '../src/server/dispatcher-task-index-dirty'
 
 // Only for raw fixture mutations, never for assertions or application saves:
@@ -13,7 +13,6 @@ export async function withLineProgramFixture<T>(run: (db: Client) => Promise<T>)
       // Preserve cleanup's refresh locks for fixture writes too: no refresh may
       // stage a partial seed or retain parent rows while cleanup deletes them.
       await db.query('select pg_advisory_xact_lock($1)', [DISPATCHER_REFRESH_LOCK_ID])
-      await db.query('select pg_advisory_xact_lock($1)', [DISPATCHER_BACKGROUND_INDEX_LOCK_ID])
       const result = await run(db)
       // Use the same isolated connection/transaction, not requireDb's pool.
       // The normal invalidator bumps BOTH revisions and clears derived caches.

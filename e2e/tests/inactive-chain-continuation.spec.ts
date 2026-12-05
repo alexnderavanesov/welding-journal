@@ -361,13 +361,8 @@ test('актуальность: Escape и устаревшее окно не м�
   await expect(card).toBeVisible()
   expect(await withE2eDatabase(async db => (await db.query('select revision_actuality from weld_joints where id=$1', [source.id])).rows[0].revision_actuality)).toBeNull()
   // Reload the card and confirm its current composition after the rejected save.
-  const discard = page.waitForEvent('dialog').then(async prompt => {
-    expect(prompt.type()).toBe('confirm')
-    expect(prompt.message()).toBe('Закрыть карточку и потерять несохранённые изменения?')
-    await prompt.accept()
-  })
   await card.getByRole('button', { name: 'Закрыть', exact: true }).click()
-  await discard
+  await page.getByRole('button', { name: 'Закрыть без сохранения', exact: true }).click()
   await expect(card).toBeHidden()
   await editJournalJoint(page, source.id)
   dialog = await openActuality(page, false)

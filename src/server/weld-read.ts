@@ -25,18 +25,19 @@ import { buildPstoCurrentReportValueSql, PSTO_CURRENT_SQL_FIELD_KEYS } from './p
 export { getWeldColumnFilterOptionSourceFilters } from './journal-filter-source'
 import { buildNormalizedLnkResultText, buildOwnLnkBackfillWhere } from './lnk-system-order-sql'
 import { loadProgramRuleContext } from './line-program-rule-context'
-import { loadProgramSystemIndexSettings } from './line-program'
-import { normalizeJointChainPart, parseRepeatedJointName } from '@/lib/joint-chain'
+import { lineProgramIdentityJoin, lineProgramWeldWhere, loadProgramSystemIndexSettings } from './line-program'
+import { normalizeJointChainPart, parseJointChainName, parseRepeatedJointName } from '@/lib/joint-chain'
 import { DISPATCHER_SCOPE_WHITESPACE_SQL } from '@/lib/dispatcher-scope-normalization'
+import { normalizePstoLineIdentity } from '@/lib/psto-line-assignment'
 import { buildProgramRepairRequirements } from '@/lib/line-program-repair-requirements'
 import {
 dispatcherAcceptedWarnings,
-dispatcherBackgroundRowTasks,
 dispatcherRowTasks,
 dispatcherTaskIndexState,
 duplicateControls,
 generatedDocuments,
 generatedDocumentWeldJoints,
+linePrograms,
 preHeatTreatmentControls,
 pstoRepeatCycles,
 weldJoints,
@@ -55,7 +56,7 @@ import { buildDerivedCalculationCacheKey } from '@/lib/derived-calculation-cache
 import { buildNoRejectedPreHeatTreatmentWhere, buildPreHeatTreatmentEnabledWhere, buildPstoExecutionHistoryWhere, buildPstoDocumentHistoryWhere, buildRelevantPstoRepeatWhere } from '@/server/pre-heat-treatment-policy'
 export { buildPstoExecutionHistoryWhere } from '@/server/pre-heat-treatment-policy'
 import {
-buildMergedDispatcherTaskCodes,
+buildDispatcherCodesByRowId,
 DISPATCHER_TASK_FILTER_KEY,
 DISPATCHER_TASKS_FIELD_KEY,
 parseDispatcherTaskServerFilter,
@@ -70,7 +71,8 @@ PRE_HEAT_TREATMENT_LNK_METHODS,
 import {
 DEFAULT_OTHER_SETTINGS
 } from '@/lib/other-settings'
-import { compareJointChainRows, filterJointChainMembers } from '@/lib/repeated-joint-row-utils'
+import { compareJointChainRows, resolveJointChainMembers } from '@/lib/repeated-joint-row-utils'
+import { getStoredSingleMoveBlockReason } from './joint-chain-line-move-guard'
 import {
   EARLY_COIL_DECISION_KIND,
   getEarlyCoilDecisionKey,
@@ -166,7 +168,7 @@ type WeldSort,
 type WeldRowsByIdsRequest,
 type WeldSnapshotPageRequest
 } from '@/server/weld-contracts'
-import { and,asc,count,countDistinct,desc,eq,exists,gt,gte,inArray,lte,notExists,or,sql,type SQL,type SQLWrapper } from 'drizzle-orm'
+import { and,asc,count,countDistinct,desc,eq,exists,gt,gte,inArray,isNull,lte,notExists,or,sql,type SQL,type SQLWrapper } from 'drizzle-orm'
 import { QueryBuilder } from 'drizzle-orm/pg-core'
 
 import {
@@ -188,9 +190,9 @@ buildWhere,
 GENERATED_DOCUMENT_FIELD_TYPES,
 getColumnFilterOptionFilters,
 getWeldColumn,
+normalizedTextEquals,
 hasDispatcherTaskServerFilter,
 loadServerOtherSettings,
-normalizedTextEquals,
 WELD_EFFECTIVE_OFFICIALITY,
 WELD_TABLE_RETURNING,
 WELD_TABLE_SELECT,
@@ -400,6 +402,31 @@ export async function listWeldFormSuggestions({
   return normalizeWeldFormSuggestionRows(result.rows)
 }
 
+async function loadWeldChainCandidates(db: Pick<ReturnType<typeof requireDb>, 'select'>, record: WeldJoint) {
+  const fields = { id: weldJoints.id, projectTitle: weldJoints.projectTitle,
+    subtitleCode: weldJoints.subtitleCode, line: weldJoints.line, joint: weldJoints.joint,
+    officiality: weldJoints.officiality, pstoExceptionBasis: weldJoints.pstoExceptionBasis }
+  if (record.lineProgramId != null) {
+    return db.select(fields).from(weldJoints).where(or(
+      eq(weldJoints.lineProgramId, record.lineProgramId),
+      and(isNull(weldJoints.lineProgramId), lineProgramWeldWhere(normalizePstoLineIdentity(record))),
+    ))
+  }
+  // Old rows may have no FK and several historical spellings. Only unregistered
+  // rows share that whitespace-insensitive scope. An exact registry match is
+  // enough to identify a program even when its weld FK was never backfilled.
+  const legacyScope = (['projectTitle', 'subtitleCode', 'line'] as const).map(key => {
+    const column = weldJoints[key]
+    return and(sql`lower(translate(coalesce(${column}, ''), ${sql.raw(DISPATCHER_SCOPE_WHITESPACE_SQL)}, '')) = ${normalizeJointChainPart(record[key])}`,
+      normalizedTextEquals(column, record[key]))
+  })
+  const rows = await db.select({ ...fields, programId: sql<number | null>`coalesce(${weldJoints.lineProgramId}, ${linePrograms.id})` })
+    .from(weldJoints).leftJoin(linePrograms, lineProgramIdentityJoin)
+    .where(or(eq(weldJoints.id, record.id), and(...legacyScope)))
+  const selectedProgram = rows.find(row => row.id === record.id)!.programId
+  return rows.filter(row => row.programId === selectedProgram)
+}
+
 export async function listWeldJointChain({
   data,
 }: {
@@ -416,20 +443,16 @@ export async function listWeldJointChain({
       .limit(1)
     if (!record) return { record: null, rows: [], transitions: [], earlyCoilCandidates: [] }
 
-    const candidates = await db
-      .select({ id: weldJoints.id, projectTitle: weldJoints.projectTitle,
-        subtitleCode: weldJoints.subtitleCode, line: weldJoints.line, joint: weldJoints.joint })
-      .from(weldJoints)
-      .where(and(...(['projectTitle', 'subtitleCode', 'line'] as const).map(key => {
-        const column = weldJoints[key]
-        // The expression index locates the compact line key. Retain the
-        // original SQL whitespace check for legacy spellings as well.
-        return and(sql`lower(translate(coalesce(${column}, ''), ${sql.raw(DISPATCHER_SCOPE_WHITESPACE_SQL)}, '')) = ${normalizeJointChainPart(record[key])}`,
-          normalizedTextEquals(column, record[key]))
-      })))
+    const candidates = await loadWeldChainCandidates(db, record)
     const otherSettings = await loadServerOtherSettings(db)
     const systemIndexSettings = await loadProgramSystemIndexSettings(db)
-    const members = filterJointChainMembers(candidates, record, systemIndexSettings)
+    const { members, ambiguity, namesakeReason } = resolveJointChainMembers(candidates, record, systemIndexSettings)
+    const singlePrimary = members.length === 1 && !parseJointChainName(String(record.joint ?? ''), systemIndexSettings).segments.length
+    const chainNotice = ambiguity || (singlePrimary && await getStoredSingleMoveBlockReason(db, [record.id], namesakeReason ? [record.id] : []))
+    if (chainNotice) {
+      const rows = await attachReportPageMetadata(applyCurrentSystemWdi([record], otherSettings), { db, includeJointWorkflowMetadata: false })
+      return { record: rows[0], rows, chainNotice, transitions: [], earlyCoilCandidates: [] }
+    }
     const otherIds = members.filter(member => member.id !== record.id).map(member => member.id)
     const others = otherIds.length ? await db.select(WELD_TABLE_RETURNING).from(weldJoints)
       .where(buildNumberArrayMatch(weldJoints.id, otherIds)) : []
@@ -455,7 +478,7 @@ export async function listWeldJointChain({
       earlyCoilDecisionSourceRowIds,
       systemIndexSettings,
     })
-    const earlyCoilCandidates = hydratedRows.flatMap((row) => {
+    const earlyCoilCandidates = namesakeReason ? [] : hydratedRows.flatMap((row) => {
       const evaluation = evaluateEarlyCoilCandidate(hydratedRows, row, {
         documentedRowIds,
         earlyCoilDecisionSourceRowIds,
@@ -1139,19 +1162,12 @@ export async function attachDispatcherTaskCodesToPage<Row extends { id: number }
   if (rows.length === 0) return rows
   const ids = [...new Set(rows.map((row) => Number(row.id)).filter(Number.isFinite))]
   if (ids.length === 0) return rows
-  const result = await (database ?? requireDb()).execute<DispatcherTaskCodeRow & { source: 'active' | 'background' }>(sql`
-    select ${dispatcherRowTasks.weldJointId} as "rowId", ${dispatcherRowTasks.code} as "code", 'active' as "source"
+  const result = await (database ?? requireDb()).execute<DispatcherTaskCodeRow>(sql`
+    select ${dispatcherRowTasks.weldJointId} as "rowId", ${dispatcherRowTasks.code} as "code"
     from ${dispatcherRowTasks}
     where ${buildNumberArrayMatch(dispatcherRowTasks.weldJointId, ids)}
-    union all
-    select ${dispatcherBackgroundRowTasks.weldJointId} as "rowId", ${dispatcherBackgroundRowTasks.code} as "code", 'background' as "source"
-    from ${dispatcherBackgroundRowTasks}
-    where ${buildNumberArrayMatch(dispatcherBackgroundRowTasks.weldJointId, ids)}
   `)
-  const taskRows = result.rows
-  const activeTaskRows = taskRows.filter((row) => row.source === 'active')
-  const backgroundTaskRows = taskRows.filter((row) => row.source === 'background')
-  return mergeDispatcherTaskCodesIntoRows(rows, activeTaskRows, backgroundTaskRows)
+  return mergeDispatcherTaskCodesIntoRows(rows, result.rows)
 }
 
 type DispatcherTaskIndexState = Awaited<ReturnType<typeof ensureDispatcherTaskIndexFresh>>
@@ -1256,15 +1272,13 @@ export type DispatcherTaskCodeRow = { rowId: number; code: string }
 
 export function mergeDispatcherTaskCodesIntoRows<Row extends { id: number }>(
   rows: Row[],
-  activeTaskRows: DispatcherTaskCodeRow[],
-  backgroundTaskRows: DispatcherTaskCodeRow[],
+  taskRows: DispatcherTaskCodeRow[],
 ) {
-  const { activeByRowId, allByRowId } = buildMergedDispatcherTaskCodes(activeTaskRows, backgroundTaskRows)
-  return rows.map((row) => ({
-    ...row,
-    activeDispatcherTasks: activeByRowId.get(row.id) ?? '',
-    dispatcherTasks: allByRowId.get(row.id) ?? '',
-  }))
+  const codes = buildDispatcherCodesByRowId(taskRows)
+  return rows.map(row => {
+    const value = codes.get(row.id) ?? ''
+    return { ...row, activeDispatcherTasks: value, dispatcherTasks: value }
+  })
 }
 
 export function toDuplicateControlRecord(row: DuplicateControl): DuplicateControlRecord {
@@ -1432,23 +1446,12 @@ export async function listColumnFilterOptions(data: ReturnType<typeof normalizeW
 export async function listDispatcherTaskColumnFilterOptionsByWhere(where: SQL, db: FilterReadDb = requireDb()) {
   const result = await db.execute<{ value: string; count: number | string }>(sql`
     select
-      "dispatcher_task_codes"."code" as "value",
-      count(distinct "dispatcher_task_codes"."weld_joint_id")::int as "count"
-    from (
-      select
-        ${dispatcherRowTasks.weldJointId} as "weld_joint_id",
-        ${dispatcherRowTasks.code} as "code"
-      from ${dispatcherRowTasks}
-      union
-      select
-        ${dispatcherBackgroundRowTasks.weldJointId} as "weld_joint_id",
-        ${dispatcherBackgroundRowTasks.code} as "code"
-      from ${dispatcherBackgroundRowTasks}
-    ) as "dispatcher_task_codes"
-    inner join ${weldJoints}
-      on ${weldJoints.id} = "dispatcher_task_codes"."weld_joint_id"
+      ${dispatcherRowTasks.code} as "value",
+      count(distinct ${dispatcherRowTasks.weldJointId})::int as "count"
+    from ${dispatcherRowTasks}
+    inner join ${weldJoints} on ${weldJoints.id} = ${dispatcherRowTasks.weldJointId}
     where ${where}
-    group by "dispatcher_task_codes"."code"
+    group by ${dispatcherRowTasks.code}
   `)
 
   return sortColumnFilterOptions(

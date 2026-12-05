@@ -3,6 +3,7 @@ import type { LnkRequestExtensionRequest } from '@/lib/lnk-request-extension'
 import type { SystemRepeatedJointRenameRequest } from '@/lib/repeated-joint-system-rename'
 import type { WeldFieldKey } from '@/lib/weld-fields'
 import type {
+  CreateWeldPayload,
   RequestDocumentManagerData,
   RepeatedJointCreateData,
   RepeatedJointDeleteData,
@@ -30,10 +31,16 @@ export const previewControlRequestRemoval = createServerFn({ method: 'POST' })
   })
 
 export const createWeldJoint = createServerFn({ method: 'POST' })
-  .validator((data: WeldPayload) => data)
+  .validator((data: CreateWeldPayload) => data)
   .handler(async ({ data }) => {
     const server = await import('@/server/weld-mutations')
-    return server.createWeldJoint({ data })
+    try {
+      return await server.createWeldJoint({ data })
+    } catch (error) {
+      const { DuplicateWeldError } = await import('./weld-create-duplicate')
+      if (data.duplicateReview && error instanceof DuplicateWeldError) return { duplicate: error.notice }
+      throw error
+    }
   })
 
 export const updateWeldJoint = createServerFn({ method: 'POST' })

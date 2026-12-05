@@ -10,7 +10,7 @@ export function journalReport(report?: WeldReportKind): WeldReportKind {
 }
 
 // Ordinary reads use the fact revision; task-dependent reads also pin the
-// active/background dispatcher publication without changing stored data.
+// active dispatcher publication without changing stored data.
 export type JournalRevision = number | string
 export const isJournalRevision = (value: unknown): value is JournalRevision =>
   typeof value === 'number' ? Number.isSafeInteger(value) && value >= 0

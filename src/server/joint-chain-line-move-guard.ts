@@ -1,18 +1,18 @@
-import { sql } from 'drizzle-orm'
+import { and, eq, exists, isNotNull, ne, or, sql } from 'drizzle-orm'
 
-import { weldJoints, type WeldJoint } from '@/db/schema'
+import { weldJoints, weldJointProgramStates, type WeldJoint } from '@/db/schema'
 import type { WeldRow } from '@/lib/dispatcher-types'
 import { normalizeJointChainPart, parseJointChainName } from '@/lib/joint-chain'
-import { encodeIdentityKey } from '@/lib/identity-key'
 import type {
   PstoWeldLineMoveDisposition,
   WeldChainLineMovePlan,
 } from '@/lib/psto-line-assignment'
-import { normalizePstoLineIdentityPart } from '@/lib/psto-line-assignment'
-import { getJointChainRows } from '@/lib/repeated-joint-row-utils'
+import { getPstoLineIdentityKey, normalizePstoLineIdentityPart } from '@/lib/psto-line-assignment'
+import { getNamesakeCorrectionTargetReason, resolveJointChainMembers } from '@/lib/repeated-joint-row-utils'
 import type { SystemIndexSettings } from '@/lib/system-index-settings'
 import type { WeldInput } from '@/lib/weld-fields'
 import type { SystemDocumentSequenceTransaction } from '@/server/system-document-sequences'
+import { buildNumberArrayMatch } from './weld-request-utils'
 
 const CHAIN_IDENTITY_FIELDS = ['projectTitle', 'subtitleCode', 'line', 'joint'] as const
 const MAX_CHAIN_LINE_MOVE_ROWS = 1_000
@@ -102,13 +102,13 @@ export async function assertJointChainIdentityChangesUseDedicatedMove(
   if (changedRows.length === 0) return
 
   const identities = new Map<string, WeldInput>()
-  for (const { previous } of changedRows) {
-    const key = getScopeKey(previous)
-    if (!identities.has(key)) identities.set(key, previous as unknown as WeldInput)
+  for (const { record, previous } of changedRows) {
+    for (const scope of [previous, record]) identities.set(getPstoLineIdentityKey(scope), scope)
   }
   const identityRows = [...identities.values()]
-  const scopeRows: WeldJoint[] = await tx
-    .select()
+  const scopeRows = await tx
+    .select({ id: weldJoints.id, projectTitle: weldJoints.projectTitle, subtitleCode: weldJoints.subtitleCode,
+      line: weldJoints.line, joint: weldJoints.joint, officiality: weldJoints.officiality, pstoExceptionBasis: weldJoints.pstoExceptionBasis })
     .from(weldJoints)
     .where(sql`exists (
       select 1
@@ -123,22 +123,59 @@ export async function assertJointChainIdentityChangesUseDedicatedMove(
     )`)
   const scopeRowsByKey = new Map<string, WeldRow[]>()
   for (const row of scopeRows) {
-    const key = getScopeKey(row)
+    const key = getPstoLineIdentityKey(row)
     const rows = scopeRowsByKey.get(key)
     if (rows) rows.push(row as WeldRow)
     else scopeRowsByKey.set(key, [row as WeldRow])
   }
 
+  const correctedNamesakeIds: number[] = []
   for (const { record, previous } of changedRows) {
-    const sourceRows = scopeRowsByKey.get(getScopeKey(previous)) ?? []
+    const sourceRows = scopeRowsByKey.get(getPstoLineIdentityKey(previous)) ?? []
+    const chain = resolveJointChainMembers(sourceRows, previous, settings)
     const reason = getJointChainIdentityChangeBlockReason(
       record,
       previous as unknown as WeldRow,
       sourceRows,
       settings,
+      scopeRowsByKey.get(getPstoLineIdentityKey(record)) ?? [],
+      chain,
     )
     if (reason) throw new Error(reason)
+    if (chain.namesakeReason) correctedNamesakeIds.push(previous.id)
   }
+  await assertNoStoredChainLinksForSingleMove(tx, changedRows.map(({ previous }) => previous.id), correctedNamesakeIds)
+}
+
+/** Deleted and renamed members retain their physical IDs independently of journal spelling. */
+export async function assertNoStoredChainLinksForSingleMove(
+  db: Pick<SystemDocumentSequenceTransaction, 'select'>, ids: number[], namesakeIds: number[],
+) {
+  const reason = await getStoredSingleMoveBlockReason(db, ids, namesakeIds)
+  if (reason) throw new Error(reason)
+}
+
+export async function getStoredSingleMoveBlockReason(
+  db: Pick<SystemDocumentSequenceTransaction, 'select'>, ids: number[], namesakeIds: number[],
+) {
+  if (!ids.length) return ''
+  const s = weldJointProgramStates
+  const references = (targets: number[]) => or(
+    and(buildNumberArrayMatch(s.physicalRootId, targets), ne(s.physicalRootId, s.weldJointId)),
+    buildNumberArrayMatch(s.sourceRowId, targets), buildNumberArrayMatch(s.coilParentId, targets),
+  )
+  // An unrelated, already deleted draft repair does not block ordinary corrections.
+  // For unresolved namesakes even a historical link still prevents guessing its identity.
+  const relevantHistory = namesakeIds.length === ids.length ? undefined : or(
+    exists(db.select({ id: weldJoints.id }).from(weldJoints).where(eq(weldJoints.id, s.weldJointId))),
+    namesakeIds.length ? references(namesakeIds) : undefined,
+  )
+  const [linked] = await db.select({ id: s.weldJointId }).from(s).where(or(
+    and(buildNumberArrayMatch(s.weldJointId, ids), or(ne(s.kind, 'primary'), ne(s.physicalRootId, s.weldJointId),
+      isNotNull(s.sourceRowId), isNotNull(s.coilParentId), eq(s.replacedByCoil, true), sql`cardinality(${s.replacementCoilIds}) > 0`)),
+    and(references(ids), relevantHistory),
+  )).limit(1)
+  return linked ? 'В истории выбранного стыка сохранена связь с ремонтом, вырезом или катушкой. Одиночное изменение номера или линии недоступно.' : ''
 }
 
 export function getJointChainIdentityChangeBlockReason(
@@ -146,17 +183,20 @@ export function getJointChainIdentityChangeBlockReason(
   previous: WeldRow,
   sourceScopeRows: WeldRow[],
   settings: SystemIndexSettings,
+  targetScopeRows: WeldRow[] = sourceScopeRows,
+  chain = resolveJointChainMembers(sourceScopeRows, previous, settings),
 ) {
   const changedFields = CHAIN_IDENTITY_FIELDS.filter((fieldKey) => (
-    normalizeJointChainPart(record[fieldKey]) !== normalizeJointChainPart(previous[fieldKey])
+    identityFieldChanged(fieldKey, record, previous)
   ))
   if (changedFields.length === 0) return ''
 
   const parsed = parseJointChainName(String(previous.joint ?? ''), settings)
   const rootJoint = parsed.base || String(previous.joint ?? '').trim()
-  const belongsToChain = parsed.segments.length > 0 ||
-    getJointChainRows(sourceScopeRows, previous, settings).length > 1
-  if (!belongsToChain) return ''
+  const { members, ambiguity, namesakeReason } = chain
+  if (ambiguity) return ambiguity
+  const belongsToChain = parsed.segments.length > 0 || members.length > 1
+  if (!belongsToChain) return namesakeReason ? getNamesakeCorrectionTargetReason(targetScopeRows, record, settings) : ''
 
   const joint = String(previous.joint ?? '').trim() || `#${previous.id}`
   if (changedFields.every((fieldKey) => fieldKey === 'line')) {
@@ -167,14 +207,11 @@ export function getJointChainIdentityChangeBlockReason(
     `Для изменения линии используйте карточку базового стыка ${rootJoint}.`
 }
 
-function hasChainIdentityChange(record: WeldInput, previous: WeldJoint) {
-  return CHAIN_IDENTITY_FIELDS.some((fieldKey) => (
-    normalizeJointChainPart(record[fieldKey]) !== normalizeJointChainPart(previous[fieldKey])
-  ))
+function identityFieldChanged(key: typeof CHAIN_IDENTITY_FIELDS[number], record: WeldInput, previous: WeldInput) {
+  const normalize = key === 'joint' ? normalizeJointChainPart : normalizePstoLineIdentityPart
+  return normalize(record[key]) !== normalize(previous[key])
 }
 
-function getScopeKey(row: WeldInput) {
-  return encodeIdentityKey(
-    [row.projectTitle, row.subtitleCode, row.line].map(normalizeJointChainPart),
-  )
+function hasChainIdentityChange(record: WeldInput, previous: WeldJoint) {
+  return CHAIN_IDENTITY_FIELDS.some(fieldKey => identityFieldChanged(fieldKey, record, previous))
 }

@@ -10,7 +10,7 @@ import { buildPstoCancelledRow } from './psto-line-assignment'
 import { buildPstoCycleTimeline } from './psto-cycle'
 import { getCurrentPstoCycle, getPstoTvmtWorkflowState } from './tvmt-cycle'
 import { buildRepeatedJointTasks } from './repeated-joint-tasks'
-import { buildDispatcherTaskIndexRows, buildMergedDispatcherTaskCodes } from './dispatcher-task-row-codes'
+import { buildDispatcherTaskIndexRows, buildDispatcherCodesByRowId } from './dispatcher-task-row-codes'
 import { prepareReportRows, prepareReportRowsInPlace } from './use-report-rows'
 import { hasRejectedLnkResult, getAvailableLnkRequestMethods } from './lnk-status'
 import { restoreActiveLnkCancelledResults } from './lnk-field-updates'
@@ -30,7 +30,7 @@ describe('assignment removal and cancellation are distinct operations', () => {
     expect(tasks).toEqual(expect.arrayContaining([expect.objectContaining({ sourceJoint: 'F1', targetJoint: 'F1R1' })]))
     const persisted = buildDispatcherTaskIndexRows(tasks, [row])
     expect(persisted.length).toBeGreaterThan(0)
-    expect(buildMergedDispatcherTaskCodes(persisted, []).allByRowId.get(row.id)).toBeTruthy()
+    expect(buildDispatcherCodesByRowId(persisted).get(row.id)).toBeTruthy()
   })
   it.each([
     { rkResult: 'годен', rkConclusion: 'ЗНК-1' },

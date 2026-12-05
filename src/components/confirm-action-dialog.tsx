@@ -1,4 +1,4 @@
-import type { ReactNode } from 'react'
+import { useLayoutEffect, useRef, type ReactNode } from 'react'
 import { X } from 'lucide-react'
 import { Button } from '@/components/ui/button'
 import { LargeDialogShell } from '@/components/large-dialog-shell'
@@ -13,6 +13,7 @@ type ConfirmActionDialogProps = {
   warning?: ReactNode
   confirmLabel?: string
   cancelLabel?: string
+  focusConfirm?: boolean
   tone?: ConfirmActionDialogTone
   onConfirm: () => void
   onClose: () => void
@@ -25,11 +26,20 @@ export function ConfirmActionDialog({
   warning,
   confirmLabel,
   cancelLabel = 'Отмена',
+  focusConfirm = false,
   tone = 'danger',
   onConfirm,
   onClose,
 }: ConfirmActionDialogProps) {
-
+  const confirmButton = useRef<HTMLButtonElement>(null)
+  useLayoutEffect(() => {
+    if (!focusConfirm) return
+    const previous = document.activeElement
+    confirmButton.current?.focus({ preventScroll: true })
+    return () => {
+      if (previous instanceof HTMLElement && previous.isConnected) previous.focus({ preventScroll: true })
+    }
+  }, [focusConfirm])
 
   const isDanger = tone === 'danger'
   const resolvedConfirmLabel = confirmLabel ?? (isDanger ? 'Удалить' : 'Принять')
@@ -83,7 +93,10 @@ export function ConfirmActionDialog({
         <Button type="button" variant="outline" onClick={onClose}>
           {cancelLabel}
         </Button>
-        <Button type="button" variant={isDanger ? 'destructive' : 'default'} onClick={onConfirm}>
+        <Button ref={confirmButton} type="button" variant={isDanger ? 'destructive' : 'default'} onClick={onConfirm}
+          onKeyDown={event => {
+            if (focusConfirm && event.key === 'Enter' && event.repeat) event.preventDefault()
+          }}>
           {resolvedConfirmLabel}
         </Button>
       </div>

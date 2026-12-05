@@ -304,13 +304,8 @@ for (const path of ['/journal', '/lnk', '/psto']) test(`${path}: actuality is ab
   await restore.screenshot({ path: info.outputPath('actuality-restore-desktop.png') })
   await restore.getByRole('button', { name: 'Отмена', exact: true }).click()
   await expect(actuality).toHaveValue('inactive')
-  const discard = page.waitForEvent('dialog').then(async prompt => {
-    expect(prompt.type()).toBe('confirm')
-    expect(prompt.message()).toBe('Закрыть карточку и потерять несохранённые изменения?')
-    await prompt.accept()
-  })
   await editor.getByRole('button', { name: 'Закрыть', exact: true }).click()
-  await discard
+  await page.getByRole('button', { name: 'Закрыть без сохранения', exact: true }).click()
   await expect(editor).toBeHidden()
   await expect(page).toHaveURL(url => url.pathname === '/journal' && !url.searchParams.has('editor'))
   expect(await snapshot()).toEqual(before)

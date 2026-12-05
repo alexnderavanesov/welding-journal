@@ -46,7 +46,8 @@ import { DEFAULT_CONTROL_PROCESS_SETTINGS, normalizeControlProcessSettings } fro
 import { loadProgramSystemIndexSettings } from '@/server/line-program'
 import { attachDuplicateControlRelations } from '@/server/duplicate-control-relations'
 import { PROJECT_SETTING_KEYS } from '@/lib/project-settings-remote'
-import { getJointChainRows } from '@/lib/repeated-joint-row-utils'
+import { compareJointChainRows, getNamesakeCorrectionTargetReason, resolveJointChainMembers } from '@/lib/repeated-joint-row-utils'
+import { assertNoStoredChainLinksForSingleMove } from './joint-chain-line-move-guard'
 import {
   DEFAULT_SYSTEM_INDEX_SETTINGS,
   normalizeSystemIndexSettings,
@@ -149,9 +150,10 @@ export const getPstoLineRemovalPreview = createServerFn({ method: 'POST' })
   })
 
 export const getPstoWeldLineMovePreview = createServerFn({ method: 'POST' })
-  .validator((value: { rowId: number; targetIdentity: PstoLineIdentity }) => ({
+  .validator((value: { rowId: number; targetIdentity: PstoLineIdentity; targetJoint?: string }) => ({
     rowId: Math.floor(Number(value?.rowId)),
     targetIdentity: normalizePstoLineMoveTargetIdentity(value?.targetIdentity ?? {}),
+    targetJoint: typeof value?.targetJoint === 'string' ? value.targetJoint : undefined,
   }))
   .handler(async ({ data }): Promise<PstoWeldLineMovePreview | null> => {
     await assertSecurityScope('entry')
@@ -197,18 +199,21 @@ export const getPstoWeldLineMovePreview = createServerFn({ method: 'POST' })
       ? await db.select(WELD_TABLE_RETURNING).from(weldJoints).where(buildLineWhere(sourceIdentity))
       : [storedRow]
     const hydratedSourceScopeRows = await attachDuplicateControlRelations(await attachHeatTreatmentControlRelations(sourceScopeRows as WeldRow[]), db)
-    const chainRows = getJointChainRows(
+    const chain = resolveJointChainMembers(
       hydratedSourceScopeRows,
       storedRow,
       systemIndexSettings,
     )
+    if (chain.ambiguity) throw new Error(chain.ambiguity)
+    if (chain.members.length <= 1) await assertNoStoredChainLinksForSingleMove(db, [storedRow.id], chain.namesakeReason ? [storedRow.id] : [])
+    const chainRows = chain.members.sort((left, right) => compareJointChainRows(left, right, systemIndexSettings))
     const isChainMove = Boolean(storedRow.pstoExceptionBasis) || chainRows.length > 1 ||
       await hasActiveEarlyCoilDecisionForSource(db, storedRow.id)
     if (
       isChainMove &&
       (
-        normalizeJointChainPart(sourceIdentity.projectTitle) !== normalizeJointChainPart(data.targetIdentity.projectTitle) ||
-        normalizeJointChainPart(sourceIdentity.subtitleCode) !== normalizeJointChainPart(data.targetIdentity.subtitleCode)
+        normalizePstoLineIdentityPart(sourceIdentity.projectTitle) !== normalizePstoLineIdentityPart(data.targetIdentity.projectTitle) ||
+        normalizePstoLineIdentityPart(sourceIdentity.subtitleCode) !== normalizePstoLineIdentityPart(data.targetIdentity.subtitleCode)
       )
     ) {
       throw new Error(
@@ -222,6 +227,11 @@ export const getPstoWeldLineMovePreview = createServerFn({ method: 'POST' })
           .from(weldJoints)
           .where(buildLineWhere(data.targetIdentity))
       : []
+    if (chain.namesakeReason) {
+      const target = { ...data.targetIdentity, joint: data.targetJoint ?? storedRow.joint, id: storedRow.id }
+      const reason = getNamesakeCorrectionTargetReason(targetRows, target, systemIndexSettings)
+      if (reason) throw new Error(reason)
+    }
     if (isChainMove) {
       const collisions = targetRows.filter((row) => (
         normalizeJointChainPart(parseJointChainName(
@@ -245,7 +255,7 @@ export const getPstoWeldLineMovePreview = createServerFn({ method: 'POST' })
     const targetProgramState = getPstoProgramState(targetPolicy)
     if (targetProgramState === 'mixed') throw new Error('Целевая линия содержит смешанное назначение ПСТО. Сначала уточните её программу.')
     const sourceException = getPstoChainDecision(policies.get(getPstoLineIdentityKey(storedRow)), storedRow.joint, systemIndexSettings)
-    const targetException = getPstoChainDecision(targetPolicy, storedRow.joint, systemIndexSettings)
+    const targetException = getPstoChainDecision(targetPolicy, data.targetJoint ?? storedRow.joint, systemIndexSettings)
     const targetAssigned = sourceException?.required ?? targetException?.required ?? targetProgramState === 'assigned'
     const sourceRow = chainRows.find((row) => row.id === storedRow.id) ?? (storedRow as WeldRow)
     if (

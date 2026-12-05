@@ -5,7 +5,7 @@ import { compactLineProgramDemand, summarizeLineProgram } from './line-program-o
 import { buildLineProgramDisplay } from './line-program-display'
 import { buildPercentageLineControlTasks } from './percentage-line-tasks'
 import { parseDispatcherTaskIndexPayload, serializeDispatcherTaskIndexPayload } from './dispatcher-task-index-payload'
-import { buildDispatcherTaskCodeIndexRows, buildMergedDispatcherTaskCodes } from './dispatcher-task-row-codes'
+import { buildDispatcherTaskCodeIndexRows, buildDispatcherCodesByRowId } from './dispatcher-task-row-codes'
 
 const line = { id: 1, projectTitle: 'P', subtitleCode: 'S', line: 'L', category: 'II', groupName: 'A', weldControlPercent: 30, pvkControlPercent: 10, version: '1', configurationIssue: null }
 function fixture(value: string, connectionType = 'С17'): WeldRow[] {
@@ -41,7 +41,7 @@ for (const value of ['да', 'дополнительный']) for (const family 
   const savedTasks = parseDispatcherTaskIndexPayload(serializeDispatcherTaskIndexPayload(tasks)).tasks
   const index = buildDispatcherTaskCodeIndexRows(savedTasks, rows)
   expect(index.length).toBeGreaterThan(0)
-  expect(buildMergedDispatcherTaskCodes(index, []).allByRowId.size).toBeGreaterThan(0)
+  expect(buildDispatcherCodesByRowId(index).size).toBeGreaterThan(0)
   expect(rows).toEqual(saved) // No automatic clearing of assignment or documents.
   rows[0] = before[0]
   for (const kind of ['common', 'pvk'] as const) expect(calculateLineProgram(rows, 30, 10)[0][kind].missing).toBe(0)

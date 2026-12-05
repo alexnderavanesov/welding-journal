@@ -19,6 +19,7 @@ export function useJointChainDialogState({
   })
   return {
     chainRows: chainQuery.data?.rows ?? [],
+    chainNotice: chainQuery.data?.chainNotice,
     chainTransitions: chainQuery.data?.transitions ?? [],
     chainEarlyCoilCandidates: chainQuery.data?.earlyCoilCandidates ?? [],
     chainRowsError: chainQuery.error instanceof Error ? chainQuery.error.message : null,

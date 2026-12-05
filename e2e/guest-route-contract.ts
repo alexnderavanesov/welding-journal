@@ -4,7 +4,6 @@ export const guestRoutes = {
   '/api/report-excel': { POST: 'private' },
   '/api/document-history-report': { POST: 'private' },
   '/api/line-scheme-file': { GET: 'private', HEAD: 'private', POST: 'private' },
-  '/api/maintenance/dispatcher-refresh': { POST: 'maintenance' },
   '/api/maintenance/dispatcher-prewarm': { POST: 'maintenance' },
   '/api/auth/$': { GET: 'authentication', POST: 'authentication' },
 } as const

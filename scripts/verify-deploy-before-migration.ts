@@ -71,7 +71,7 @@ try {
   assert.equal((await fetch(`${origin}/health/ready`)).status, 503)
   const maintenance = await fetch(`${origin}/line-program`, { headers: { accept: 'text/html' } })
   assert.equal(maintenance.status, 503); assert.match(await maintenance.text(), /Идёт обновление системы/)
-  for (const path of ['/_serverFn/stale-save', '/api/maintenance/dispatcher-refresh']) {
+  for (const path of ['/_serverFn/stale-save', '/api/maintenance/dispatcher-prewarm']) {
     assert.equal((await fetch(`${origin}${path}`, { method: 'POST', body: '{}' })).status, 503)
   }
   console.log(JSON.stringify({ oldSchema: '0037', live: 200, ready: 503, staleWritesBlocked: true }))

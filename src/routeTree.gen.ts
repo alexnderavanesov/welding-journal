@@ -31,7 +31,6 @@ import { Route as ApiLineSchemeFileRouteImport } from './routes/api/line-scheme-
 import { Route as ApiReportExcelRouteImport } from './routes/api/report-excel'
 import { Route as ApiAuthSplatRouteImport } from './routes/api/auth/$'
 import { Route as ApiMaintenanceDispatcherPrewarmRouteImport } from './routes/api/maintenance/dispatcher-prewarm'
-import { Route as ApiMaintenanceDispatcherRefreshRouteImport } from './routes/api/maintenance/dispatcher-refresh'
 
 const IndexRoute = IndexRouteImport.update({
   id: '/',
@@ -144,12 +143,6 @@ const ApiMaintenanceDispatcherPrewarmRoute =
     path: '/api/maintenance/dispatcher-prewarm',
     getParentRoute: () => rootRouteImport,
   } as any)
-const ApiMaintenanceDispatcherRefreshRoute =
-  ApiMaintenanceDispatcherRefreshRouteImport.update({
-    id: '/api/maintenance/dispatcher-refresh',
-    path: '/api/maintenance/dispatcher-refresh',
-    getParentRoute: () => rootRouteImport,
-  } as any)
 
 export interface FileRoutesByFullPath {
   '/': typeof IndexRoute
@@ -173,7 +166,6 @@ export interface FileRoutesByFullPath {
   '/api/report-excel': typeof ApiReportExcelRoute
   '/api/auth/$': typeof ApiAuthSplatRoute
   '/api/maintenance/dispatcher-prewarm': typeof ApiMaintenanceDispatcherPrewarmRoute
-  '/api/maintenance/dispatcher-refresh': typeof ApiMaintenanceDispatcherRefreshRoute
 }
 export interface FileRoutesByTo {
   '/': typeof IndexRoute
@@ -197,7 +189,6 @@ export interface FileRoutesByTo {
   '/api/report-excel': typeof ApiReportExcelRoute
   '/api/auth/$': typeof ApiAuthSplatRoute
   '/api/maintenance/dispatcher-prewarm': typeof ApiMaintenanceDispatcherPrewarmRoute
-  '/api/maintenance/dispatcher-refresh': typeof ApiMaintenanceDispatcherRefreshRoute
 }
 export interface FileRoutesById {
   __root__: typeof rootRouteImport
@@ -223,7 +214,6 @@ export interface FileRoutesById {
   '/api/report-excel': typeof ApiReportExcelRoute
   '/api/auth/$': typeof ApiAuthSplatRoute
   '/api/maintenance/dispatcher-prewarm': typeof ApiMaintenanceDispatcherPrewarmRoute
-  '/api/maintenance/dispatcher-refresh': typeof ApiMaintenanceDispatcherRefreshRoute
 }
 export interface FileRouteTypes {
   fileRoutesByFullPath: FileRoutesByFullPath
@@ -249,7 +239,6 @@ export interface FileRouteTypes {
     | '/api/report-excel'
     | '/api/auth/$'
     | '/api/maintenance/dispatcher-prewarm'
-    | '/api/maintenance/dispatcher-refresh'
   fileRoutesByTo: FileRoutesByTo
   to:
     | '/'
@@ -273,7 +262,6 @@ export interface FileRouteTypes {
     | '/api/report-excel'
     | '/api/auth/$'
     | '/api/maintenance/dispatcher-prewarm'
-    | '/api/maintenance/dispatcher-refresh'
   id:
     | '__root__'
     | '/'
@@ -298,7 +286,6 @@ export interface FileRouteTypes {
     | '/api/report-excel'
     | '/api/auth/$'
     | '/api/maintenance/dispatcher-prewarm'
-    | '/api/maintenance/dispatcher-refresh'
   fileRoutesById: FileRoutesById
 }
 export interface RootRouteChildren {
@@ -312,7 +299,6 @@ export interface RootRouteChildren {
   ApiReportExcelRoute: typeof ApiReportExcelRoute
   ApiAuthSplatRoute: typeof ApiAuthSplatRoute
   ApiMaintenanceDispatcherPrewarmRoute: typeof ApiMaintenanceDispatcherPrewarmRoute
-  ApiMaintenanceDispatcherRefreshRoute: typeof ApiMaintenanceDispatcherRefreshRoute
 }
 
 declare module '@tanstack/react-router' {
@@ -471,13 +457,6 @@ declare module '@tanstack/react-router' {
       preLoaderRoute: typeof ApiMaintenanceDispatcherPrewarmRouteImport
       parentRoute: typeof rootRouteImport
     }
-    '/api/maintenance/dispatcher-refresh': {
-      id: '/api/maintenance/dispatcher-refresh'
-      path: '/api/maintenance/dispatcher-refresh'
-      fullPath: '/api/maintenance/dispatcher-refresh'
-      preLoaderRoute: typeof ApiMaintenanceDispatcherRefreshRouteImport
-      parentRoute: typeof rootRouteImport
-    }
   }
 }
 
@@ -524,7 +503,6 @@ const rootRouteChildren: RootRouteChildren = {
   ApiReportExcelRoute: ApiReportExcelRoute,
   ApiAuthSplatRoute: ApiAuthSplatRoute,
   ApiMaintenanceDispatcherPrewarmRoute: ApiMaintenanceDispatcherPrewarmRoute,
-  ApiMaintenanceDispatcherRefreshRoute: ApiMaintenanceDispatcherRefreshRoute,
 }
 export const routeTree = rootRouteImport
   ._addFileChildren(rootRouteChildren)

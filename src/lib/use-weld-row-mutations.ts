@@ -18,6 +18,7 @@ import type { UseWeldJournalMutationsOptions } from '@/lib/weld-journal-mutation
 export function useWeldRowMutations({
   rows,
   editingRecord,
+  confirmDuplicateWeld,
   welderStamps,
   welderStampSuspensions,
   editingFocusField,
@@ -54,7 +55,10 @@ export function useWeldRowMutations({
           ? { weldChainLineMovePlan: value.weldChainLineMovePlan }
           : {}),
       }
-      if (!preparedValue.id) return [await createWeldRowOrThrow(saveValue)]
+      if (!preparedValue.id) {
+        const created = await createWeldRowOrThrow(saveValue, undefined, confirmDuplicateWeld)
+        return created ? [created] : []
+      }
       if (value.weldChainLineMovePlan) {
         return moveWeldJointChainOrThrow(saveValue as WeldRow & {
           weldChainLineMovePlan: WeldChainLineMovePlan
@@ -65,7 +69,8 @@ export function useWeldRowMutations({
       })]
     },
     onSuccess: async (savedRows, variables) => {
-      highlightChangedRows(savedRows.length > 0 ? savedRows : [variables], variables.id && editingFocusField ? [editingFocusField] : [])
+      if (!savedRows.length) return
+      highlightChangedRows(savedRows, variables.id && editingFocusField ? [editingFocusField] : [])
       setMessage(variables.weldChainLineMovePlan
         ? `Цепочка стыка перенесена · записей: ${savedRows.length}`
         : 'Запись сохранена')

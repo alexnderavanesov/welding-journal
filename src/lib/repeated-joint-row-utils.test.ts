@@ -10,6 +10,13 @@ import {
 import { getDuplicateKeys } from '@/lib/weld-table-duplicates'
 
 describe('getJointChainRows', () => {
+  it('shows only the selected independent primary and refuses an ambiguous chain preview', () => {
+    const a = jointRow(1, 'S1'), b = jointRow(2, 'S1')
+    for (const selected of [a, b]) {
+      expect(getJointChainRows([b, a], selected)).toEqual([selected])
+      expect(() => getJointChainRows([b, jointRow(3, 'S1Y1'), a], selected)).toThrow(/несколько официальных базовых стыков S1/)
+    }
+  })
   it('orders same-name unofficial sources by weld date before the official repeat', () => {
     const rows = [
       {

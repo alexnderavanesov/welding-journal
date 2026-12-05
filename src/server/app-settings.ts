@@ -8,13 +8,11 @@ import {
   PROJECT_SETTING_KEY_VALUES,
   isProjectSettingKey,
 } from '@/lib/project-settings-remote'
-import { normalizeDispatcherBackgroundSettings } from '@/lib/dispatcher-background-settings'
 import {
   invalidateDerivedCalculationCache,
   markDispatcherTaskIndexDirty,
   markWelderRegistryDispatcherDirty,
 } from '@/server/dispatcher-task-index-dirty'
-import { DISPATCHER_BACKGROUND_INDEX_LOCK_ID } from '@/server/dispatcher-task-index-constants'
 import { getNextTimestampVersion } from '@/server/timestamp-version'
 import {
   lockWeldValidationSettings,
@@ -101,12 +99,6 @@ async function saveAppSettingToDb({ key, value, expectedUpdatedAt }: AppSettingP
     if (projectSettingAffectsWeldValidationSnapshot(normalizedKey)) {
       await lockWeldValidationSettings(tx, 'exclusive')
     }
-    if (normalizedKey === PROJECT_SETTING_KEYS.dispatcher ||
-      normalizedKey === PROJECT_SETTING_KEYS.dispatcherBackground) {
-      // Settings may prune or disable background rows after dirtying the active
-      // index. Serialize with background refresh before acquiring the index lock.
-      await tx.execute(sql`select pg_advisory_xact_lock(${DISPATCHER_BACKGROUND_INDEX_LOCK_ID})`)
-    }
     await tx.execute(sql`select pg_advisory_xact_lock(hashtext(${normalizedKey}))`)
     const [current] = await tx
       .select({ value: appSettings.value, updatedAt: appSettings.updatedAt })
@@ -191,15 +183,6 @@ async function saveAppSettingToDb({ key, value, expectedUpdatedAt }: AppSettingP
       await markDispatcherTaskIndexDirty(tx)
     } else if (projectSettingAffectsDerivedCalculations(normalizedKey)) {
       await invalidateDerivedCalculationCache(tx)
-    }
-    if (normalizedKey === PROJECT_SETTING_KEYS.dispatcherBackground) {
-      const { applyDispatcherBackgroundSetting } = await import('@/server/dispatcher-background-task-index')
-      await applyDispatcherBackgroundSetting(normalizeDispatcherBackgroundSettings(preparedValue).enabled, tx)
-    }
-    if (normalizedKey === PROJECT_SETTING_KEYS.dispatcher) {
-      const { normalizeDispatcherSettings } = await import('@/lib/dispatcher-settings')
-      const { pruneEnabledDispatcherBackgroundTasks } = await import('@/server/dispatcher-background-task-index')
-      await pruneEnabledDispatcherBackgroundTasks(normalizeDispatcherSettings(preparedValue), tx)
     }
     return {
       value: preparedValue,

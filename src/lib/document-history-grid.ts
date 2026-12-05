@@ -36,7 +36,7 @@ export type DocumentHistoryGridResult<T> = {
   total: number
   matchingSelectedIds?: Array<string | number>
   /** Unavailable in the whole registry, including documents outside the active filters. */
-  unavailableSelectedIds?: number[]
+  unavailableSelectedIds?: Array<string | number>
   ids?: Array<string | number>
   selectedCount?: number
   revision?: string
@@ -46,6 +46,12 @@ export type DocumentHistoryGridResult<T> = {
 }
 
 export const DOCUMENT_HISTORY_GRID_BLOCK_LIMIT = 500
+
+export function isDocumentHistoryId(value: unknown, kind: 'generated' | 'system'): value is string | number {
+  if (kind === 'generated') return typeof value === 'number' && Number.isSafeInteger(value) && value > 0 && value <= 2_147_483_647
+  if (typeof value !== 'string' || !/^system-document:[1-9]\d*$/.test(value)) return false
+  return Number(value.slice('system-document:'.length)) <= 2_147_483_647
+}
 
 export function isDocumentHistoryGroupRow(value: unknown): value is DocumentHistoryGroupRow {
   return Boolean(value && typeof value === 'object' && '__group' in value && value.__group === true)

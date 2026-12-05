@@ -56,6 +56,29 @@ describe('normalizeWeldChainLineMovePlan', () => {
 })
 
 describe('getJointChainIdentityChangeBlockReason', () => {
+  const first = row({ id: 11, joint: 'S1', weldDate: '2026-09-11' })
+  const second = row({ id: 12, joint: 'S1', weldDate: '2026-09-10' })
+  const check = (draft: WeldRow, scope: WeldRow[], destination = scope) =>
+    getJointChainIdentityChangeBlockReason(draft, second, scope, DEFAULT_SYSTEM_INDEX_SETTINGS, destination)
+  it('lets either independent official S1 be corrected without adopting a destination chain', () => {
+    const pair = [first, second]
+    expect(check({ ...second, joint: 'S1/1' }, pair)).toBe('')
+    expect(check({ ...second, line: 'L2' }, pair)).toBe('')
+    for (const joint of ['S1R1', 'S1W1', 'S1Y1']) {
+      expect(check({ ...second, line: 'L2' }, pair, [row({ id: 13, joint, line: 'L2' })])).toMatch(/уже есть история цепочки S1/)
+    }
+  })
+
+  it('refuses to infer a parent by date or ID when namesakes share history; other card edits stay available', () => {
+    for (const extra of [row({ id: 13, joint: 'S1R1' }), row({ id: 13, joint: 'S1', officiality: 'неофициальный' }),
+      { ...first, pstoExceptionBasis: 'Решение специалиста' }]) {
+      const scope = [extra, second, first]
+      expect(check({ ...second, line: 'L2' }, scope)).toMatch(/несколько официальных базовых стыков S1/)
+      expect(check({ ...second, joint: 'S1/1' }, scope)).toMatch(/несколько официальных базовых стыков S1/)
+      expect(check({ ...second, isometry: 'И-42' }, scope)).toBe('')
+    }
+  })
+
   it('allows an ordinary line change for a standalone joint', () => {
     const source = row({ id: 1, joint: 'S1' })
     expect(getJointChainIdentityChangeBlockReason(
@@ -75,6 +98,13 @@ describe('getJointChainIdentityChangeBlockReason', () => {
       [source, child],
       DEFAULT_SYSTEM_INDEX_SETTINGS,
     )).toMatch(/карточку базового стыка S1.*все R\/W\/Y-стыки/)
+  })
+
+  it('distinguishes actual line identities when they differ only by an internal space', () => {
+    const source = row({ id: 11, line: 'A B', joint: 'S1' })
+    const child = row({ id: 12, line: 'A B', joint: 'S1W1' })
+    expect(getJointChainIdentityChangeBlockReason({ ...child, line: 'AB' }, child, [source, child], DEFAULT_SYSTEM_INDEX_SETTINGS))
+      .toMatch(/карточку базового стыка S1/)
   })
 
   it('blocks an orphaned child even when the other chain rows are missing', () => {

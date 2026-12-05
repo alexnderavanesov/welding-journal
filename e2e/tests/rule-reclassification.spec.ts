@@ -90,6 +90,7 @@ test('требование ДЛС доступно в параметрах, со
     await page.goto('/settings#rules-dls-requirement')
     const toggle = page.getByRole('checkbox', { name: 'Требовать ДЛС для официальных клейм', exact: true })
     const initial = await toggle.isChecked()
+    await expect(page.getByText('Показывать коды выключенных проверок в отчетах', { exact: true })).toHaveCount(0)
     // The protected action awaits the password/settings check before updating
     // this controlled input. setChecked asserts synchronously after the click.
     await toggle.click()

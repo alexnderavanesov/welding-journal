@@ -11,7 +11,7 @@ import {
 describe('dispatcher task index staging', () => {
   it('keeps database requests bounded by fixed-size batches', async () => {
     const execute = vi.fn().mockResolvedValue(undefined)
-    const writer = createDispatcherTaskIndexStageWriter({ execute }, 'active')
+    const writer = createDispatcherTaskIndexStageWriter({ execute })
     const rowCount = DISPATCHER_TASK_INDEX_STAGE_BATCH_SIZE * 2 + 7
     const rows = Array.from({ length: rowCount }, (_, index) => ({
       rowId: index + 1,
@@ -42,7 +42,7 @@ describe('dispatcher task index staging', () => {
 
   it('preserves paired values and duplicates without interpolating text into SQL', async () => {
     const execute = vi.fn().mockResolvedValue(undefined)
-    const writer = createDispatcherTaskIndexStageWriter({ execute }, 'background')
+    const writer = createDispatcherTaskIndexStageWriter({ execute })
     const rows = [
       { rowId: 1, taskKey: 'quote"\\{comma,}\nNULL', code: 'СП-01' },
       { rowId: 1, taskKey: 'quote"\\{comma,}\nNULL', code: 'СП-01' },

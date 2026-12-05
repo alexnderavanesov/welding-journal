@@ -63,6 +63,6 @@ export const SETTING_ACCESS_AREAS: Record<string, AccessArea> = {
   'custom-document-names': 'templates',
   'assignment-warnings': 'assignmentWarnings',
   'control-processes': 'processes', 'data-list': 'data', dispatcher: 'dispatcher',
-  'dispatcher-background': 'dispatcher', 'dispatcher-reminders': 'dispatcher',
+  'dispatcher-reminders': 'dispatcher',
   other: 'wdi', 'request-conclusion': 'numbering', 'save-check': 'checks', 'system-index': 'indexes',
 }

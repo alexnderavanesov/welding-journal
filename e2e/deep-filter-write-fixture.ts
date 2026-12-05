@@ -3,7 +3,7 @@ import { getTableColumns } from 'drizzle-orm'
 import { drizzle } from 'drizzle-orm/node-postgres'
 import { weldJoints } from '../src/db/schema'
 import { markDispatcherTaskIndexDirty } from '../src/server/dispatcher-task-index-dirty'
-import { DISPATCHER_BACKGROUND_INDEX_LOCK_ID, DISPATCHER_REFRESH_LOCK_ID } from '../src/server/dispatcher-task-index-constants'
+import { DISPATCHER_REFRESH_LOCK_ID } from '../src/server/dispatcher-task-index-constants'
 import { withE2eDatabase } from './database'
 import { cleanupLineProgramProjects, withLineProgramFixture } from './line-program-fixtures'
 
@@ -122,7 +122,6 @@ export async function resetWriteTargets() {
     await db.query('begin')
     try {
       await db.query('select pg_advisory_xact_lock($1)', [DISPATCHER_REFRESH_LOCK_ID])
-      await db.query('select pg_advisory_xact_lock($1)', [DISPATCHER_BACKGROUND_INDEX_LOCK_ID])
       for (const target of writeTargets) {
         if (target.mode === 'newRecords') await db.query('delete from weld_joints where project_title=$1 and subtitle_code=$2 and line=$3', [writeProject, 'WRITE', target.line])
         else await db.query('update weld_joints set isometry=$1 where project_title=$2 and subtitle_code=$3 and line=$4', [target.initial, writeProject, 'WRITE', target.line])

@@ -377,6 +377,7 @@ export type WeldJointChainEarlyCoilCandidate = {
 
 export type WeldJointChainResult = {
   record: WeldRow | null
+  chainNotice?: string
   rows: WeldRow[]
   transitions: JointCoilTransition[]
   earlyCoilCandidates: WeldJointChainEarlyCoilCandidate[]
@@ -440,6 +441,9 @@ export type WeldPayload = WeldDraft & {
   weldChainLineMovePlan?: WeldChainLineMovePlan
   mutationScope?: WeldMutationScope
 }
+
+export type DuplicateWeldNotice = { existingId: number; count: number; token: string }
+export type CreateWeldPayload = WeldPayload & { duplicateReview?: 'check' | { token: string } }
 
 export type WeldBatchUpdateData = {
   controlRequestRemovalToken?: string

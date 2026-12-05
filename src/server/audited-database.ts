@@ -58,7 +58,7 @@ function addChange(state: State, table: PgTable, before: Row | undefined, after:
   const row = after ?? before
   if (!row) return
   // Service counters/initialization are not user setting changes.
-  if (table === schema.appSettings && !['control-processes', 'data-list', 'dispatcher', 'dispatcher-background',
+  if (table === schema.appSettings && !['control-processes', 'data-list', 'dispatcher',
     'dispatcher-reminders', 'other', 'request-conclusion', 'save-check', 'assignment-warnings', 'custom-document-names', 'system-index', 'specialist-defaults'].includes(row.key) && !/^reset.*Sequence$/.test(state.context.operation)) return
   const key = `${getTableName(table)}:${identity(table, row)}`
   const previous = state.changes.get(key)

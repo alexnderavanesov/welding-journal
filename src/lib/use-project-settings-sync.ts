@@ -5,7 +5,6 @@ import { useQuery, useQueryClient } from '@tanstack/react-query'
 import { listAppSettingsSnapshot, saveAppSetting, type AppSettingValue } from '@/server/app-settings'
 import { applyRemoteControlProcessSettings } from '@/lib/control-process-settings'
 import { applyRemoteDataListSettings } from '@/lib/data-list-settings'
-import { applyRemoteDispatcherBackgroundSettings } from '@/lib/dispatcher-background-settings'
 import {
   applyRemoteDispatcherReminderSettings,
   applyRemoteDispatcherSettings,
@@ -25,7 +24,6 @@ import { applyRemoteRequestConclusionSettings } from '@/lib/request-conclusion-s
 import { applyRemoteSaveCheckSettings } from '@/lib/save-check-settings'
 import { applyRemoteSystemIndexSettings } from '@/lib/system-index-settings'
 import {
-  DISPATCHER_BACKGROUND_STATUS_QUERY_KEY,
   DISPATCHER_TASK_SNAPSHOT_QUERY_KEY,
   STATISTICS_SERVER_QUERY_KEY,
   WELD_JOINTS_QUERY_KEY,
@@ -56,10 +54,6 @@ const PROJECT_SETTING_SYNC_ENTRIES: ProjectSettingSyncEntry[] = [
   {
     key: PROJECT_SETTING_KEYS.dispatcher,
     applyRemote: applyRemoteDispatcherSettings,
-  },
-  {
-    key: PROJECT_SETTING_KEYS.dispatcherBackground,
-    applyRemote: applyRemoteDispatcherBackgroundSettings,
   },
   {
     key: PROJECT_SETTING_KEYS.dispatcherReminders,
@@ -123,7 +117,6 @@ export function useProjectSettingsSync() {
           })
           const affectsDerivedCalculations = projectSettingAffectsDerivedCalculations(key)
           const affectsDispatcherIndex = projectSettingAffectsDispatcherIndex(key)
-          const affectsDispatcherBackground = key === PROJECT_SETTING_KEYS.dispatcherBackground
           const invalidations: Promise<unknown>[] = []
           if (key === PROJECT_SETTING_KEYS.controlProcesses) {
             invalidations.push(queryClient.invalidateQueries({ queryKey: ['line-program'] }))
@@ -135,17 +128,12 @@ export function useProjectSettingsSync() {
               queryClient.invalidateQueries({ queryKey: WELD_REPORT_CONTEXT_QUERY_KEY }),
             )
           }
-          if (affectsDispatcherIndex || affectsDispatcherBackground) {
+          if (affectsDispatcherIndex) {
             invalidations.push(
               queryClient.invalidateQueries({ queryKey: DISPATCHER_TASK_SNAPSHOT_QUERY_KEY }),
             )
           }
-          if (affectsDispatcherBackground) {
-            invalidations.push(
-              queryClient.invalidateQueries({ queryKey: DISPATCHER_BACKGROUND_STATUS_QUERY_KEY }),
-            )
-          }
-          if (affectsDerivedCalculations || affectsDispatcherIndex || affectsDispatcherBackground) {
+          if (affectsDerivedCalculations || affectsDispatcherIndex) {
             invalidations.push(invalidateWeldPageQueries(queryClient))
           }
           await Promise.all(invalidations)

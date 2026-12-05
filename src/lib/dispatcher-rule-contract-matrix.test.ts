@@ -15,7 +15,7 @@ import {
 } from '@/lib/dispatcher-settings'
 import {
   buildDispatcherTaskCodeIndexRows,
-  buildMergedDispatcherTaskCodes,
+  buildDispatcherCodesByRowId,
 } from '@/lib/dispatcher-task-row-codes'
 import type { DispatcherTask, WeldRow } from '@/lib/dispatcher-types'
 import {
@@ -101,19 +101,16 @@ describe('dispatcher rule contract matrix', () => {
       expect(persistedRows.every((entry) => entry.code === code)).toBe(true)
       expect(persistedRows.every((entry) => entry.taskKey === `code:${code}`)).toBe(true)
 
-      const { activeByRowId, allByRowId } = buildMergedDispatcherTaskCodes(persistedRows, [])
+      const codes = buildDispatcherCodesByRowId(persistedRows)
       for (const rowId of expectedRowIds) {
-        expect(activeByRowId.get(rowId)?.split(', ')).toContain(code)
-        expect(allByRowId.get(rowId)?.split(', ')).toContain(code)
+        expect(codes.get(rowId)?.split(', ')).toContain(code)
       }
 
-      const cleared = buildMergedDispatcherTaskCodes(
+      const cleared = buildDispatcherCodesByRowId(
         buildDispatcherTaskCodeIndexRows([], rows),
-        [],
       )
       for (const rowId of expectedRowIds) {
-        expect(cleared.activeByRowId.has(rowId)).toBe(false)
-        expect(cleared.allByRowId.has(rowId)).toBe(false)
+        expect(cleared.has(rowId)).toBe(false)
       }
     },
   )

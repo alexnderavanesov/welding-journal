@@ -7,7 +7,6 @@ import { DISPATCHER_TASK_PAGE_SIZE } from '@/lib/dispatcher-task-index-payload'
 export const DISPATCHER_TASK_INDEX_STAGE_BATCH_SIZE = 50_000
 const DISPATCHER_TASK_PAGE_WRITE_BATCH_SIZE = 50
 
-export type DispatcherTaskIndexStageName = 'active' | 'background'
 
 type StageExecutor = {
   execute: (query: SQL) => PromiseLike<unknown>
@@ -15,9 +14,8 @@ type StageExecutor = {
 
 export async function createDispatcherTaskIndexStage(
   executor: StageExecutor,
-  name: DispatcherTaskIndexStageName,
 ) {
-  const stage = getDispatcherTaskIndexStageTable(name)
+  const stage = getDispatcherTaskIndexStageTable()
   await executor.execute(sql`
     create temporary table ${stage} (
       "weld_joint_id" integer not null,
@@ -29,7 +27,6 @@ export async function createDispatcherTaskIndexStage(
 
 export function createDispatcherTaskIndexStageWriter(
   executor: StageExecutor,
-  name: DispatcherTaskIndexStageName,
 ) {
   const pendingRows: DispatcherTaskIndexRow[] = []
   let insertedRowCount = 0
@@ -37,7 +34,7 @@ export function createDispatcherTaskIndexStageWriter(
 
   const writeChunk = async (chunk: DispatcherTaskIndexRow[]) => {
     if (chunk.length === 0) return
-    const stage = getDispatcherTaskIndexStageTable(name)
+    const stage = getDispatcherTaskIndexStageTable()
     await executor.execute(sql`
       insert into ${stage} ("weld_joint_id", "task_key", "code")
       select
@@ -76,10 +73,8 @@ export function createDispatcherTaskIndexStageWriter(
   return { append, flush, getMetrics }
 }
 
-export function getDispatcherTaskIndexStageTable(name: DispatcherTaskIndexStageName) {
-  return name === 'active'
-    ? sql.raw('pg_temp."dispatcher_task_index_stage"')
-    : sql.raw('pg_temp."dispatcher_background_task_index_stage"')
+export function getDispatcherTaskIndexStageTable() {
+  return sql.raw('pg_temp."dispatcher_task_index_stage"')
 }
 
 export function getDispatcherTaskPageStageTable() {

@@ -16,25 +16,29 @@ describe('weld form input performance', () => {
     const identity = { projectTitle: 'Проект', subtitleCode: 'Шифр', line: 'L1' }
     const client = new QueryClient({ defaultOptions: { queries: { retry: false } } })
     client.setQueryData(['line-program', 'identity', identity], { ...identity, id: 9, groupName: 'A', category: 'II', weldControlPercent: '10' })
-    const confirm = vi.spyOn(window, 'confirm').mockReturnValue(false)
     const close = vi.fn()
-    const form = render(<QueryClientProvider client={client}><WeldForm value={{ ...identity, id: 1, joint: 'F1' }} onSave={vi.fn()} onCancel={close} /></QueryClientProvider>)
+    const form = render(<QueryClientProvider client={client}><ConfirmActionProvider>
+      <WeldForm value={{ ...identity, id: 1, joint: 'F1' }} onSave={vi.fn()} onCancel={close} />
+    </ConfirmActionProvider></QueryClientProvider>)
     try {
       await waitFor(() => expect(screen.getByRole('textbox', { name: 'Группа трубопровода' })).toHaveValue('A'))
       const cancel = screen.getByRole('button', { name: 'Отмена' })
       fireEvent.click(cancel)
       expect(close).toHaveBeenCalledTimes(1)
-      expect(confirm).not.toHaveBeenCalled()
+      const discardDialog = { name: 'Закрыть без сохранения?' }
+      expect(screen.queryByRole('dialog', discardDialog)).not.toBeInTheDocument()
       const field = screen.getByRole('textbox', { name: 'Изометрия' })
       fireEvent.change(field, { target: { value: 'ISO-1' } })
       fireEvent.click(cancel)
-      expect(confirm).toHaveBeenCalledTimes(1)
+      const dialog = screen.getByRole('dialog', discardDialog)
+      fireEvent.click(within(dialog).getByRole('button', { name: 'Остаться' }))
       expect(close).toHaveBeenCalledTimes(1)
+      expect(field).toHaveValue('ISO-1')
       fireEvent.change(field, { target: { value: '' } })
       fireEvent.click(cancel)
-      expect(confirm).toHaveBeenCalledTimes(1)
+      expect(screen.queryByRole('dialog', discardDialog)).not.toBeInTheDocument()
       expect(close).toHaveBeenCalledTimes(2)
-    } finally { confirm.mockRestore(); form.unmount() }
+    } finally { form.unmount() }
   })
   it('selects the complete line identity and reopens choices without requiring a blur', () => {
     function Harness() {

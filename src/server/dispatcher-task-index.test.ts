@@ -12,7 +12,6 @@ import {
   compactDispatcherTasksForTransport,
   getDispatcherTaskPublicationRevision,
   lockWeldJointWritesForDispatcherReplacement,
-  mergeDispatcherTaskFilterOptionCounts,
   prepareDispatcherReportRows,
   replaceScopedDispatcherTaskIndexRows,
 } from '@/server/dispatcher-task-index'
@@ -40,7 +39,7 @@ describe('prepareDispatcherReportRows', () => {
     const tasks = buildRepeatedJointTasks(rows)
     const index = buildDispatcherTaskCodeIndexRows(tasks, rows)
     expect(index.map(row => row.code)).not.toContain('СП-11')
-    expect(mergeDispatcherTaskCodesIntoRows(rows, index, []).map(row => row.dispatcherTasks).join(',')).not.toContain('СП-11')
+    expect(mergeDispatcherTaskCodesIntoRows(rows, index).map(row => row.dispatcherTasks).join(',')).not.toContain('СП-11')
     const compact = compactDispatcherTasksForTransport(tasks)
     expect(compact.map(getDispatcherTaskCode)).not.toContain('СП-11')
     expect(rows[0]!.preHeatTreatmentControls![0]).toMatchObject({ result, conclusionName: null, conclusionDate: '2026-09-01' })
@@ -59,7 +58,7 @@ describe('prepareDispatcherReportRows', () => {
       { rowId: 1, taskKey: 'code:СП-07', code: 'СП-07' },
       { rowId: 3, taskKey: 'code:СП-07', code: 'СП-07' },
     ])
-    expect(mergeDispatcherTaskCodesIntoRows(rows, index, []).map(row => row.dispatcherTasks))
+    expect(mergeDispatcherTaskCodesIntoRows(rows, index).map(row => row.dispatcherTasks))
       .toEqual(['СП-07', '', 'СП-07'])
     const compact = compactDispatcherTasksForTransport(tasks)
     expect(compact.map(task => getDispatcherTaskActionSpecs(task)[0]?.id)).toEqual(['open-lnk', 'open-lnk'])
@@ -79,7 +78,7 @@ describe('prepareDispatcherReportRows', () => {
     const tasks = buildPrimaryLnkStageDebtSystemWarnings(rows, { ...DEFAULT_CONTROL_PROCESS_SETTINGS, preHeatTreatmentMode: preHeatTreatmentLnkEnabled ? 'allPsto' : 'selected' })
     const index = buildDispatcherTaskCodeIndexRows(tasks, rows)
     expect(index).toEqual([{ rowId: 2, taskKey: 'code:СП-06', code: 'СП-06' }])
-    expect(mergeDispatcherTaskCodesIntoRows(rows, index, []).map(({ id, dispatcherTasks }) => ({ id, dispatcherTasks }))).toEqual([
+    expect(mergeDispatcherTaskCodesIntoRows(rows, index).map(({ id, dispatcherTasks }) => ({ id, dispatcherTasks }))).toEqual([
       { id: 1, dispatcherTasks: '' }, { id: 2, dispatcherTasks: 'СП-06' },
     ])
   })
@@ -106,24 +105,6 @@ describe('prepareDispatcherReportRows', () => {
     expect(deleteRows).toHaveBeenCalledTimes(1)
     expect(where).toHaveBeenCalledTimes(1)
     expect(execute).toHaveBeenCalledTimes(2 + Math.ceil(rowCount / DISPATCHER_TASK_INDEX_STAGE_BATCH_SIZE))
-  })
-
-  it('adds disjoint task counts but uses an exact union count for overlapping codes', () => {
-    expect(mergeDispatcherTaskFilterOptionCounts(
-      [
-        { value: 'ДЗ-1', count: 10 },
-        { value: 'ДЗ-2', count: 4 },
-      ],
-      [
-        { value: 'ДЗ-2', count: 3 },
-        { value: 'ДЗ-3', count: 8 },
-      ],
-      [{ value: 'ДЗ-2', count: 5 }],
-    )).toEqual([
-      { value: 'ДЗ-1', count: 10 },
-      { value: 'ДЗ-2', count: 5 },
-      { value: 'ДЗ-3', count: 8 },
-    ])
   })
 
   it('persists only genuinely changed calculated final statuses', () => {
@@ -223,7 +204,6 @@ describe('dispatcher index concurrency', () => {
     const rebuildStart = source.indexOf('async function rebuildFullDispatcherTaskIndex(')
     const calculationStart = source.indexOf('await calculateFullDispatcherTasks(tx, {', rebuildStart)
     const registryLockIndex = source.indexOf('await lockWelderStampRegistry(tx)', rebuildStart)
-    const backgroundLockIndex = source.indexOf('pg_advisory_xact_lock(${DISPATCHER_BACKGROUND_INDEX_LOCK_ID})', rebuildStart)
     const weldWriteLockIndex = source.indexOf('await lockWeldJointWritesForDispatcherReplacement(tx)', rebuildStart)
     const dispatcherLockIndex = source.indexOf(
       'pg_advisory_xact_lock(${DISPATCHER_INDEX_LOCK_ID})',
@@ -232,26 +212,7 @@ describe('dispatcher index concurrency', () => {
 
     expect(calculationStart).toBeGreaterThan(rebuildStart)
     expect(registryLockIndex).toBeGreaterThan(calculationStart)
-    expect(backgroundLockIndex).toBeGreaterThan(registryLockIndex)
-    expect(weldWriteLockIndex).toBeGreaterThan(backgroundLockIndex)
-    expect(dispatcherLockIndex).toBeGreaterThan(weldWriteLockIndex)
-  })
-
-  it('does the background calculation before taking the dispatcher writer lock', () => {
-    const source = readFileSync(
-      resolve(process.cwd(), 'src/server/dispatcher-background-task-index.ts'),
-      'utf8',
-    )
-    const refreshStart = source.indexOf('export async function refreshDispatcherBackgroundTaskIndex(')
-    const calculationStart = source.indexOf('await calculateFullDispatcherTasks(tx, {', refreshStart)
-    const weldWriteLockIndex = source.indexOf('await lockWeldJointWritesForDispatcherReplacement(tx)', refreshStart)
-    const dispatcherLockIndex = source.indexOf(
-      'pg_advisory_xact_lock(${DISPATCHER_INDEX_LOCK_ID})',
-      refreshStart,
-    )
-
-    expect(calculationStart).toBeGreaterThan(refreshStart)
-    expect(weldWriteLockIndex).toBeGreaterThan(calculationStart)
+    expect(weldWriteLockIndex).toBeGreaterThan(registryLockIndex)
     expect(dispatcherLockIndex).toBeGreaterThan(weldWriteLockIndex)
   })
 })

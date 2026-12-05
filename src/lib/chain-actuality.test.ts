@@ -1,4 +1,5 @@
 import { describe, expect, it } from 'vitest'
+import { getNewPreHeatTreatmentInheritance } from './new-pre-heat-treatment'
 import { buildChainActualityGroups } from './chain-actuality'
 import { buildChainActualityCheckTasks } from './chain-actuality-check'
 import { captureProgramChainStates } from './line-program-chain-state'
@@ -30,6 +31,15 @@ describe('actuality follows the physical connection, not the whole replacement t
       expect(buildChainActualityCheckTasks(rows)).toEqual([])
       expect(rows[0].programChainState?.replacedByCoil).toBe(true)
     }
+  })
+  it('keeps actuality and pre-heat decisions independent for unrelated official primary namesakes', () => {
+    const current = row(1, 'S1', { preHeatTreatmentRequired: true, revisionActuality: 'не актуален' })
+    const namesake = row(2, 'S1', { preHeatTreatmentRequired: false })
+    expect(buildChainActualityGroups([current, namesake]).groups.map(group => group.rows.map(item => item.id))).toEqual([[1], [2]])
+    expect(buildChainActualityCheckTasks([current, namesake])).toEqual([])
+    expect(getNewPreHeatTreatmentInheritance(namesake, [current], DEFAULT_SYSTEM_INDEX_SETTINGS)).toMatchObject({ inherited: false, required: false })
+    expect(getNewPreHeatTreatmentInheritance(namesake, [{ ...current, officiality: 'неофициальный' }], DEFAULT_SYSTEM_INDEX_SETTINGS))
+      .toMatchObject({ inherited: true, required: true })
   })
   it('includes unofficial namesakes but separates original, both coil sides, and a nested coil', () => {
     const rows = [row(1, 'S1', { officiality: 'неофициальный', revisionActuality: 'не актуален' }), row(2, 'S1'),

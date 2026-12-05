@@ -12,7 +12,7 @@ describe('release request gate', () => {
 
   it('blocks pages, stale RPC, exports and cron before any application handler', async () => {
     const gate = createReleaseRequestGate(async () => false)
-    for (const [path, method] of [['/line-program', 'GET'], ['/journal', 'GET'], ['/_serverFn/old-id', 'POST'], ['/api/maintenance/dispatcher-refresh', 'POST'], ['/documents', 'GET']]) {
+    for (const [path, method] of [['/line-program', 'GET'], ['/journal', 'GET'], ['/_serverFn/old-id', 'POST'], ['/api/maintenance/dispatcher-prewarm', 'POST'], ['/documents', 'GET']]) {
       const response = await gate(new Request(`http://local${path}`, { method, headers: { accept: 'text/html' } }))
       expect(response?.status).toBe(503)
       expect(response?.headers.get('Cache-Control')).toBe('no-store')

@@ -21,6 +21,7 @@ import {
   LineChart,
   Minus,
   Plus,
+  RotateCcw,
   Search,
   Settings2,
   TimerReset,
@@ -701,14 +702,20 @@ function StatisticsReports({
                   </div>
                 </div>
               ) : null}
-              <div className={activeTab === 'lineSummary' ? 'w-[380px] max-w-full'
-                : 'grid min-w-0 flex-[1_1_452px] grid-cols-[repeat(auto-fit,minmax(min(100%,220px),1fr))] gap-3'}>
-                <StatisticsScopeFilter field="project" options={projectOptions} value={selectedProjects} loading={statisticsQuery.isFetching}
-                  onChange={projects => {
-                    update({ project: writeStatisticsValues(projects), subtitle: null, metric: null })
-                  }} />
-                {activeTab !== 'lineSummary' &&
-                  <StatisticsScopeFilter field="subtitle" options={subtitleOptions} value={selectedSubtitles} onChange={values => update({ subtitle: writeStatisticsValues(values), metric: null })} loading={statisticsQuery.isFetching} />}
+              <div className={`flex min-w-0 items-end gap-2 ${activeTab === 'lineSummary' ? 'w-[380px] max-w-full' : 'flex-[1_1_452px]'}`}>
+                <div className="grid min-w-0 flex-1 grid-cols-[repeat(auto-fit,minmax(min(100%,196px),1fr))] gap-3">
+                  <StatisticsScopeFilter field="project" options={projectOptions} value={selectedProjects} loading={statisticsQuery.isFetching}
+                    onChange={projects => {
+                      update({ project: writeStatisticsValues(projects), subtitle: null, metric: null })
+                    }} />
+                  {activeTab !== 'lineSummary' &&
+                    <StatisticsScopeFilter field="subtitle" options={subtitleOptions} value={selectedSubtitles} onChange={values => update({ subtitle: writeStatisticsValues(values), metric: null })} loading={statisticsQuery.isFetching} />}
+                </div>
+                <Button type="button" variant="outline" size="icon" className="h-9 w-9 shrink-0"
+                  title="Сбросить параметры статистики" aria-label="Сбросить параметры статистики"
+                  onClick={() => update({ period: null, from: null, to: null, unit: null, joints: null, project: null, subtitle: null, metric: null })}>
+                  <RotateCcw aria-hidden="true" className="h-4 w-4" />
+                </Button>
               </div>
             </div>
           </div>

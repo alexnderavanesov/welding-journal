@@ -9,10 +9,6 @@ vi.mock('@/db', () => ({ requireDb: mocks.requireDb }))
 const publication = {
   activeComputedRevision: 17,
   activeComputedAt: '2026-10-14T09:00:00.123456Z',
-  backgroundComputedSourceRevision: 17,
-  backgroundComputedAt: '2026-10-14T09:01:00.123456Z',
-  backgroundStatus: 'idle',
-  backgroundUpdatedAt: '2026-10-14T09:01:00.123456Z',
 }
 const taskFilters = { __dispatcherTaskFilter: '{"mode":"codes","codes":["СП-02"]}' }
 type FilterRequest = { filters?: Record<string, string>; fieldKey?: string }
@@ -42,7 +38,7 @@ describe('report task publication cache identity', () => {
     expect(mocks.execute).not.toHaveBeenCalled()
   })
 
-  it.each(dependentRequests)('reads both compact singleton states in one read-only statement for %j', async ({ filters, fieldKey }) => {
+  it.each(dependentRequests)('reads the active publication in one read-only statement for %j', async ({ filters, fieldKey }) => {
     expect(await getReportTaskPublicationCacheIdentity(filters, fieldKey)).toEqual({ taskPublication: publication })
     expect(mocks.requireDb).toHaveBeenCalledTimes(1)
     expect(mocks.execute).toHaveBeenCalledTimes(1)
@@ -50,22 +46,17 @@ describe('report task publication cache identity', () => {
     expect(query.sql.trim()).toMatch(/^select\b/i)
     expect(query.sql).toContain('from (values (1))')
     expect(query.sql).toContain('left join "dispatcher_task_index_state"')
-    expect(query.sql).toContain('left join "dispatcher_background_task_index_state"')
-    expect(query.params).toEqual([1, 1])
+    expect(query.params).toEqual([1])
     expect(query.sql).not.toMatch(/\b(insert|update|delete|count|sum)\b/i)
     expect(query.sql).not.toMatch(/"(weld_joints|dispatcher_row_tasks|dispatcher_background_row_tasks|repeated_tasks|dirty_scopes)"/)
-    expect(query.sql.match(/to_char\(/g)).toHaveLength(3)
-    expect(query.sql.match(/at time zone 'UTC'/g)).toHaveLength(3)
+    expect(query.sql.match(/to_char\(/g)).toHaveLength(1)
+    expect(query.sql.match(/at time zone 'UTC'/g)).toHaveLength(1)
     expect(query.sql).toContain('SS.US')
   })
 
   it.each([
     ['activeComputedRevision', 18],
     ['activeComputedAt', '2026-10-14T09:00:00.123457Z'],
-    ['backgroundComputedSourceRevision', 18],
-    ['backgroundComputedAt', '2026-10-14T09:01:00.123457Z'],
-    ['backgroundStatus', 'disabled'],
-    ['backgroundUpdatedAt', '2026-10-14T09:01:00.123457Z'],
   ] as const)('changes the serialized cache key when only %s changes', async (field, value) => {
     const first = await getReportTaskPublicationCacheIdentity(taskFilters)
     mocks.execute.mockResolvedValueOnce({ rows: [{ ...publication, [field]: value }] })
@@ -88,9 +79,7 @@ describe('report task publication cache identity', () => {
     mocks.execute.mockResolvedValueOnce({ rows: [absent] })
     const first = await getReportTaskPublicationCacheIdentity(taskFilters)
     expect(first).toEqual({ taskPublication: absent })
-    mocks.execute.mockResolvedValueOnce({ rows: [{ ...absent, activeComputedRevision: -1,
-      backgroundComputedSourceRevision: -1, backgroundStatus: 'disabled',
-      backgroundUpdatedAt: publication.backgroundUpdatedAt }] })
+    mocks.execute.mockResolvedValueOnce({ rows: [{ ...absent, activeComputedRevision: -1 }] })
     const second = await getReportTaskPublicationCacheIdentity(taskFilters)
     expect(second).not.toEqual(first)
     expect(mocks.execute).toHaveBeenCalledTimes(2)

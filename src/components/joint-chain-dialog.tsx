@@ -45,6 +45,7 @@ type JointChainDialogProps = {
   initialTab: JointPictureTab
   focusedTaskKey?: string | null
   rows: WeldRow[]
+  chainNotice?: string
   transitions: JointCoilTransition[]
   earlyCoilCandidates: WeldJointChainEarlyCoilCandidate[]
   dispatcherTasks: RepeatedJointTask[]
@@ -82,6 +83,7 @@ export function JointChainDialog({
   initialTab,
   focusedTaskKey: initialTaskKey,
   rows,
+  chainNotice,
   transitions,
   earlyCoilCandidates,
   dispatcherTasks,
@@ -209,6 +211,11 @@ export function JointChainDialog({
         onChange={setPictureMode}
       />
 
+      {chainNotice && pictureMode !== 'line' ? (
+        <p role="status" className="border-b border-amber-200 bg-amber-50 px-5 py-3 text-sm text-amber-900">
+          Показана история выбранной записи №{selectedRow.id}. {chainNotice}
+        </p>
+      ) : null}
       <div className="min-h-0 flex-1 overflow-hidden">
         {pictureMode === 'line' ? (
           <main
@@ -265,7 +272,7 @@ export function JointChainDialog({
                     ? 'Актуальность записей различается. Измените её в карточке стыка в сварочном журнале.'
                     : actualityGroup?.rows.length === 1 ? 'Стык неактуален по ИЗМу.' : 'Все записи цепочки неактуальны по ИЗМу.'}</p>
                 </section> : null}
-                {onOpenCoilCorrection && correctionRoot ? <Button className="mb-2" variant="outline" size="sm" onClick={() => onOpenCoilCorrection(correctionRoot)}>Исправить ошибочную катушку</Button> : null}
+                {!chainNotice && onOpenCoilCorrection && correctionRoot ? <Button className="mb-2" variant="outline" size="sm" onClick={() => onOpenCoilCorrection(correctionRoot)}>Исправить ошибочную катушку</Button> : null}
                 {physicalRoot.programChainState ? <CoilRestorationHistory key={physicalRoot.id} rootId={physicalRoot.id} /> : null}
                 <div className="space-y-2">
                   {branchRows.map((row, index) => (
@@ -279,7 +286,7 @@ export function JointChainDialog({
                     />
                   ))}
                 </div>
-                {pictureMode === 'joint' && hasChainContinuationAction ? (
+                {pictureMode === 'joint' && !chainNotice && hasChainContinuationAction ? (
                   <ChainContinuationActionsPanel
                     selectedRow={selectedRow}
                     repeatedJointTasks={canCreateRepeatedJoint ? repeatedJointCreateTasks : []}
@@ -322,7 +329,7 @@ export function JointChainDialog({
                   row={selectedRow}
                   tasks={dispatcherTasks}
                   fallbackCodes={dispatcherTaskCodes}
-                  onRunAction={onRunDispatcherTaskAction}
+                  onRunAction={chainNotice ? undefined : onRunDispatcherTaskAction}
                   highlightedTaskKey={selectedRow.id === record.id ? focusedTaskKey : null}
                 />
               ) : (
@@ -334,7 +341,7 @@ export function JointChainDialog({
                   onOpenReport={onOpenReport}
                   onShowInReport={onOpenBase}
                   onEditRow={onEditRow}
-                  onRunNextAction={onRunNextAction}
+                  onRunNextAction={chainNotice ? undefined : onRunNextAction}
                   onOpenTasks={() => setPictureMode('actions')}
                 />
               )}

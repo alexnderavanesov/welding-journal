@@ -1,5 +1,6 @@
 import type { RepeatedJointTask, WeldRow } from '@/lib/dispatcher-types'
 import type { WeldFieldKey, WeldInput } from '@/lib/weld-fields'
+import type { DuplicateWeldNotice } from '@/server/weld-contracts'
 import type { WelderStampRecord, WelderStampSuspensionRecord } from '@/lib/welder-stamp-types'
 
 export type StampSelectOptionLike = {
@@ -10,6 +11,7 @@ export type UseWeldJournalMutationsOptions = {
   rows: WeldRow[]
   checkStampsOnServer?: boolean
   editingRecord?: WeldRow
+  confirmDuplicateWeld?: (record: WeldInput, notice: DuplicateWeldNotice) => Promise<boolean>
   welderStamps: WelderStampRecord[]
   welderStampSuspensions: WelderStampSuspensionRecord[]
   weldFormStampSelectOptions: Partial<Record<WeldFieldKey, readonly StampSelectOptionLike[]>>

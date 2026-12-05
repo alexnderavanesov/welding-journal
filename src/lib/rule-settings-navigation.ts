@@ -28,16 +28,17 @@ export function getRuleSettingsTarget(addressHash: string) {
   const rule = resolveSystemRuleSettingsHash(hash)
   if (rule) return getSystemRuleTargetId(rule.code)
   const target = hash.replace(/^#/, '')
+  if (target === 'rules-dispatcher-background') return 'rules-tasks'
   if (references.some(reference => reference.targetId === target) ||
       RULE_SETTINGS_TABS.some(tab => `rules-${tab.id}` === target) ||
-      ['rules-accepted-exceptions', 'rules-dispatcher-background', 'rules-dls-requirement'].includes(target)) return target
+      ['rules-accepted-exceptions', 'rules-dls-requirement'].includes(target)) return target
   return undefined
 }
 
 export function getRuleSettingsTab(target: string | null | undefined): RuleSettingsTab | undefined {
   if (!target) return undefined
   if (target === 'rules-accepted-exceptions') return 'exceptions'
-  if (target === 'rules-dispatcher-background' || target === 'rules-dls-requirement') return 'parameters'
+  if (target === 'rules-dls-requirement') return 'parameters'
   return references.find(reference => reference.targetId === target)?.tab
     ?? RULE_SETTINGS_TABS.find(tab => `rules-${tab.id}` === target)?.id
 }

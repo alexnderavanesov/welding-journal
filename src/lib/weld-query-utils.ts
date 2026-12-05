@@ -20,7 +20,6 @@ export const PSTO_WORKFLOW_ROWS_QUERY_KEY = [...PSTO_WORKFLOW_QUERY_KEY, 'rows']
 export const DISPATCHER_TASK_SNAPSHOT_QUERY_KEY = ['dispatcher-task-snapshot'] as const
 export const DISPATCHER_TASK_REFRESH_QUERY_KEY = ['dispatcher-task-refresh'] as const
 export const DISPATCHER_TASK_PAGE_QUERY_KEY = ['dispatcher-task-page'] as const
-export const DISPATCHER_BACKGROUND_STATUS_QUERY_KEY = ['dispatcher-background-status'] as const
 export const STATISTICS_SERVER_QUERY_KEY = ['statistics-server'] as const
 export const GENERATED_DOCUMENT_HISTORY_QUERY_KEY = ['generated-documents'] as const
 export const WELD_COMPLETE_SNAPSHOT_QUERY_KEY = [...WELD_JOINTS_QUERY_KEY, 'complete-snapshot'] as const

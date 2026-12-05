@@ -227,8 +227,8 @@ function DocumentGrid<T extends DocumentRow>(props: DocumentsHistoryGridProps<T>
   const datasourceStarted = useRef(false)
   const requests = useRef(new Map<string, Promise<DocumentHistoryGridResult<T>>>())
   const readBlock = useCallback((request: DocumentHistoryGridRequest) => {
-    const { viewId, selectedDocuments, loadRows } = current.current
-    return loadRows(viewId === 'generated:weldingJournal' && selectedDocuments.length && !request.startRow && !request.groupKeys.length
+    const { selectedDocuments, loadRows } = current.current
+    return loadRows(selectedDocuments.length && !request.startRow && !request.groupKeys.length
       ? { ...request, selectedIds: selectedDocuments.map(doc => doc.id) } : request)
   }, [])
   const fetchRows = useCallback((request: DocumentHistoryGridRequest) => {

@@ -17,14 +17,21 @@ import type { RepeatedJointRenameTask } from '@/lib/dispatcher-types'
 import { normalizeDateLikeForStorage } from '@/lib/date-format'
 import { FIELD_BY_KEY, type WeldFieldKey, type WeldInput } from '@/lib/weld-fields'
 import type { WeldRowVersionTarget } from '@/lib/weld-row-version'
+import type { DuplicateWeldNotice } from '@/server/weld-contracts'
 
 type RowWithId = Pick<WeldRow, 'id'> & Partial<WeldInput> & Pick<Partial<WeldRow>, 'rowVersion'>
 
 export async function createWeldRowOrThrow<T extends WeldInput>(
   record: T,
   errorMessage = 'Не удалось создать запись',
+  confirmDuplicate?: (record: WeldInput, notice: DuplicateWeldNotice) => Promise<boolean>,
 ) {
-  const saved = await createWeldJoint({ data: normalizeDateFieldsForSave(record) })
+  const data = normalizeDateFieldsForSave(record)
+  let saved = await createWeldJoint({ data: confirmDuplicate ? { ...data, duplicateReview: 'check' } : data })
+  while (saved && 'duplicate' in saved) {
+    if (!confirmDuplicate || !await confirmDuplicate(record, saved.duplicate)) return null
+    saved = await createWeldJoint({ data: { ...data, duplicateReview: { token: saved.duplicate.token } } })
+  }
   if (!saved) throw new Error(errorMessage)
   return saved
 }

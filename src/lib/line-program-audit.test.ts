@@ -8,7 +8,7 @@ import { getProgramRemovalHints, projectProgramExcess } from './line-program-exc
 import { buildPercentageLineControlTasks } from './percentage-line-tasks'
 import { previewProgramChanges } from './line-program-workspace'
 import { parseDispatcherTaskIndexPayload, serializeDispatcherTaskIndexPayload } from './dispatcher-task-index-payload'
-import { buildDispatcherTaskCodeIndexRows, buildMergedDispatcherTaskCodes } from './dispatcher-task-row-codes'
+import { buildDispatcherTaskCodeIndexRows, buildDispatcherCodesByRowId } from './dispatcher-task-row-codes'
 import { buildProgramRepairRequirements, buildProgramRepairTasks } from './line-program-repair-requirements'
 import { buildRepeatedJointDraft } from './repeated-joint-draft'
 import { isLineProgramFinished, summarizeLineProgram } from './line-program-overview'
@@ -37,7 +37,7 @@ describe('independent precommit counterexamples from the agreed plan', () => {
     const saved = parseDispatcherTaskIndexPayload(serializeDispatcherTaskIndexPayload(restoredTasks)).tasks
     const indexed = buildDispatcherTaskCodeIndexRows(saved, [root, restored])
     expect(indexed).toEqual([{ rowId: 2, taskKey: 'code:СП-08', code: 'СП-08' }])
-    expect([...buildMergedDispatcherTaskCodes(indexed, []).allByRowId]).toEqual([[2, 'СП-08']])
+    expect([...buildDispatcherCodesByRowId(indexed)]).toEqual([[2, 'СП-08']])
     expect(buildProgramRepairTasks([root, { ...restored, hasUzk: 'да' }], new Set())).toEqual([])
   })
 

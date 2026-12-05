@@ -42,17 +42,13 @@ test('отказ при возврате из редактора сохраня�
   await isometry.fill('Несохранённая локальная правка')
   await expect.poll(() => new URL(page.url()).searchParams.get('editor')).toMatch(/^\d+$/)
   const original = page.url()
-  const denied = page.waitForEvent('dialog').then(async dialog => {
-    expect(dialog.type()).toBe('confirm')
-    await dialog.dismiss()
-  })
   await page.evaluate(() => history.back())
-  await denied
+  await page.getByRole('button', { name: 'Остаться', exact: true }).click()
   await expect(isometry).toHaveValue('Несохранённая локальная правка')
   await expect(page).toHaveURL(original)
-  const accepted = page.waitForEvent('dialog').then(dialog => dialog.accept())
   await page.evaluate(() => history.back())
-  await accepted
+  await expect(page.getByRole('button', { name: 'Закрыть без сохранения', exact: true })).toBeFocused()
+  await page.keyboard.press('Enter')
   await expect(editor).toHaveCount(0)
 })
 

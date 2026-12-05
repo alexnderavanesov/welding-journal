@@ -45,8 +45,8 @@ test('staging arrays round-trip all values, duplicates and batch boundaries in P
     import('../../src/db'), import('../../src/server/dispatcher-task-index-staging'),
   ])
   await requireDb().transaction(async tx => {
-    await staging.createDispatcherTaskIndexStage(tx, 'active')
-    const writer = staging.createDispatcherTaskIndexStageWriter(tx, 'active')
+    await staging.createDispatcherTaskIndexStage(tx)
+    const writer = staging.createDispatcherTaskIndexStageWriter(tx)
     const rows = Array.from({ length: staging.DISPATCHER_TASK_INDEX_STAGE_BATCH_SIZE + 3 }, (_, i) => ({
       rowId: i + 1, taskKey: `"\\{,}\nNULL русский ${i}`, code: i % 2 ? 'ДЗ-01' : '',
     }))
@@ -54,7 +54,7 @@ test('staging arrays round-trip all values, duplicates and batch boundaries in P
     await writer.append([rows[0]])
     await writer.flush()
     const actual = await tx.execute(sql`select weld_joint_id as "rowId", task_key as "taskKey", code
-      from ${staging.getDispatcherTaskIndexStageTable('active')} order by weld_joint_id, task_key, code`)
+      from ${staging.getDispatcherTaskIndexStageTable()} order by weld_joint_id, task_key, code`)
     expect(actual.rows).toEqual([rows[0], ...rows])
     expect(writer.getMetrics()).toMatchObject({ insertRequestCount: 2, insertedRowCount: rows.length + 1, pendingRowCount: 0 })
   })

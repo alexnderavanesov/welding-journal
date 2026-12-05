@@ -48,14 +48,13 @@ import {
 } from '@/server/generated-document-number-sequence'
 import {
   assertExpectedInteractiveWeldVersions,
-  lockInteractiveWeldRows,
 } from '@/server/weld-row-version'
 import { buildNumberArrayMatch } from '@/server/weld-request-utils'
 import { WELD_ROW_VERSION_SELECT } from './weld-server-shared'
 import { DOCUMENT_VERSION_SELECT } from './document-version'
-import { DOCUMENT_HISTORY_GRID_BLOCK_LIMIT, type DocumentHistoryGridRequest, type DocumentHistoryGridResult } from '@/lib/document-history-grid'
+import { DOCUMENT_HISTORY_GRID_BLOCK_LIMIT, isDocumentHistoryId, type DocumentHistoryGridRequest, type DocumentHistoryGridResult } from '@/lib/document-history-grid'
 import { generatedDocumentGridValue } from '@/lib/document-history-values'
-import { buildDocumentHistoryGridSql, documentHistoryTextSort, normalizeDocumentHistoryGridRequest, normalizeDocumentHistoryGridResult, withDocumentHistoryGridSearch } from './document-history-grid'
+import { buildDocumentHistoryGridSql, documentHistoryTextSort, normalizeDocumentHistoryGridRequest, normalizeDocumentHistoryGridResult, withDocumentHistoryGridSearch, withDocumentSelectionAvailability } from './document-history-grid'
 
 export type { GeneratedDocumentType } from '@/lib/generated-document-types'
 
@@ -253,20 +252,11 @@ export async function loadRemoteGeneratedDocumentHistoryGrid(
   const db = requireDb()
   const otherSettings = await loadGeneratedDocumentOtherSettings(db)
   const query = buildGeneratedDocumentHistoryGridSql(data, otherSettings)
-  // Reconcile restored checkboxes against the registry in the same snapshot as its root block.
-  // Search, grouping and focused-document links can hide an otherwise available journal.
-  const checkSelection = data.types.length === 1 && data.type === 'weldingJournal' && data.selectedIds?.length
-    && !data.startRow && !data.groupKeys.length && !data.selectionOnly && !data.idsOnly && !data.countRoutes && !data.cells
-  const result = await db.execute(checkSelection ? sql`select page.*, array(
-    select selected.id from unnest(${sql.param(data.selectedIds)}::int[]) selected(id)
-    where not exists (select 1 from generated_documents d where d.id = selected.id and d.type = 'weldingJournal'
-      and ((d.journal_line is not null and d.row_count > 0) or (d.journal_project is null and ${beforeLineJournalPublication})))
-    ) as "unavailableSelectedIds" from (${query}) page` : query)
-  const row = result.rows[0]
-  const grid = normalizeDocumentHistoryGridResult(row, data, 'generated', toRemoteGeneratedDocumentHistoryRow,
+  const visible = data.types.includes('weldingJournal') ? sql`(d.type <> 'weldingJournal' or (d.journal_line is not null and d.row_count > 0)
+    or (d.journal_project is null and ${beforeLineJournalPublication}))` : undefined
+  const result = await db.execute(withDocumentSelectionAvailability(query, data, data.types, 'generated', visible))
+  return normalizeDocumentHistoryGridResult(result.rows[0], data, 'generated', toRemoteGeneratedDocumentHistoryRow,
     (key, row) => generatedDocumentGridValue(key, row, isLayeredControlDocumentType(row.type)))
-  return checkSelection && Array.isArray(row?.unavailableSelectedIds) && row.unavailableSelectedIds.length
-    ? { ...grid, unavailableSelectedIds: row.unavailableSelectedIds as number[] } : grid
 }
 
 function buildGeneratedDocumentHistoryGridSql(data: ReturnType<typeof normalizeGeneratedDocumentHistoryGridRequest>, otherSettings: OtherSettings, output = false) {
@@ -981,69 +971,69 @@ export const loadRemoteGeneratedDocumentRows = createServerOnlyFn(async (id: num
   }, { isolationLevel: 'repeatable read', accessMode: 'read only' })
 })
 
-export const deleteRemoteGeneratedDocument = createServerFn({ method: 'POST' })
-  .validator((data: { id: number; expectedUpdatedAt: string }) => ({
-    id: requirePositiveId(data?.id, 'документа'),
-    expectedUpdatedAt: normalizeGeneratedDocumentTimestamp(data?.expectedUpdatedAt),
-  }))
+type DocumentDeletionTarget = { id: number; expectedUpdatedAt: string }
+
+export const previewGeneratedDocumentDeletion = createServerFn({ method: 'POST' })
+  .validator((data: { type: GeneratedDocumentType; ids: number[] }) => {
+    if (!isManualGeneratedDocumentType(data?.type)) throw new Error('Неизвестный тип документа.')
+    assertManualGeneration(data.type)
+    if (!Array.isArray(data.ids) || !data.ids.length || data.ids.some(id => !isDocumentHistoryId(id, 'generated'))) {
+      throw new Error('Некорректный выбор документов.')
+    }
+    return { type: data.type, ids: [...new Set(data.ids)] }
+  })
   .handler(async ({ data }) => {
     await assertSecurityScope('delete')
-    const db = requireDb()
-    const [documentReference] = await db
-      .select({ type: generatedDocuments.type })
-      .from(generatedDocuments)
-      .where(and(
-        eq(generatedDocuments.id, data.id),
-        inArray(generatedDocuments.type, [...MANUAL_GENERATED_DOCUMENT_TYPES]),
-      ))
-      .limit(1)
-    if (!documentReference) throw new Error('Документ больше не существует. Обновите историю документов.')
-    assertManualGeneration(documentReference.type)
-    await db.transaction(async (tx) => {
-      const type = requireGeneratedDocumentType(documentReference.type)
+    const rows = await requireDb().select({
+      id: generatedDocuments.id, title: generatedDocuments.title, updatedAt: generatedDocuments.updatedAt,
+    }).from(generatedDocuments).where(and(eq(generatedDocuments.type, data.type), buildNumberArrayMatch(generatedDocuments.id, data.ids)))
+    return rows.map(({ id, title, updatedAt }) => ({ id, title, updatedAt: updatedAt.toISOString() }))
+  })
+
+export const deleteRemoteGeneratedDocument = createServerFn({ method: 'POST' })
+  .validator((data: DocumentDeletionTarget | { targets: DocumentDeletionTarget[] }) => {
+    const targets = data && 'targets' in data ? data.targets : [data]
+    if (!Array.isArray(targets) || !targets.length) throw new Error('Для удаления не выбраны документы.')
+    const normalized = targets.map(target => {
+      if (!isDocumentHistoryId(target?.id, 'generated')) throw new Error('Некорректный ID документа.')
+      return { id: target.id, expectedUpdatedAt: normalizeGeneratedDocumentTimestamp(target.expectedUpdatedAt) }
+    })
+    if (new Set(normalized.map(target => target.id)).size !== normalized.length) throw new Error('Документ выбран дважды.')
+    return normalized
+  })
+  .handler(async ({ data }) => {
+    await assertSecurityScope('delete')
+    const expected = new Map(data.map(({ id, expectedUpdatedAt }) => [id, expectedUpdatedAt]))
+    const ids = [...expected.keys()]
+    const documentScope = and(buildNumberArrayMatch(generatedDocuments.id, ids),
+      inArray(generatedDocuments.type, [...MANUAL_GENERATED_DOCUMENT_TYPES]))
+    const missing = 'Документ больше не существует. Обновите историю документов.'
+    await requireDb().transaction(async tx => {
+      const references = await tx.select({ type: generatedDocuments.type }).from(generatedDocuments).where(documentScope)
+      if (references.length !== ids.length) throw new Error(missing)
+      const type = requireGeneratedDocumentType(references[0].type)
+      assertManualGeneration(type)
+      if (references.some(row => row.type !== type)) throw new Error('Выберите документы одного типа.')
       await lockGeneratedDocumentNumberCounter(tx, type)
-      const assignedBeforeLock = await tx
-        .select({ weldJointId: generatedDocumentWeldJoints.weldJointId })
-        .from(generatedDocumentWeldJoints)
-        .where(eq(generatedDocumentWeldJoints.documentId, data.id))
-      await lockInteractiveWeldRows(
-        tx,
-        assignedBeforeLock.map((row) => row.weldJointId),
-      )
-      const [currentDocument] = await tx
-        .select({ updatedAt: generatedDocuments.updatedAt })
-        .from(generatedDocuments)
-        .where(and(
-          eq(generatedDocuments.id, data.id),
-          eq(generatedDocuments.type, type),
-        ))
-        .for('update')
-        .limit(1)
-      if (!currentDocument) throw new Error('Документ больше не существует. Обновите историю документов.')
-      if (
-        !data.expectedUpdatedAt ||
-        currentDocument.updatedAt.toISOString() !== data.expectedUpdatedAt
-      ) {
-        throw new Error(
-          'Документ уже изменен другим пользователем или в другом окне. Ничего не удалено. Обновите историю документов.',
-        )
+
+      const assignmentScope = buildNumberArrayMatch(generatedDocumentWeldJoints.documentId, ids)
+      const loadAssignedRows = () => tx.selectDistinct({ id: generatedDocumentWeldJoints.weldJointId })
+        .from(generatedDocumentWeldJoints).where(assignmentScope)
+      const assigned = await loadAssignedRows()
+      if (assigned.length) {
+        await tx.select({ id: weldJoints.id }).from(weldJoints)
+          .where(buildNumberArrayMatch(weldJoints.id, assigned.map(row => row.id))).orderBy(asc(weldJoints.id)).for('update')
       }
-      const assignedRows = await tx
-        .select({ weldJointId: generatedDocumentWeldJoints.weldJointId })
-        .from(generatedDocumentWeldJoints)
-        .where(eq(generatedDocumentWeldJoints.documentId, data.id))
-      const [deleted] = await tx
-        .delete(generatedDocuments)
-        .where(
-          and(
-            eq(generatedDocuments.id, data.id),
-            inArray(generatedDocuments.type, [...MANUAL_GENERATED_DOCUMENT_TYPES]),
-          ),
-        )
-        .returning({ id: generatedDocuments.id })
-      if (deleted) {
-        await touchWeldingProfile(tx, assignedRows.map((row) => row.weldJointId))
+      const currentScope = and(buildNumberArrayMatch(generatedDocuments.id, ids), eq(generatedDocuments.type, type))
+      const documents = await tx.select({ id: generatedDocuments.id, updatedAt: generatedDocuments.updatedAt })
+        .from(generatedDocuments).where(currentScope).orderBy(asc(generatedDocuments.id)).for('update')
+      if (documents.length !== ids.length) throw new Error(missing)
+      if (documents.some(row => row.updatedAt.toISOString() !== expected.get(row.id))) {
+        throw new Error('Документ уже изменен другим пользователем или в другом окне. Ничего не удалено. Обновите историю документов.')
       }
+      const remainingAssignments = await loadAssignedRows()
+      await tx.delete(generatedDocuments).where(currentScope)
+      await touchWeldingProfile(tx, remainingAssignments.map(row => row.id))
     })
     return { ok: true }
   })

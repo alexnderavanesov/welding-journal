@@ -18,17 +18,6 @@ describe('app setting concurrency', () => {
     expect(guard).toBeGreaterThan(source.indexOf("await lockWeldValidationSettings(tx, 'exclusive')"))
     expect(guard).toBeLessThan(source.indexOf('.insert(appSettings)'))
   })
-  it('takes the background refresh lock before invalidating and pruning dispatcher settings', () => {
-    const source = readFileSync(resolve(process.cwd(), 'src/server/app-settings.ts'), 'utf8')
-    const lockIndex = source.indexOf('pg_advisory_xact_lock(${DISPATCHER_BACKGROUND_INDEX_LOCK_ID})')
-    const dirtyIndex = source.indexOf('await markDispatcherTaskIndexDirty(tx)')
-    const pruneIndex = source.indexOf('await pruneEnabledDispatcherBackgroundTasks(')
-
-    expect(lockIndex).toBeGreaterThanOrEqual(0)
-    expect(dirtyIndex).toBeGreaterThan(lockIndex)
-    expect(pruneIndex).toBeGreaterThan(dirtyIndex)
-  })
-
   it('accepts the revision that was loaded by the editor', () => {
     expect(() => assertAppSettingVersion('current', 'current')).not.toThrow()
     expect(() => assertAppSettingVersion(null, null)).not.toThrow()

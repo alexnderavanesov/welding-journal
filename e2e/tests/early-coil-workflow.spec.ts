@@ -5,6 +5,9 @@ import { expect, test, type Page } from '@playwright/test'
 
 import { withE2eDatabase } from '../database'
 import { withLineProgramFixture } from '../line-program-fixtures'
+import { asE2eOwner } from '../with-owner-access'
+import { massFillWeldJoints, replaceWeldJoints } from '@/server/weld-import'
+import { updateWeldJoint } from '@/server/weld-mutations'
 
 const PROJECT = 'E2E досрочная катушка'
 const LINE = 'E2E-COIL-L1'
@@ -63,6 +66,7 @@ test.afterEach(async () => {
       )
     `, [MOVE_PROJECT])
     await client.query('delete from weld_joints where project_title = $1', [MOVE_PROJECT])
+    await client.query('delete from generated_documents where title = $1', [MOVE_PROJECT])
     await client.query('delete from weld_joints where project_title = $1', [UNOFFICIALITY_PROJECT])
     await client.query('delete from generated_documents where title = $1', [CHAIN_REBUILD_DOCUMENT_TITLE])
     await client.query('delete from weld_joints where project_title = $1', [CHAIN_REBUILD_PROJECT])
@@ -497,6 +501,21 @@ test('moves an accepted coil chain through its base and preserves each row workf
     MOVE_SOURCE_JOINT,
     ...MOVE_COIL_JOINTS,
   ])
+  const documentId = await withLineProgramFixture(async db => {
+    const doc = await db.query("insert into generated_documents(type,title,file_name,mime_type,row_count) values('weldingJournal',$1,'journal.xlsx','application/octet-stream',3) returning id", [MOVE_PROJECT])
+    const id = Number(doc.rows[0].id)
+    await db.query('insert into generated_document_weld_joints(document_id,weld_joint_id) select $1,unnest($2::int[])', [id, [...movedIds.values()]])
+    return id
+  })
+  const childId = movedIds.get(MOVE_COIL_JOINTS[0])!
+  const target = await withE2eDatabase(async db => (await db.query<{ id: number; version: string }>(
+    'select id,xmin::text as version from weld_joints where id=$1', [childId],
+  )).rows[0])
+  const separateMove = { records: [{ id: childId, line: MOVE_TARGET_LINE }], expectedVersions: [target] }
+  await expect(asE2eOwner(massFillWeldJoints, 'welding.import')({ data: separateMove })).rejects.toThrow(/недоступно|базов/)
+  await expect(asE2eOwner(replaceWeldJoints, 'welding.import')({ data: { ...separateMove, deleteIds: [] } })).rejects.toThrow(/базов/)
+  const note = 'Проверили маркировку катушки'
+  await asE2eOwner(updateWeldJoint, 'welding.edit')({ data: { id: childId, expectedVersion: target.version, weldingJournalNote: note } })
 
   await page.goto('/journal')
   await editJournalJoint(page, movedIds.get(MOVE_COIL_JOINTS[0]))
@@ -504,13 +523,8 @@ test('moves an accepted coil chain through its base and preserves each row workf
   await changeEditorLine(editor, MOVE_TARGET_LINE)
   await expect(editor.getByText(/входит в цепочку S981.*через базовый стык S981/i).first()).toBeVisible()
   await expect(editor.getByRole('button', { name: 'Сохранить', exact: true })).toBeDisabled()
-  const discard = page.waitForEvent('dialog').then(async dialog => {
-    expect(dialog.type()).toBe('confirm')
-    expect(dialog.message()).toBe('Закрыть карточку и потерять несохранённые изменения?')
-    await dialog.accept()
-  })
   await editor.getByRole('button', { name: 'Отмена', exact: true }).click()
-  await discard
+  await page.getByRole('button', { name: 'Закрыть без сохранения', exact: true }).click()
   await expect(editor).toBeHidden()
   await expect(page).toHaveURL(url => url.pathname === '/journal' && !url.searchParams.has('editor'))
 
@@ -521,6 +535,13 @@ test('moves an accepted coil chain through its base and preserves each row workf
   const moveDialog = page.getByRole('dialog').filter({
     has: page.getByRole('heading', { name: `Перенос цепочки ${MOVE_SOURCE_JOINT}` }),
   })
+  await expect(moveDialog).toBeVisible()
+  const beforeMove = await loadChainLineMoveState()
+  await moveDialog.getByRole('button', { name: 'Вернуться к форме', exact: true }).click()
+  await expect(moveDialog).toBeHidden()
+  await expect(editor.getByRole('button', { name: 'Сохранить', exact: true })).toBeDisabled()
+  expect(await loadChainLineMoveState()).toEqual(beforeMove)
+  await editor.getByRole('button', { name: 'Проверить перенос', exact: true }).click()
   await expect(moveDialog).toBeVisible()
   await moveDialog.screenshot({ path: info.outputPath('preserve-stages-line-move.png') })
   await page.setViewportSize({ width: 430, height: 900 })
@@ -543,6 +564,12 @@ test('moves an accepted coil chain through its base and preserves each row workf
   await saveChainMove.click()
   await expect(editor).toBeHidden()
   await expect(page.getByRole('status').filter({ hasText: 'Цепочка стыка перенесена' })).toContainText('Цепочка стыка перенесена · записей: 3')
+  expect(await loadJointIds(MOVE_PROJECT, MOVE_TARGET_LINE, [...movedIds.keys()])).toEqual(movedIds)
+  const linkedIds = await withE2eDatabase(async db => (await db.query(
+    'select weld_joint_id from generated_document_weld_joints where document_id=$1 order by weld_joint_id', [documentId],
+  )).rows.map(row => row.weld_joint_id))
+  expect(linkedIds).toEqual([...movedIds.values()].sort((a, b) => a - b))
+  expect(await withE2eDatabase(async db => (await db.query('select welding_journal_note from weld_joints where id=$1', [childId])).rows[0].welding_journal_note)).toBe(note)
 
   await expect.poll(loadChainLineMoveState).toEqual({
     acceptedDecisionContextHasTargetLine: true,

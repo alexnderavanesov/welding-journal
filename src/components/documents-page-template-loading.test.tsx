@@ -26,7 +26,7 @@ vi.mock('@/lib/security-context', () => ({
 vi.mock('@/lib/confirm-action-context', () => ({ useConfirmAction: () => async () => false }))
 vi.mock('@/lib/generated-document-storage', () => ({
   saveGeneratedSelection: saveDocuments,
-  deleteGeneratedDocument: vi.fn(), downloadGeneratedDocument: vi.fn(), downloadGeneratedDocumentArchive: vi.fn(),
+  deleteGeneratedDocuments: vi.fn(), downloadGeneratedDocument: vi.fn(), downloadGeneratedDocumentArchive: vi.fn(),
   loadGeneratedDocumentHistoryGrid: vi.fn(), loadGeneratedDocumentHistoryFilterOptions: vi.fn(), loadGeneratedDocumentRows: vi.fn(),
 }))
 vi.mock('@/lib/system-document-storage', () => ({

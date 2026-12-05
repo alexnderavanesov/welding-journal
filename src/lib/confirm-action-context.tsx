@@ -12,6 +12,7 @@ export type ConfirmActionOptions = {
   warning?: ReactNode
   confirmLabel?: string
   cancelLabel?: string
+  focusConfirm?: boolean
   tone?: ConfirmActionDialogTone
 }
 
@@ -57,6 +58,7 @@ export function ConfirmActionProvider({ children }: { children: ReactNode }) {
           warning={pendingAction.warning}
           confirmLabel={pendingAction.confirmLabel}
           cancelLabel={pendingAction.cancelLabel}
+          focusConfirm={pendingAction.focusConfirm}
           tone={pendingAction.tone}
           onClose={() => closePendingAction(false)}
           onConfirm={() => closePendingAction(true)}

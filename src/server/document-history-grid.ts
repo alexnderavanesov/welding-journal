@@ -2,6 +2,7 @@ import { PublicRequestError } from '@/lib/public-request-error'
 import { sql, type SQL } from 'drizzle-orm'
 import {
   DOCUMENT_HISTORY_GRID_BLOCK_LIMIT,
+  isDocumentHistoryId,
   type DocumentHistoryGridRequest,
   type DocumentHistoryGridResult,
   type DocumentHistoryGroupRow,
@@ -34,7 +35,7 @@ export function normalizeDocumentHistoryGridRequest(
   }
   const normalizedGroupKeys = groupKeys.map(key => JSON.stringify(parseGroupKey(key)))
   const selectedIds = value?.selectedIds
-  if (selectedIds !== undefined && (!Array.isArray(selectedIds) || selectedIds.some(id => !isDocumentId(id, idKind)))) {
+  if (selectedIds !== undefined && (!Array.isArray(selectedIds) || selectedIds.some(id => !isDocumentHistoryId(id, idKind)))) {
     throw new PublicRequestError('Некорректный выбор документов.')
   }
   if (value?.selectionOnly !== undefined && typeof value.selectionOnly !== 'boolean') throw new PublicRequestError('Некорректный режим восстановления выбора.')
@@ -62,10 +63,17 @@ export function normalizeDocumentHistoryGridRequest(
   }
 }
 
-function isDocumentId(value: unknown, kind: 'generated' | 'system') {
-  if (kind === 'generated') return typeof value === 'number' && Number.isSafeInteger(value) && value > 0 && value <= 2_147_483_647
-  if (typeof value !== 'string' || !/^system-document:[1-9]\d*$/.test(value)) return false
-  return Number(value.slice('system-document:'.length)) <= 2_147_483_647
+/** Reconcile with the root block's snapshot, including selected documents hidden by current view filters. */
+export function withDocumentSelectionAvailability(query: SQL, request: DocumentHistoryGridRequest,
+  storageTypes: readonly string[], kind: 'generated' | 'system', visible?: SQL) {
+  if (!request.selectedIds?.length || request.startRow || request.groupKeys.length || request.selectionOnly ||
+      request.idsOnly || request.countRoutes || request.cells) return query
+  const ids = kind === 'generated' ? request.selectedIds : request.selectedIds.map(id => Number(String(id).slice('system-document:'.length)))
+  return sql`select page.*, array(
+    select selected.id from unnest(${sql.param(ids)}::int[]) selected(id)
+    where not exists (select 1 from generated_documents d where d.id = selected.id
+      and d.type = any(${sql.param(storageTypes)}::text[]) ${visible ? sql`and ${visible}` : sql``})
+    ) as "unavailableSelectedIds" from (${query}) page`
 }
 
 function parseGroupKey(value: unknown): GroupKey {
@@ -266,11 +274,13 @@ export function normalizeDocumentHistoryGridResult<T>(
     } satisfies DocumentHistoryGroupRow
   })
   const matched = new Set((Array.isArray(value.matchingSelectedIds) ? value.matchingSelectedIds : []).map(Number))
+  const unavailable = Array.isArray(value.unavailableSelectedIds) ? value.unavailableSelectedIds : []
   return {
     rows: request.cells && !request.cells.summary ? [] : rows,
     ...(request.cells && !request.cells.summary && displayValue ? { cells: groupColumn ? [] : rows.map(row => request.cells!.columns.map(key => displayValue(key, row as T))) } : {}),
     rowCount: Math.max(0, Number(value.rowCount) || 0), total: Math.max(0, Number(value.total) || 0), revision,
     selectedCount: Math.max(0, Number(value.selectedCount) || 0),
+    ...(unavailable.length ? { unavailableSelectedIds: unavailable.map(id => idKind === 'system' ? `system-document:${id}` : Number(id)) } : {}),
     ...(request.countRoutes ? { counts: Object.fromEntries(request.countRoutes.map(route => {
       const rawKey = JSON.stringify(route.map(key => JSON.parse(key)))
       const entry = Object.entries(isRecord(value.counts) ? value.counts : {}).find(([key]) => JSON.stringify(JSON.parse(key)) === rawKey)

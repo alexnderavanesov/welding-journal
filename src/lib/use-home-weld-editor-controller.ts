@@ -17,7 +17,7 @@ import { getPstoWeldLineMovePreview } from '@/server/weld-line-operations'
 
 export type PstoLineMoveDraftState = {
   rowId: number
-  targetIdentity: PstoWeldLineMovePreview['targetIdentity']
+  targetIdentity: PstoWeldLineMovePreview['targetIdentity'] & { targetJoint?: string }
   targetIdentityKey: string
 } & (
   | { status: 'checking' | 'clear' }
@@ -62,13 +62,14 @@ export function useHomeWeldEditorController() {
     projectTitle?: unknown
     subtitleCode?: unknown
     line?: unknown
+    targetJoint?: string
   }, force = false) => {
     if (!editingRowId) {
       resetPstoLineMoveDraftState()
       return
     }
 
-    const targetIdentity = normalizePstoLineIdentity(identity)
+    const targetIdentity = { ...normalizePstoLineIdentity(identity), targetJoint: identity.targetJoint }
     const targetIdentityKey = getPstoLineIdentityKey(targetIdentity)
     const hasCompleteIdentity = Boolean(
       targetIdentity.projectTitle && targetIdentity.subtitleCode && targetIdentity.line,
@@ -79,7 +80,8 @@ export function useHomeWeldEditorController() {
     }
 
     const current = pstoLineMoveDraftStateRef.current
-    if (!force && current?.rowId === editingRowId && current.targetIdentityKey === targetIdentityKey) return
+    if (!force && current?.rowId === editingRowId && current.targetIdentityKey === targetIdentityKey &&
+      current.targetIdentity.targetJoint === targetIdentity.targetJoint) return
 
     const requestId = pstoLineMovePreviewRequestIdRef.current + 1
     pstoLineMovePreviewRequestIdRef.current = requestId
@@ -93,6 +95,7 @@ export function useHomeWeldEditorController() {
     void getPstoWeldLineMovePreview({ data: {
       rowId: editingRowId,
       targetIdentity,
+      targetJoint: targetIdentity.targetJoint,
     } }).then((preview) => {
       if (pstoLineMovePreviewRequestIdRef.current !== requestId) return
       if (!preview) {
@@ -138,7 +141,9 @@ export function useHomeWeldEditorController() {
     if (targetIdentityKey === editingSourceLineIdentityKey) return null
 
     const state = pstoLineMoveDraftState
-    if (state?.rowId !== editingRowId || state.targetIdentityKey !== targetIdentityKey || state.status === 'checking') {
+    const targetJoint = draft.joint !== undefined && draft.joint !== editing?.record.joint ? String(draft.joint ?? '') : undefined
+    if (state?.rowId !== editingRowId || state.targetIdentityKey !== targetIdentityKey ||
+      state.targetIdentity.targetJoint !== targetJoint || state.status === 'checking') {
       return 'Проверяем перенос стыка между линиями. Дождитесь завершения проверки.'
     }
     if (state.status === 'error') return `Не удалось проверить перенос стыка: ${state.error}`
@@ -146,7 +151,7 @@ export function useHomeWeldEditorController() {
       return 'Перед сохранением подтвердите перенос линии и проверьте выбор этапа НК для каждого стыка.'
     }
     return null
-  }, [editingRowId, editingSourceLineIdentityKey, pstoLineMoveDraftState])
+  }, [editing?.record.joint, editingRowId, editingSourceLineIdentityKey, pstoLineMoveDraftState])
 
   const openPstoLineMoveDraftDecision = useCallback(() => {
     const current = pstoLineMoveDraftStateRef.current

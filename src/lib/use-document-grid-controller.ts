@@ -2,7 +2,7 @@ import { userSessionStorage } from '@/lib/user-storage'
 import { useCallback, useEffect, useRef, useState } from 'react'
 import { useQuery, useQueryClient } from '@tanstack/react-query'
 import { GENERATED_DOCUMENT_HISTORY_QUERY_KEY } from '@/lib/weld-query-utils'
-import { isDocumentHistoryGroupRow, type DocumentHistoryGridRequest, type DocumentHistoryGridResult } from '@/lib/document-history-grid'
+import { isDocumentHistoryGroupRow, isDocumentHistoryId, type DocumentHistoryGridRequest, type DocumentHistoryGridResult } from '@/lib/document-history-grid'
 
 const STORAGE_PREFIX = 'welding-journal:documents:session:v1:'
 const EMPTY_REQUEST: DocumentHistoryGridRequest = { startRow: 0, endRow: 100, rowGroupCols: [], groupKeys: [], sortModel: [] }
@@ -15,11 +15,9 @@ function readSelection(viewId: string): Array<string | number> {
     if (!value || typeof value !== 'object' || !('selectedDocumentIds' in value) || !Array.isArray(value.selectedDocumentIds)) return []
     if (viewId.startsWith('generated:')) {
       const ids = value.selectedDocumentIds.map(id => typeof id === 'string' && /^[1-9]\d*$/.test(id) ? Number(id) : id)
-      return [...new Set(ids.filter((id): id is number => typeof id === 'number' && Number.isSafeInteger(id) && id > 0 && id <= 2_147_483_647))]
+      return [...new Set(ids.filter(id => isDocumentHistoryId(id, 'generated')))]
     }
-    return [...new Set(value.selectedDocumentIds.filter((id): id is string | number =>
-      typeof id === 'string' ? id.length > 0 && id.length <= 500 : typeof id === 'number' && Number.isSafeInteger(id) && id > 0,
-    ))]
+    return [...new Set(value.selectedDocumentIds.filter(id => isDocumentHistoryId(id, 'system')))]
   } catch { return [] }
 }
 
@@ -56,19 +54,17 @@ export function useDocumentGridController<T extends { id: string | number }>(
     } catch { /* Selection remains usable when storage is unavailable. */ }
   }, [viewId])
 
-  const resolveDocuments = useCallback(async (selection: readonly { id: string | number }[] = selectionRef.current): Promise<T[] | null> => {
-    const generation = ++editRevision.current, load = loadRef.current
-    const ids = [...new Set(selection.map(row => row.id))], rows: T[] = []
+  const resolveSelection = useCallback(async <R extends { id: string | number }>(
+    read: (ids: Array<string | number>, active: () => boolean) => Promise<R[]>,
+    selection: readonly { id: string | number }[] = selectionRef.current,
+  ): Promise<R[] | null> => {
+    const generation = ++editRevision.current
+    const ids = [...new Set(selection.map(row => row.id))]
     const active = () => mounted.current && editRevision.current === generation
     setSelectionPending(true); setSelectionError(null)
-    let snapshot: string | undefined
     try {
-      for (let start = 0; start < ids.length; start += SELECTION_HYDRATION_BATCH_SIZE) {
-        const result = await load({ ...EMPTY_REQUEST, selectedIds: ids.slice(start, start + SELECTION_HYDRATION_BATCH_SIZE), selectionOnly: true, revision: snapshot })
-        if (!active()) return null
-        snapshot = result.revision
-        rows.push(...result.rows.filter((row): row is T => !isDocumentHistoryGroupRow(row)))
-      }
+      const rows = await read(ids, active)
+      if (!active()) return null
       const byId = new Map(rows.map(row => [row.id, row]))
       if (rows.length !== ids.length || byId.size !== ids.length || ids.some(id => !byId.has(id))) {
         throw new Error('Часть выбранных документов больше недоступна. Обновите выбор перед действием.')
@@ -80,8 +76,26 @@ export function useDocumentGridController<T extends { id: string | number }>(
     } finally { if (active()) setSelectionPending(false) }
   }, [])
 
+  const resolveDocuments = useCallback((selection?: readonly { id: string | number }[]) => {
+    const load = loadRef.current
+    return resolveSelection(async (ids, active) => {
+      const rows: T[] = []
+      let snapshot: string | undefined
+      for (let start = 0; start < ids.length && active(); start += SELECTION_HYDRATION_BATCH_SIZE) {
+        const result = await load({ ...EMPTY_REQUEST, selectedIds: ids.slice(start, start + SELECTION_HYDRATION_BATCH_SIZE), selectionOnly: true, revision: snapshot })
+        snapshot = result.revision
+        rows.push(...result.rows.filter((row): row is T => !isDocumentHistoryGroupRow(row)))
+      }
+      return rows
+    }, selection)
+  }, [resolveSelection])
+
   return {
-    selectedDocuments, setSelectedDocuments, resolveDocuments, selectionError, selectionPending,
+    selectedDocuments, setSelectedDocuments, resolveDocuments, resolveSelection, selectionError, selectionPending,
+    removeFromSelection: (ids: ReadonlySet<string | number>) => {
+      const remaining = selectionRef.current.filter(row => !ids.has(row.id))
+      if (remaining.length !== selectionRef.current.length) setSelectedDocuments(remaining)
+    },
     sourceRevision: revision.data,
     refresh: () => { void client.invalidateQueries({ queryKey }) },
   }

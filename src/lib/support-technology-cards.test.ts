@@ -6,7 +6,7 @@ import { createTechnologyCardAssignmentClassifier } from './technology-card-assi
 import { createTechnologyCardReview } from './technology-card-review'
 import { buildTechnologyCardTasks } from './technology-card-tasks'
 import { buildVisibleDispatcherTasks } from './dispatcher-task-builder'
-import { buildDispatcherTaskCodeIndexRows, buildMergedDispatcherTaskCodes } from './dispatcher-task-row-codes'
+import { buildDispatcherTaskCodeIndexRows, buildDispatcherCodesByRowId } from './dispatcher-task-row-codes'
 import { parseDispatcherTaskIndexPayload, serializeDispatcherTaskIndexPayload } from './dispatcher-task-index-payload'
 import { DEFAULT_DISPATCHER_REMINDER_SETTINGS, DEFAULT_DISPATCHER_SETTINGS, getDispatcherTaskCode } from './dispatcher-settings'
 import type { TechnologyCardRecord, TechnologyCardWeld } from './technology-card-types'
@@ -98,7 +98,7 @@ describe('Т-05 full support technology-card process', () => {
     const saved = parseDispatcherTaskIndexPayload(serializeDispatcherTaskIndexPayload(tasks)).tasks
     const indices = buildDispatcherTaskCodeIndexRows(saved, [stored])
     expect(indices).toEqual([{ rowId: 10, code: 'ДЗ-06', taskKey: 'code:ДЗ-06' }])
-    expect(buildMergedDispatcherTaskCodes(indices, []).allByRowId.get(stored.id)).toBe('ДЗ-06')
+    expect(buildDispatcherCodesByRowId(indices).get(stored.id)).toBe('ДЗ-06')
     const base = { acceptedDispatcherWarningKeys: new Set<string>(), dismissedRepeatedJointTaskKeys: new Set<string>(),
       dispatcherReminderSettings: DEFAULT_DISPATCHER_REMINDER_SETTINGS, rows: [stored], welderStamps: [], welderStampSuspensions: [], technologyCardReview: review }
     for (const enabled of [true, false, true]) {

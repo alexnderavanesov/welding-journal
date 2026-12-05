@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
 import { useWorkspaceQueryValue, useWorkspaceUpdate, useWorkspaceNavigationGuard } from './workspace-navigation'
-import { useConfirmAction } from './confirm-action-context'
+import { useConfirmAction, type ConfirmActionOptions } from './confirm-action-context'
 import { useSearchHistory } from './use-search-history'
 
 export function useWorkspaceText(key: string, path?: string) {
@@ -22,7 +22,10 @@ export const discardWorkspaceDraftPrompt = {
 } as const
 
 /** Browser navigation and in-form close buttons share the same draft boundary. */
-export function useWorkspaceFormGuard(dirty: boolean, busy: boolean, scope: readonly string[] | ((url: URL) => string)) {
+export function useWorkspaceFormGuard(
+  dirty: boolean, busy: boolean, scope: readonly string[] | ((url: URL) => string),
+  prompt: ConfirmActionOptions = discardWorkspaceDraftPrompt,
+) {
   const confirm = useConfirmAction(true)
   const approved = useRef(false)
   useEffect(() => { if (!dirty && !busy) approved.current = false }, [dirty, busy])
@@ -33,7 +36,7 @@ export function useWorkspaceFormGuard(dirty: boolean, busy: boolean, scope: read
     if (approved.current) { approved.current = false; return false }
     if (busy) return true
     if (!dirty) return false
-    return !await confirm(discardWorkspaceDraftPrompt)
+    return !await confirm(prompt)
   })
   return () => { approved.current = true }
 }

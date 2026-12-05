@@ -1,6 +1,7 @@
 import type { WeldRow } from './dispatcher-types'
 import { captureProgramChainStates } from './line-program-chain-state'
 import { programJointIdentity } from './line-program-topology'
+import { isUnofficialJoint } from './joint-display'
 import { isRevisionNotActual } from './revision-actuality'
 import { loadSystemIndexSettings, type SystemIndexSettings } from './system-index-settings'
 
@@ -20,13 +21,28 @@ export function buildChainActualityGroups(rows: readonly WeldRow[], settings: Sy
     return root
   }
   const roots = new Map(rows.map(row => [row.id, states.get(row.id)?.physicalRootId ?? row.id]))
-  const names = new Map<string, number>()
+  const names = new Map<string, WeldRow>()
+  const repeats = new Map<string, WeldRow[]>()
   for (const row of rows) {
     if (!String(row.joint ?? '').trim() || !String(row.line ?? '').trim()) continue
     const identity = `${states.get(row.id)!.kind}:${programJointIdentity(row)}`
-    const root = find(roots.get(row.id)!), prior = names.get(identity)
-    if (prior == null) names.set(identity, root)
-    else { const other = find(prior); if (root !== other) parents.set(Math.max(root, other), Math.min(root, other)) }
+    const first = names.get(identity)
+    if (!first) names.set(identity, row)
+    else {
+      const group = repeats.get(identity)
+      if (group) group.push(row)
+      else repeats.set(identity, [first, row])
+    }
+  }
+  for (const matches of repeats.values()) {
+    // A name can link historical unofficial versions to one official repeat.
+    // Two official primaries only share a decision if stored physical IDs link them.
+    if (matches.filter(row => !isUnofficialJoint(row)).length > 1) continue
+    const first = roots.get(matches[0].id)!
+    for (const row of matches.slice(1)) {
+      const root = find(roots.get(row.id)!), other = find(first)
+      if (root !== other) parents.set(Math.max(root, other), Math.min(root, other))
+    }
   }
   const groups = new Map<number, WeldRow[]>()
   for (const row of rows) {

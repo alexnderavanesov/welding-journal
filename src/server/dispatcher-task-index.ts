@@ -8,8 +8,6 @@ import {
   technologyCards,
   technologyCardNames,
   dispatcherAcceptedWarnings,
-  dispatcherBackgroundRowTasks,
-  dispatcherBackgroundTaskIndexState,
   dispatcherRowTasks,
   dispatcherTaskPages,
   dispatcherTaskIndexState,
@@ -27,7 +25,6 @@ import {
   DEFAULT_DISPATCHER_SETTINGS,
   normalizeDispatcherReminderSettings,
   normalizeDispatcherSettings,
-  type DispatcherSettings,
 } from '@/lib/dispatcher-settings'
 import { buildVisibleDispatcherTasks } from '@/lib/dispatcher-task-builder'
 import { startDispatcherCalculationMetrics, type DispatcherCalculationMetrics } from './dispatcher-calculation-metrics'
@@ -61,8 +58,6 @@ import type {
   WelderStampSuspensionRecord,
 } from '@/lib/welder-stamp-types'
 import {
-  DISPATCHER_BACKGROUND_INDEX_LOCK_ID,
-  DISPATCHER_BACKGROUND_INDEX_STATE_ID,
   DISPATCHER_INDEX_LOCK_ID,
   DISPATCHER_INDEX_STATE_ID,
   DISPATCHER_REFRESH_LOCK_ID,
@@ -359,9 +354,8 @@ async function rebuildMeasuredFullDispatcherTaskIndex(
   metrics: DispatcherCalculationMetrics,
 ) {
   const calculationStartedAt = new Date()
-  const calculationVersionChanged = !isDispatcherTaskIndexPayloadCurrent(refreshState.repeatedTasks)
-  await createDispatcherTaskIndexStage(tx, 'active')
-  const taskIndexWriter = createDispatcherTaskIndexStageWriter(tx, 'active')
+  await createDispatcherTaskIndexStage(tx)
+  const taskIndexWriter = createDispatcherTaskIndexStageWriter(tx)
   await createDispatcherTaskPageStage(tx)
   const taskPageWriter = createDispatcherTaskPageStageWriter(tx)
   const taskFilterOptionCounts = new Map<string, number>()
@@ -396,11 +390,6 @@ async function rebuildMeasuredFullDispatcherTaskIndex(
   // atomic replacement, never for the expensive full calculation above.
   metrics?.mark('publication-locks')
   await lockWelderStampRegistry(tx)
-  if (calculationVersionChanged) {
-    // An older-version background refresh can hold its state row until commit.
-    // Wait for it before locking weld writes, or each refresh can block the other.
-    await tx.execute(sql`select pg_advisory_xact_lock(${DISPATCHER_BACKGROUND_INDEX_LOCK_ID})`)
-  }
   await lockWeldJointWritesForDispatcherReplacement(tx)
   await tx.execute(sql`select pg_advisory_xact_lock(${DISPATCHER_INDEX_LOCK_ID})`)
   const [lockedState] = await tx
@@ -417,7 +406,7 @@ async function rebuildMeasuredFullDispatcherTaskIndex(
 
   metrics?.mark('publish-row-index')
   await tx.delete(dispatcherRowTasks)
-  const taskIndexStage = getDispatcherTaskIndexStageTable('active')
+  const taskIndexStage = getDispatcherTaskIndexStageTable()
   await tx.execute(sql`
     insert into ${dispatcherRowTasks} ("weld_joint_id", "task_key", "code")
     select stage."weld_joint_id", stage."task_key", stage."code"
@@ -471,19 +460,6 @@ async function rebuildMeasuredFullDispatcherTaskIndex(
     .returning()
   if (!updatedState) throw new Error('Состояние расчета диспетчера изменилось во время сохранения индекса.')
 
-  if (calculationVersionChanged) {
-    await tx.delete(dispatcherBackgroundRowTasks)
-    await tx
-      .update(dispatcherBackgroundTaskIndexState)
-      .set({
-        computedSourceRevision: -1,
-        computedAt: null,
-        startedAt: null,
-        lastError: null,
-        updatedAt: computedAt,
-      })
-      .where(eq(dispatcherBackgroundTaskIndexState.id, DISPATCHER_BACKGROUND_INDEX_STATE_ID))
-  }
   // All writer locks are still held. Replace changed complete lines before
   // committing the staged full result; no client can see an intermediate index.
   if (catchUpScopes.length) {
@@ -495,7 +471,6 @@ async function rebuildMeasuredFullDispatcherTaskIndex(
 }
 
 type DispatcherCalculationOptions = {
-    dispatcherSettings?: (current: DispatcherSettings) => DispatcherSettings
     includeWelderStampExpiryTasks?: boolean
     onProgress?: (stage: string) => void
     onTaskIndexRows?: (rows: DispatcherTaskIndexRow[]) => void | Promise<void>
@@ -531,11 +506,10 @@ async function calculateDispatcherTasks(
   // Publication needs only old/new status, never the wide source records.
   const sourceRows: Array<Pick<WeldRow, 'id' | 'finalStatus'>> = []
   const preparedRows: Array<Pick<WeldRow, 'id' | 'finalStatus'>> = []
-  const currentDispatcherSettings = getDispatcherSettings(settingsRows)
+  const dispatcherSettings = getDispatcherSettings(settingsRows)
   const acceptedDispatcherWarningKeys = new Set(acceptedWarnings.map((row) => row.key))
   const earlyCoilDecisionSourceRowIds = getEarlyCoilDecisionSourceRowIds(acceptedDispatcherWarningKeys)
   const systemIndexSettings = getSystemIndexSettings(settingsRows)
-  const dispatcherSettings = options.dispatcherSettings?.(currentDispatcherSettings) ?? currentDispatcherSettings
   const dispatcherTaskInput = {
     technologyCardReview,
     acceptedDispatcherWarningKeys,
@@ -679,9 +653,9 @@ async function rebuildStagedScopedDispatcherTaskIndex(
   const metrics = startDispatcherCalculationMetrics('scoped')
   let outcome: 'completed' | 'discarded' | 'failed' = 'failed'
   try {
-    await createDispatcherTaskIndexStage(tx, 'active')
+    await createDispatcherTaskIndexStage(tx)
     await createDispatcherTaskPageStage(tx)
-    const indexWriter = createDispatcherTaskIndexStageWriter(tx, 'active')
+    const indexWriter = createDispatcherTaskIndexStageWriter(tx)
     const pageWriter = createDispatcherTaskPageStageWriter(tx)
     const calculation = await calculateDispatcherTasks(tx, {
       metrics, taskSnapshotLimit: 0,
@@ -945,8 +919,8 @@ export async function replaceScopedDispatcherTaskIndexRows(
   rowIds: readonly number[],
   taskIndexRows: DispatcherTaskIndexRow[],
 ) {
-  await createDispatcherTaskIndexStage(tx, 'active')
-  const writer = createDispatcherTaskIndexStageWriter(tx, 'active')
+  await createDispatcherTaskIndexStage(tx)
+  const writer = createDispatcherTaskIndexStageWriter(tx)
   await writer.append(taskIndexRows)
   await writer.flush()
 
@@ -962,7 +936,7 @@ async function publishStagedDispatcherTaskIndexRows(
       .where(buildNumberArrayMatch(dispatcherRowTasks.weldJointId, rowIds))
   }
 
-  const stage = getDispatcherTaskIndexStageTable('active')
+  const stage = getDispatcherTaskIndexStageTable()
   await tx.execute(sql`
     insert into ${dispatcherRowTasks} ("weld_joint_id", "task_key", "code")
     select "weld_joint_id", "task_key", "code"
@@ -975,42 +949,8 @@ async function listDispatcherTaskFilterOptions(
   executor: Pick<ReturnType<typeof requireDb>, 'execute'>,
   payload: ReturnType<typeof parseDispatcherTaskIndexPayload>,
 ) {
-  if (payload.taskFilterOptions === null) {
-    return toLabeledTaskFilterOptions(await listExactDispatcherTaskFilterOptions(executor))
-  }
-
-  const backgroundOptions = await listBackgroundDispatcherTaskFilterOptions(executor)
-  const activeByCode = new Map(payload.taskFilterOptions.map((option) => [option.value, option.count]))
-  const backgroundByCode = new Map(backgroundOptions.map((option) => [option.value, option.count]))
-  const overlappingCodes = [...backgroundByCode.keys()].filter((code) => activeByCode.has(code))
-  const exactOverlapByCode = new Map(
-    overlappingCodes.length > 0
-      ? (await listExactDispatcherTaskFilterOptions(executor, overlappingCodes))
-          .map((option) => [option.value, option.count] as const)
-      : [],
-  )
-  return toLabeledTaskFilterOptions(mergeDispatcherTaskFilterOptionCounts(
-    payload.taskFilterOptions,
-    backgroundOptions,
-    [...exactOverlapByCode].map(([value, count]) => ({ value, count })),
-  ))
-}
-
-export function mergeDispatcherTaskFilterOptionCounts(
-  activeOptions: Array<{ value: string; count: number }>,
-  backgroundOptions: Array<{ value: string; count: number }>,
-  exactOverlapOptions: Array<{ value: string; count: number }>,
-) {
-  const activeByCode = new Map(activeOptions.map((option) => [option.value, option.count]))
-  const backgroundByCode = new Map(backgroundOptions.map((option) => [option.value, option.count]))
-  const exactOverlapByCode = new Map(exactOverlapOptions.map((option) => [option.value, option.count]))
-  const codes = new Set([...activeByCode.keys(), ...backgroundByCode.keys()])
-  return [...codes].map((value) => ({
-    value,
-    count: exactOverlapByCode.get(value) ?? (
-      (activeByCode.get(value) ?? 0) + (backgroundByCode.get(value) ?? 0)
-    ),
-  }))
+  const options = payload.taskFilterOptions ?? await listActiveDispatcherTaskFilterOptions(executor)
+  return toLabeledTaskFilterOptions(options)
 }
 
 async function listActiveDispatcherTaskFilterOptions(
@@ -1019,37 +959,6 @@ async function listActiveDispatcherTaskFilterOptions(
   const result = await executor.execute<{ value: string; count: number | string }>(sql`
     select "code" as "value", count(distinct "weld_joint_id")::int as "count"
     from ${dispatcherRowTasks}
-    group by "code"
-  `)
-  return normalizeTaskFilterOptionRows(result.rows)
-}
-
-async function listBackgroundDispatcherTaskFilterOptions(
-  executor: Pick<ReturnType<typeof requireDb>, 'execute'>,
-) {
-  const result = await executor.execute<{ value: string; count: number | string }>(sql`
-    select "code" as "value", count(distinct "weld_joint_id")::int as "count"
-    from ${dispatcherBackgroundRowTasks}
-    group by "code"
-  `)
-  return normalizeTaskFilterOptionRows(result.rows)
-}
-
-async function listExactDispatcherTaskFilterOptions(
-  executor: Pick<ReturnType<typeof requireDb>, 'execute'>,
-  codes: string[] = [],
-) {
-  const codeWhere = codes.length > 0
-    ? sql`where "code" in (${sql.join(codes.map((code) => sql`${code}`), sql`, `)})`
-    : sql``
-  const result = await executor.execute<{ value: string; count: number | string }>(sql`
-    select "code" as "value", count(distinct "weld_joint_id")::int as "count"
-    from (
-      select "weld_joint_id", "code" from ${dispatcherRowTasks}
-      union
-      select "weld_joint_id", "code" from ${dispatcherBackgroundRowTasks}
-    ) as "dispatcher_all_row_tasks"
-    ${codeWhere}
     group by "code"
   `)
   return normalizeTaskFilterOptionRows(result.rows)

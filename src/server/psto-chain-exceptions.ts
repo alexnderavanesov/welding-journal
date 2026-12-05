@@ -6,7 +6,7 @@ import type { WeldRow } from '@/lib/dispatcher-types'
 import { applyPstoChainPolicy, getPstoChainDecision, getPstoChainRoot, getPstoProgramState } from '@/lib/psto-chain-policy'
 import { getPstoLineIdentityKey, normalizePstoLineIdentity, type PstoLineActivationDecision } from '@/lib/psto-line-assignment'
 import { isControlEnabledValue } from '@/lib/control-availability-values'
-import { getJointChainRows } from '@/lib/repeated-joint-row-utils'
+import { compareJointChainRows, filterJointChainMembers } from '@/lib/repeated-joint-row-utils'
 import type { WeldRowVersionTarget } from '@/lib/weld-row-version'
 import { getPstoContextualStageCorrectionReason } from '@/lib/psto-contextual-stage-correction'
 import { assertSecurityScope } from './security-functions'
@@ -49,7 +49,8 @@ async function loadChain(db: Pick<SystemDocumentSequenceTransaction, 'select'>, 
   const lineRows = lock ? await query.for('update') : await query
   if (!lineRows.some(row => row.id === rowId)) throw new Error('Стык перенесён на другую линию. Обновите окно.')
   const settings = await loadProgramSystemIndexSettings(db)
-  const chain = getJointChainRows(lineRows as WeldRow[], source, settings)
+  const chain = filterJointChainMembers(lineRows as WeldRow[], source, settings)
+    .sort((left, right) => compareJointChainRows(left, right, settings))
   if (!chain.length) throw new Error('Не удалось определить цепочку стыка.')
   const policies = await overlayPstoProgramPolicies(db, [source], new Map([[getPstoLineIdentityKey(source), {
     rowCount: lineRows.length, assignedCount: lineRows.filter(row => isControlEnabledValue(row.pstoRequired)).length,

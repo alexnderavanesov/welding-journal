@@ -1252,6 +1252,7 @@ export function useHomePageController(options: UseHomePageControllerOptions = {}
     chainRows,
     chainTransitions,
     chainEarlyCoilCandidates,
+    chainNotice,
     chainRowsError,
     isChainRowsLoading,
     retryChainRows,
@@ -1448,6 +1449,15 @@ export function useHomePageController(options: UseHomePageControllerOptions = {}
     repeatedJointMutation,
     saveMutation,
   } = useWeldJournalMutations({
+    confirmDuplicateWeld: (record, notice) => confirmAction({
+      title: `Стык ${record.joint} уже есть на этой линии`,
+      itemName: [record.projectTitle, record.subtitleCode, record.line].filter(Boolean).join(' · '),
+      description: <><p>Официальных стыков с этим номером на линии — {notice.count}. Проверьте номер перед созданием ещё одной записи.</p>
+        <a className="mt-2 inline-block font-medium underline" href={`/journal?editor=${notice.existingId}`} target="_blank" rel="noopener noreferrer">Открыть существующий стык №{notice.existingId} в новой вкладке</a></>,
+      confirmLabel: 'Создать дубль',
+      cancelLabel: 'Вернуться к вводу',
+      tone: 'warning',
+    }),
     checkStampsOnServer: !can('references.view'),
     rows,
     editingRecord: editing?.record as WeldRow | undefined,
@@ -4429,6 +4439,7 @@ export function useHomePageController(options: UseHomePageControllerOptions = {}
     chainRows,
     transitions: chainTransitions,
     earlyCoilCandidates: chainEarlyCoilCandidates,
+    chainNotice,
     dispatcherTasks: adviceRepeatedJointTasks,
     taskContextRevision: needsTaskContext ? taskContextRevision : undefined,
     taskContextPending: chainTaskContext.pending && !dispatcherTaskSnapshot.error,

@@ -110,7 +110,7 @@ export async function loadLineProgramOverviews(db: Pick<SystemDocumentSequenceTr
   }))
 }
 
-const programCalculationJoin = sql`lower(btrim(coalesce(${weldJoints.projectTitle}, ''))) = lower(btrim(${linePrograms.projectTitle})) and lower(btrim(coalesce(${weldJoints.subtitleCode}, ''))) = lower(btrim(${linePrograms.subtitleCode})) and lower(btrim(coalesce(${weldJoints.line}, ''))) = lower(btrim(${linePrograms.line}))`
+export const lineProgramIdentityJoin = sql`lower(btrim(coalesce(${weldJoints.projectTitle}, ''))) = lower(btrim(${linePrograms.projectTitle})) and lower(btrim(coalesce(${weldJoints.subtitleCode}, ''))) = lower(btrim(${linePrograms.subtitleCode})) and lower(btrim(coalesce(${weldJoints.line}, ''))) = lower(btrim(${linePrograms.line}))`
 type ProgramCalculationBatch = Awaited<ReturnType<typeof loadLineProgramCalculationBatch>>
 
 /** Shared bounded source for registry and printed reports. The caller projects
@@ -123,7 +123,7 @@ export async function mapLineProgramCalculations<T>(
 ): Promise<T[]> {
   if (!programs.length) return []
   const counts = programs.length > 1 ? await db.select({ id: linePrograms.id, joints: count(weldJoints.id) })
-    .from(weldJoints).innerJoin(linePrograms, programCalculationJoin)
+    .from(weldJoints).innerJoin(linePrograms, lineProgramIdentityJoin)
     .where(buildNumberArrayMatch(linePrograms.id, programs.map(line => line.id))).groupBy(linePrograms.id) : []
   const batches = partitionLineProgramBatches(programs, new Map(counts.map(row => [row.id, row.joints])))
   const systemIndexSettings = await loadProgramSystemIndexSettings(db)
@@ -152,7 +152,7 @@ async function loadLineProgramCalculationBatch(
     return ids.length ? [and(buildNumberArrayMatch(linePrograms.id, ids), lineProgramFamilyWhere(family))] : []
   })
   const rows = await db.select(LINE_PROGRAM_CALCULATION_COLUMNS).from(weldJoints)
-    .innerJoin(linePrograms, programCalculationJoin)
+    .innerJoin(linePrograms, lineProgramIdentityJoin)
     .where(or(...familyScopes))
   const attached = await attachCalculationRelations(rows as WeldRow[], db, controlProcessSettings)
   const accepted = new Set((await loadProgramApprovals(db, attached.map(row => row.id), { includeEarlyCoil: true })).map(item => item.key))
@@ -233,7 +233,7 @@ async function findSectionLines(db: Pick<SystemDocumentSequenceTransaction, 'sel
   // as calculation (legacy rows may have no lineProgramId). Filter before paging
   // and loading joint histories, not after computing every ordinary line.
   const supportWhere = data.tab === 'supports' ? sql`exists (
-    select 1 from ${weldJoints} where ${programCalculationJoin}
+    select 1 from ${weldJoints} where ${lineProgramIdentityJoin}
     and ${supportConnectionTypeWhere(weldJoints.connectionType)})` : undefined
   const where = and(searchWhere, supportWhere)
   // Registry metadata is small; resolving configuration here preserves the same

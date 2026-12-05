@@ -10,7 +10,7 @@ import { Checkbox } from '@/components/ui/checkbox'
 import type { Permission } from '@/lib/access-permissions'
 import { Select } from '@/components/ui/select'
 import { type ChangeEvent, type ReactNode, useCallback, useEffect, useMemo, useRef, useState } from 'react'
-import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
+import { useQuery, useQueryClient } from '@tanstack/react-query'
 import {
   AlertTriangle,
   ArrowDown,
@@ -129,11 +129,6 @@ import {
   type DispatcherSettings,
 } from '@/lib/dispatcher-settings'
 import {
-  DISPATCHER_BACKGROUND_REFRESH_ENABLED,
-  saveDispatcherBackgroundSettings,
-  useDispatcherBackgroundSettings,
-} from '@/lib/dispatcher-background-settings'
-import {
   DEFAULT_SYSTEM_INDEX_SETTINGS,
   getSystemIndexValidationError,
   normalizeSystemIndexLetter,
@@ -188,16 +183,9 @@ import {
 import type { WdiRecalculationPreview } from '@/lib/wdi-recalculation'
 import { GENERATED_DOCUMENT_STORAGE_EVENT } from '@/lib/document-storage-events'
 import {
-  DISPATCHER_BACKGROUND_STATUS_QUERY_KEY,
-  DISPATCHER_TASK_SNAPSHOT_QUERY_KEY,
   scheduleWeldDataRefresh,
-  invalidateWeldPageQueries,
   WELD_DATA_USAGE_QUERY_KEY,
 } from '@/lib/weld-query-utils'
-import {
-  getDispatcherBackgroundStatus,
-  refreshDispatcherBackgroundNow,
-} from '@/server/dispatcher-background-task-functions'
 
 const SETTINGS_TABS = [
   {
@@ -246,7 +234,7 @@ const SETTINGS_TABS = [
 
 type SettingsTabId = (typeof SETTINGS_TABS)[number]['id']
 const TAB_AREA = { templates: 'templates', requests: 'numbering', data: 'data', indexes: 'indexes', other: 'wdi', processes: 'processes', rules: 'checks' } as const
-const RULE_AREA = { system: 'checks', input: 'checks', tasks: 'dispatcher', warnings: 'assignmentWarnings', exceptions: 'exceptions', parameters: 'dispatcher' } as const
+const RULE_AREA = { system: 'checks', input: 'checks', tasks: 'dispatcher', warnings: 'assignmentWarnings', exceptions: 'exceptions', parameters: 'checks' } as const
 type SettingsSearchEntry = {
   id: string
   tabId: SettingsTabId
@@ -309,7 +297,6 @@ function buildSettingsSearchEntries(): SettingsSearchEntry[] {
   const extra: SettingsSearchEntry[] = [
     { id: 'assignment-warnings', tabId: 'rules', title: 'Предупреждения при назначении контроля', description: 'УЗК при малом Д мин и РК на угловом стыке.', targetId: 'rules-warnings', searchText: 'Предупреждения назначения УЗК РК С У Т Д мин диаметр порог текст подтверждение' },
     { id: 'accepted-exceptions', tabId: 'rules', title: 'Принятые исключения', description: 'Реестр принятых решений и согласований.', targetId: 'rules-accepted-exceptions', searchText: 'Принятые исключения согласования контроль досрочные катушки' },
-    { id: 'dispatcher-background', tabId: 'rules', title: 'Параметры диспетчера', description: 'Фоновый расчет кодов.', targetId: 'rules-dispatcher-background', searchText: 'Параметры диспетчера фоновой пересчет обновление' },
     { id: 'dls-requirement', tabId: 'rules', title: 'Требовать ДЛС для официальных клейм', description: 'Применимость требования ДЛС в дополнение к НАКС.', targetId: 'rules-dls-requirement', searchText: 'ДЛС допуск требовать параметры СП-02' },
   ]
   return [...sections, ...dispatcher, ...saveChecks, ...systemRules, ...extra]
@@ -331,7 +318,7 @@ export function SettingsPage({
   ) => void
 } = {}) {
   const { can } = useAccess()
-  const ruleVisible = (id: RuleSettingsTab) => id === 'parameters' ? can('checks.view') || can('dispatcher.view') : can(`${RULE_AREA[id]}.view`)
+  const ruleVisible = (id: RuleSettingsTab) => can(`${RULE_AREA[id]}.view`)
   const tabVisible = (id: SettingsTabId) => id === 'rules' ? RULE_SETTINGS_TABS.some(tab => ruleVisible(tab.id)) : can(`${TAB_AREA[id]}.view`)
   const visibleTabs = SETTINGS_TABS.filter(tab => tabVisible(tab.id))
   const { params, update } = useWorkspaceNavigation()
@@ -569,13 +556,13 @@ export function SettingsPage({
               />
             )
           ) : activeTab === 'rules' ? (
-            RULE_SETTINGS_TABS.filter(tab => ruleVisible(tab.id)).map(tab => <fieldset disabled={tab.id !== 'parameters' && !can(`${RULE_AREA[tab.id]}.edit`)} key={tab.id} id={`rules-${tab.id}`} role="tabpanel" aria-labelledby={`rules-tab-${tab.id}`} hidden={ruleTab !== tab.id} className="scroll-mt-48">
+            RULE_SETTINGS_TABS.filter(tab => ruleVisible(tab.id)).map(tab => <fieldset disabled={!can(`${RULE_AREA[tab.id]}.edit`)} key={tab.id} id={`rules-${tab.id}`} role="tabpanel" aria-labelledby={`rules-tab-${tab.id}`} hidden={ruleTab !== tab.id} className="scroll-mt-48">
               {(visitedRuleTabs.has(tab.id) || ruleTab === tab.id) ? tab.id === 'system' ? <SystemRulesSettingsPanel focusTargetId={pendingScrollTarget} onNavigate={target => navigateToSettings('rules', target)} />
                 : tab.id === 'input' ? <SaveChecksSettingsPanel runProtectedSettingsChange={runProtectedSettingsChange} focusTargetId={pendingScrollTarget} onNavigate={target => navigateToSettings('rules', target)} />
                 : tab.id === 'tasks' ? <DispatcherSettingsPanel runProtectedSettingsChange={runProtectedSettingsChange} focusTargetId={pendingScrollTarget} onNavigate={target => navigateToSettings('rules', target)} />
                 : tab.id === 'warnings' ? <AssignmentWarningSettingsPanel runProtectedSettingsChange={runProtectedSettingsChange} onDirtyChange={handleWarningsDirtyChange} />
                 : tab.id === 'exceptions' ? <div id="rules-accepted-exceptions" className="scroll-mt-48"><AcceptedWarningsSettingsPanel runProtectedSettingsChange={runProtectedSettingsChange} onCancelEarlyCoil={onCancelEarlyCoil} /></div>
-                : <div className="space-y-4">{can('checks.view') ? <fieldset disabled={!can('checks.edit')}><DlsRequirementSettingsPanel runProtectedSettingsChange={async action => { if (!can('checks.edit')) return false; await action(); return true }} /></fieldset> : null}{can('dispatcher.view') ? <div id="rules-dispatcher-background" className="scroll-mt-48"><DispatcherSettingsPanel backgroundOnly runProtectedSettingsChange={runProtectedSettingsChange} focusTargetId={pendingScrollTarget} onNavigate={target => navigateToSettings('rules', target)} /></div> : null}</div>
+                : <DlsRequirementSettingsPanel runProtectedSettingsChange={async action => { if (!can('checks.edit')) return false; await action(); return true }} />
                 : null}
             </fieldset>)
           ) : activeTab === 'other' ? (
@@ -3624,49 +3611,26 @@ function RequestNamingSettingsCard({
 function DispatcherSettingsPanel({
   runProtectedSettingsChange,
   focusTargetId,
-  backgroundOnly = false,
   onNavigate,
 }: {
   runProtectedSettingsChange: ProtectedSettingsChange
   focusTargetId: string | null
-  backgroundOnly?: boolean
   onNavigate: (target: string) => void
 }) {
   const savedSettings = useDispatcherSettings()
   const savedReminders = useDispatcherReminderSettings()
-  const savedBackground = useDispatcherBackgroundSettings()
-  const draft = useSettingsDraft(backgroundOnly ? null : 'rules.tasks.switches', savedSettings, runProtectedSettingsChange,
+  const draft = useSettingsDraft('rules.tasks.switches', savedSettings, runProtectedSettingsChange,
     value => persistSettingsDraft(PROJECT_SETTING_KEYS.dispatcher, value, saveDispatcherSettings))
-  const reminderDraft = useSettingsDraft(backgroundOnly ? null : 'rules.tasks.reminders',
+  const reminderDraft = useSettingsDraft('rules.tasks.reminders',
     Object.fromEntries(Object.entries(savedReminders).map(([key, value]) => [key, String(value)])) as Record<DispatcherReminderSettingId, string>,
     runProtectedSettingsChange, async values => {
       const entries = Object.entries(values).map(([key, value]) => [key, Number(value)] as const)
       if (entries.some(([, value]) => !Number.isInteger(value) || value < MIN_DISPATCHER_REMINDER_DAYS)) throw new Error(`Срок напоминания должен быть целым числом, не меньше ${MIN_DISPATCHER_REMINDER_DAYS} дней.`)
       await persistSettingsDraft(PROJECT_SETTING_KEYS.dispatcherReminders, Object.fromEntries(entries) as DispatcherReminderSettings, saveDispatcherReminderSettings)
     })
-  const backgroundDraft = useSettingsDraft(backgroundOnly ? 'rules.parameters.background' : null, savedBackground, runProtectedSettingsChange, value => saveDispatcherBackgroundSettings(value))
-  const settings = draft.value, reminderSettings = reminderDraft.value, backgroundSettings = backgroundDraft.value
+  const settings = draft.value, reminderSettings = reminderDraft.value
   const disabledCount = OPTIONAL_DISPATCHER_SETTING_IDS.filter(id => !settings[id]).length
   const totalCount = OPTIONAL_DISPATCHER_SETTING_IDS.length
-  const queryClient = useQueryClient()
-  const backgroundStatusQuery = useQuery({
-    queryKey: DISPATCHER_BACKGROUND_STATUS_QUERY_KEY,
-    queryFn: () => getDispatcherBackgroundStatus(),
-    enabled: backgroundOnly && DISPATCHER_BACKGROUND_REFRESH_ENABLED && savedBackground.enabled,
-    staleTime: 60_000,
-    refetchOnWindowFocus: false,
-    refetchOnReconnect: false,
-  })
-  const refreshBackgroundMutation = useMutation({
-    mutationFn: () => refreshDispatcherBackgroundNow(),
-    onSuccess: async () => {
-      await Promise.all([
-        queryClient.invalidateQueries({ queryKey: DISPATCHER_BACKGROUND_STATUS_QUERY_KEY }),
-        queryClient.invalidateQueries({ queryKey: DISPATCHER_TASK_SNAPSHOT_QUERY_KEY }),
-        invalidateWeldPageQueries(queryClient),
-      ])
-    },
-  })
   const updateSetting = (id: DispatcherSettingId, enabled: boolean) => {
     draft.change({ ...settings, [id]: enabled })
   }
@@ -3675,19 +3639,8 @@ function DispatcherSettingsPanel({
     reminderDraft.change({ ...reminderSettings, [id]: value })
   }
 
-  const updateBackgroundSetting = (enabled: boolean) => {
-    backgroundDraft.change({ enabled })
-  }
-
-  const refreshBackgroundTasks = () => {
-    void runProtectedSettingsChange(async () => {
-      await refreshBackgroundMutation.mutateAsync()
-    })
-  }
-
   return (
-    <fieldset disabled={draft.busy || reminderDraft.busy || backgroundDraft.busy} className="min-w-0 space-y-6">
-      {!backgroundOnly ? <>
+    <fieldset disabled={draft.busy || reminderDraft.busy} className="min-w-0 space-y-6">
       <div className="px-1 py-1">
         <div className="flex flex-col gap-3 lg:flex-row lg:items-start lg:justify-between">
           <div className="min-w-0 flex-1">
@@ -3739,85 +3692,10 @@ function DispatcherSettingsPanel({
         ))}
       </div>
 
-      </> : null}
-      {backgroundOnly ? <section className="rounded-md border border-sky-200 bg-sky-50/60 p-4 shadow-sm shadow-slate-200/40">
-        <div className="flex flex-col gap-4 lg:flex-row lg:items-center lg:justify-between">
-          <label className={`flex min-w-0 items-start gap-3 ${DISPATCHER_BACKGROUND_REFRESH_ENABLED ? 'cursor-pointer' : 'cursor-default'}`}>
-            <Checkbox
-              checked={backgroundSettings.enabled}
-              onChange={(event) => updateBackgroundSetting(event.target.checked)}
-              disabled={!DISPATCHER_BACKGROUND_REFRESH_ENABLED}
-              className="mt-1 disabled:cursor-not-allowed disabled:opacity-50"
-            />
-            <span>
-              <span className="block text-sm font-semibold text-slate-900">Показывать коды выключенных проверок в отчетах</span>
-              <span className="mt-1 block max-w-4xl text-xs leading-5 text-slate-600">
-                {DISPATCHER_BACKGROUND_REFRESH_ENABLED
-                  ? 'Выключенные проверки не появятся в диспетчере, счетчике и подсветке строк. Их коды будут доступны только в системном поле «Задачи диспетчера», чтобы находить и постепенно исправлять такие стыки через фильтр.'
-                  : backgroundSettings.enabled
-                    ? 'Настройка сохранена включенной, но новые фоновые коды временно не рассчитываются. Ранее рассчитанные коды могут оставаться в системном поле «Задачи диспетчера».'
-                    : 'Настройка сохранена выключенной. Фоновые коды выключенных проверок не рассчитываются и не показываются в отчетах.'}
-              </span>
-            </span>
-          </label>
-          <button
-            type="button"
-            className="inline-flex shrink-0 items-center justify-center gap-2 rounded-md border border-sky-200 bg-white px-3 py-2 text-sm font-semibold text-sky-800 hover:bg-sky-100 disabled:cursor-not-allowed disabled:opacity-50"
-            onClick={refreshBackgroundTasks}
-            disabled={
-              !DISPATCHER_BACKGROUND_REFRESH_ENABLED ||
-              backgroundDraft.dirty ||
-              !backgroundSettings.enabled ||
-              refreshBackgroundMutation.isPending ||
-              backgroundStatusQuery.data?.status === 'running'
-            }
-          >
-            <RefreshCw className={`h-4 w-4 ${refreshBackgroundMutation.isPending ? 'animate-spin' : ''}`} />
-            Обновить сейчас
-          </button>
-        </div>
-        <div className="mt-3 flex flex-wrap gap-x-5 gap-y-1 border-t border-sky-100 pt-3 text-xs text-slate-600">
-          {DISPATCHER_BACKGROUND_REFRESH_ENABLED ? (
-            <>
-              <span>Автоматически: ежедневно в 03:00 МСК</span>
-              <span>
-                Последнее обновление: {backgroundStatusQuery.data?.computedAt
-                  ? formatSettingsTimestamp(backgroundStatusQuery.data.computedAt)
-                  : 'еще не выполнялось'}
-              </span>
-              {backgroundSettings.enabled && backgroundStatusQuery.data ? (
-                <span>Стыков с фоновыми кодами: {backgroundStatusQuery.data.rowCount}</span>
-              ) : null}
-            </>
-          ) : (
-            <span className="font-semibold text-amber-700">
-              Фоновое обновление временно приостановлено. Обычный диспетчер продолжает работать.
-            </span>
-          )}
-        </div>
-        {backgroundStatusQuery.data?.status === 'failed' ? (
-          <div className="mt-3 rounded-md border border-red-200 bg-red-50 px-3 py-2 text-xs text-red-700">
-            {backgroundStatusQuery.data.lastError || 'Последнее обновление не завершилось.'} Старые рассчитанные коды сохранены;
-            повторите обновление позже.
-          </div>
-        ) : null}
-        {refreshBackgroundMutation.isError ? (
-          <div className="mt-3 rounded-md border border-red-200 bg-red-50 px-3 py-2 text-xs text-red-700">
-            Не удалось обновить коды. Проверьте соединение и повторите попытку.
-          </div>
-        ) : null}
-      </section> : null}
-
-      {backgroundOnly ? <SettingsDraftActions draft={backgroundDraft} /> : <><SettingsDraftActions draft={draft} label="Сохранить задачи" /><SettingsDraftActions draft={reminderDraft} label="Сохранить сроки напоминаний" /></>}
+      <SettingsDraftActions draft={draft} label="Сохранить задачи" />
+      <SettingsDraftActions draft={reminderDraft} label="Сохранить сроки напоминаний" />
     </fieldset>
   )
-}
-
-function formatSettingsTimestamp(value: string) {
-  const parsed = new Date(value)
-  return Number.isNaN(parsed.getTime())
-    ? value
-    : parsed.toLocaleString('ru-RU', { timeZone: 'Europe/Moscow' })
 }
 
 function DispatcherSettingsGroupCard({

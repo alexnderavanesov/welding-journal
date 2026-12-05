@@ -76,10 +76,12 @@ export function getJointChainRows(
   targetRow: WeldInput,
   settings: SystemIndexSettings = loadSystemIndexSettings(),
 ) {
-  return filterJointChainMembers(rows, targetRow, settings)
-    .sort((left, right) => compareJointChainRows(left, right, settings))
+  const chain = resolveJointChainMembers(rows, targetRow, settings)
+  if (chain.ambiguity) throw new Error(chain.ambiguity)
+  return chain.members.sort((left, right) => compareJointChainRows(left, right, settings))
 }
 
+/** A name-keyed PSTO exception covers every matching row, including duplicate primaries. */
 export function filterJointChainMembers<Row extends WeldInput>(
   rows: readonly Row[],
   targetRow: WeldInput,
@@ -95,6 +97,35 @@ export function filterJointChainMembers<Row extends WeldInput>(
       identity.line === targetIdentity.line &&
       identity.baseJoint === targetIdentity.baseJoint
   })
+}
+
+export function resolveJointChainMembers<Row extends WeldInput>(
+  rows: readonly Row[], targetRow: WeldInput, settings: SystemIndexSettings,
+) {
+  const candidates = filterJointChainMembers(rows, targetRow, settings)
+  const base = parseJointChainName(String(targetRow.joint ?? ''), settings).base
+  const rootKey = normalizeJointChainPart(base)
+  // Only prior unofficial versions and real continuations share a lifecycle.
+  // Two official primary rows alone carry no evidence of a shared history.
+  const officialRoots = candidates.filter(row =>
+    normalizeJointChainPart(row.joint) === rootKey && !isUnofficialJoint(row))
+  if (officialRoots.length <= 1) return { members: candidates, ambiguity: '', namesakeReason: '' }
+  const namesakeReason = `На линии несколько официальных базовых стыков ${base}. Действие для всей цепочки требует однозначного базового стыка.`
+  const ambiguity = officialRoots.length !== candidates.length || candidates.some(row => row.pstoExceptionBasis)
+    ? namesakeReason : ''
+  return { members: candidates.filter(row => row.id === targetRow.id), ambiguity, namesakeReason }
+}
+
+export function getNamesakeCorrectionTargetReason(rows: readonly WeldInput[], target: WeldInput, settings: SystemIndexSettings) {
+  const candidates = filterJointChainMembers(rows, target, settings).filter(row => row.id !== target.id)
+  if (!candidates.length) return ''
+  const root = parseJointChainName(String(target.joint ?? ''), settings).base
+  const rootKey = normalizeJointChainPart(root)
+  if (normalizeJointChainPart(target.joint) !== rootKey || candidates.some(row =>
+    normalizeJointChainPart(row.joint) !== rootKey || isUnofficialJoint(row) || row.pstoExceptionBasis)) {
+    return `По новым реквизитам уже есть история цепочки ${root}. Укажите свободный номер или другую линию.`
+  }
+  return ''
 }
 
 function compareSameNameLifecycleOrder(left: WeldRow, right: WeldRow) {

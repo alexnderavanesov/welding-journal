@@ -6,7 +6,7 @@ import { rpcName } from '../rpc'
 import { cleanupLineProgramProjects } from '../line-program-fixtures'
 import { readFile } from 'node:fs/promises'
 import * as XLSX from 'xlsx'
-import { DISPATCHER_BACKGROUND_INDEX_LOCK_ID, DISPATCHER_REFRESH_LOCK_ID } from '../../src/server/dispatcher-task-index-constants'
+import { DISPATCHER_REFRESH_LOCK_ID } from '../../src/server/dispatcher-task-index-constants'
 
 const project = 'E2E independent summaries'
 const first = 'F970101'
@@ -241,24 +241,21 @@ for (const path of ['/lnk', '/psto']) test(`${path}: current preview and real Ex
   expect(rows.flatMap(row => row.filter(value => value === first || value === second))).toEqual([second, first])
 })
 
-async function withPausedDispatcherPublishers(run: () => Promise<void>) {
+async function withPausedDispatcherPublication(run: () => Promise<void>) {
   const { ensureDispatcherTaskIndexFresh } = await import('../../src/server/dispatcher-task-index')
   await ensureDispatcherTaskIndexFresh()
   // Earlier browser scenarios may leave an already-started refresh running.
   // Freeze publishers, not reads: this test owns the synthetic publications and
   // must not race an unrelated rebuild while asserting unchanged fact revision.
   await withE2eDatabase(async publicationGuard => {
-    const locks = [DISPATCHER_REFRESH_LOCK_ID, DISPATCHER_BACKGROUND_INDEX_LOCK_ID]
-    for (const lock of locks) await publicationGuard.query('select pg_advisory_lock($1)', [lock])
+    await publicationGuard.query('select pg_advisory_lock($1)', [DISPATCHER_REFRESH_LOCK_ID])
     try { await run() }
-    finally {
-      for (const lock of [...locks].reverse()) await publicationGuard.query('select pg_advisory_unlock($1)', [lock])
-    }
+    finally { await publicationGuard.query('select pg_advisory_unlock($1)', [DISPATCHER_REFRESH_LOCK_ID]) }
   })
 }
 
-test('task-filter totals follow active/background publications without a fact revision change', () => withPausedDispatcherPublishers(async () => {
-  const { getWeldReportSummary: rawGetWeldReportSummary } = await import('../../src/server/weld-read')
+test('task column and filters ignore legacy codes and follow active publications without a fact change', () => withPausedDispatcherPublication(async () => {
+  const { getWeldReportSummary: rawGetWeldReportSummary, attachDispatcherTaskCodesToPage } = await import('../../src/server/weld-read')
   const getWeldReportSummary = asE2eOwner(rawGetWeldReportSummary, 'lnk.view')
   const { readJournalGrid: rawReadJournalGrid, countJournalGridSelection: rawCountJournalGridSelection } = await import('../../src/server/journal-grid')
   const { summarizeJournalGridRange: rawSummarizeJournalGridRange } = await import('../../src/server/journal-grid-range')
@@ -271,70 +268,73 @@ test('task-filter totals follow active/background publications without a fact re
     columnFilters: { __dispatcherTaskFilter: JSON.stringify({ mode: 'codes', codes: ['E2E-PUB'] }) } }
   const sourceRevision = () => withE2eDatabase(async db => (await db.query('select source_revision from derived_calculation_state where id=1')).rows[0].source_revision)
   const original = await withE2eDatabase(async db => {
-    await db.query('insert into dispatcher_background_task_index_state(id) values(1) on conflict do nothing')
     return {
       id: (await db.query('select id from weld_joints where project_title=$1 and joint=$2', [project, first])).rows[0].id,
       active: (await db.query('select computed_at from dispatcher_task_index_state where id=1')).rows[0].computed_at,
-      background: (await db.query('select computed_at from dispatcher_background_task_index_state where id=1')).rows[0].computed_at,
     }
   })
   try {
+    // A restored installation may still contain entries from the retired calculation.
+    await withE2eDatabase(db => db.query(
+      "insert into dispatcher_background_row_tasks(weld_joint_id,task_key,code) values($1,'e2e-publication','E2E-PUB')", [original.id]))
+    const codes = async () => {
+      const [row] = await attachDispatcherTaskCodesToPage([{ id: original.id, dispatcherTasks: '' }])
+      return row.dispatcherTasks.split(', ')
+    }
+    expect(await codes()).not.toContain('E2E-PUB')
     expect((await getWeldReportSummary({ data: request })).total).toBe(0)
     const gridRequest = { columnFilters: { ...request.columnFilters, search: first }, groupBy: [], route: [], start: 0, end: 100 }
     const empty = await readJournalGrid(gridRequest)
     expect(empty.rowCount).toBe(0)
     const revision = await sourceRevision()
-    for (const [tasks, state] of [
-      ['dispatcher_row_tasks', 'dispatcher_task_index_state'],
-      ['dispatcher_background_row_tasks', 'dispatcher_background_task_index_state'],
-    ]) {
-      // The task facet depends on publication even without a task row filter.
-      const taskFacet = { fieldKey: 'dispatcherTasks' as const, search: first }
-      const previousTaskOptions = await readJournalFilterPage(taskFacet)
-      // Simulate atomic index publication, not a business-fact change. The
-      // synthetic code isolates this test from actual missing-field warnings.
-      await withE2eDatabase(async db => {
-        await db.query('begin')
-        await db.query(`insert into ${tasks}(weld_joint_id,task_key,code) values($1,'e2e-publication','E2E-PUB')`, [original.id])
-        await db.query(`update ${state} set computed_at=clock_timestamp() where id=1`)
-        await db.query('commit')
-      })
-      expect(await sourceRevision()).toBe(revision)
-      expect((await readJournalFilterPage(taskFacet)).revision).not.toBe(previousTaskOptions.revision)
-      await expect(readJournalFilterPage({ ...taskFacet, revision: previousTaskOptions.revision })).rejects.toThrow('Данные журнала изменились')
-      expect((await getWeldReportSummary({ data: request })).total).toBe(1)
-      const found = await readJournalGrid(gridRequest)
-      expect(found.rowCount).toBe(1)
-      expect(found.rows.map(row => row.id)).toEqual([original.id])
-      const grouped = { ...gridRequest, groupBy: ['line' as const], revision: found.revision }
-      expect((await readJournalGrid(grouped)).rows[0].journalGroup?.recordCount).toBe(1)
-      const range = { ...gridRequest, revision: found.revision, anchor: 'line', parts: [{ route: [], start: 0, end: 1, columns: ['joint' as const] }] }
-      expect((await summarizeJournalGridRange(range)).count).toBe(1)
-      const facet = { columnFilters: gridRequest.columnFilters, fieldKey: 'joint' as const, revision: found.revision }
-      expect((await readJournalFilterPage(facet)).total).toBe(1)
-      await expect(readJournalGrid({ ...gridRequest, revision: empty.revision })).rejects.toThrow('Данные журнала изменились')
-      const counts = await countJournalGridSelection({ ...gridRequest, ids: [original.id], routes: [], revision: found.revision })
-      expect(counts.total).toBe(1)
-      await withE2eDatabase(async db => {
-        await db.query('begin')
-        await db.query(`delete from ${tasks} where weld_joint_id=$1 and task_key='e2e-publication'`, [original.id])
-        await db.query(`update ${state} set computed_at=clock_timestamp() where id=1`)
-        await db.query('commit')
-      })
-      expect(await sourceRevision()).toBe(revision)
-      expect((await getWeldReportSummary({ data: request })).total).toBe(0)
-      expect((await readJournalGrid(gridRequest)).rowCount).toBe(0)
-      await expect(readJournalGrid(grouped)).rejects.toThrow('Данные журнала изменились')
-      await expect(summarizeJournalGridRange(range)).rejects.toThrow('Данные журнала изменились')
-      await expect(readJournalFilterPage(facet)).rejects.toThrow('Данные журнала изменились')
-      await expect(countJournalGridSelection({ ...gridRequest, snapshot: counts.snapshot, routes: [], revision: found.revision })).rejects.toThrow('Данные журнала изменились')
-    }
+    // The task facet depends on publication even without a task row filter.
+    const taskFacet = { fieldKey: 'dispatcherTasks' as const, search: first }
+    const previousTaskOptions = await readJournalFilterPage(taskFacet)
+    expect(previousTaskOptions.options.map(option => option.value)).not.toContain('E2E-PUB')
+    // Simulate atomic index publication, not a business-fact change. The
+    // synthetic code isolates this test from actual missing-field warnings.
+    await withE2eDatabase(async db => {
+      await db.query('begin')
+      await db.query(`insert into dispatcher_row_tasks(weld_joint_id,task_key,code) values($1,'e2e-publication','E2E-PUB')`, [original.id])
+      await db.query(`update dispatcher_task_index_state set computed_at=clock_timestamp() where id=1`)
+      await db.query('commit')
+    })
+    expect(await sourceRevision()).toBe(revision)
+    expect((await readJournalFilterPage(taskFacet)).revision).not.toBe(previousTaskOptions.revision)
+    await expect(readJournalFilterPage({ ...taskFacet, revision: previousTaskOptions.revision })).rejects.toThrow('Данные журнала изменились')
+    expect((await getWeldReportSummary({ data: request })).total).toBe(1)
+    expect(await codes()).toContain('E2E-PUB')
+    expect((await readJournalFilterPage(taskFacet)).options.find(option => option.value === 'E2E-PUB')?.count).toBe(1)
+    const found = await readJournalGrid(gridRequest)
+    expect(found.rowCount).toBe(1)
+    expect(found.rows.map(row => row.id)).toEqual([original.id])
+    const grouped = { ...gridRequest, groupBy: ['line' as const], revision: found.revision }
+    expect((await readJournalGrid(grouped)).rows[0].journalGroup?.recordCount).toBe(1)
+    const range = { ...gridRequest, revision: found.revision, anchor: 'line', parts: [{ route: [], start: 0, end: 1, columns: ['joint' as const] }] }
+    expect((await summarizeJournalGridRange(range)).count).toBe(1)
+    const facet = { columnFilters: gridRequest.columnFilters, fieldKey: 'joint' as const, revision: found.revision }
+    expect((await readJournalFilterPage(facet)).total).toBe(1)
+    await expect(readJournalGrid({ ...gridRequest, revision: empty.revision })).rejects.toThrow('Данные журнала изменились')
+    const counts = await countJournalGridSelection({ ...gridRequest, ids: [original.id], routes: [], revision: found.revision })
+    expect(counts.total).toBe(1)
+    await withE2eDatabase(async db => {
+      await db.query('begin')
+      await db.query(`delete from dispatcher_row_tasks where weld_joint_id=$1 and task_key='e2e-publication'`, [original.id])
+      await db.query(`update dispatcher_task_index_state set computed_at=clock_timestamp() where id=1`)
+      await db.query('commit')
+    })
+    expect(await sourceRevision()).toBe(revision)
+    expect((await getWeldReportSummary({ data: request })).total).toBe(0)
+    expect((await readJournalGrid(gridRequest)).rowCount).toBe(0)
+    await expect(readJournalGrid(grouped)).rejects.toThrow('Данные журнала изменились')
+    await expect(summarizeJournalGridRange(range)).rejects.toThrow('Данные журнала изменились')
+    await expect(readJournalFilterPage(facet)).rejects.toThrow('Данные журнала изменились')
+    await expect(countJournalGridSelection({ ...gridRequest, snapshot: counts.snapshot, routes: [], revision: found.revision })).rejects.toThrow('Данные журнала изменились')
   } finally {
     await withE2eDatabase(async db => {
       await db.query("delete from dispatcher_row_tasks where weld_joint_id=$1 and task_key='e2e-publication'", [original.id])
       await db.query("delete from dispatcher_background_row_tasks where weld_joint_id=$1 and task_key='e2e-publication'", [original.id])
       await db.query('update dispatcher_task_index_state set computed_at=$1 where id=1', [original.active])
-      await db.query('update dispatcher_background_task_index_state set computed_at=$1 where id=1', [original.background])
     })
   }
 }))

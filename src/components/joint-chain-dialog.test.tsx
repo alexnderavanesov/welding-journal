@@ -2,6 +2,7 @@ import type { ComponentProps } from 'react'
 import { act, fireEvent, render, screen, within } from '@testing-library/react'
 import { describe, expect, it, vi } from 'vitest'
 
+import { LinePictureOverview } from '@/components/line-picture-overview'
 import { JointChainDialog } from '@/components/joint-chain-dialog'
 import { LNK_VIK_DATE_ORDER_REASON } from '@/lib/lnk-chronology-checks'
 import type {
@@ -364,6 +365,32 @@ describe('JointChainDialog', () => {
     renderDialog({ rows, dispatcherTasks: [task], canRenameRepeatedJoint: false })
 
     expect(screen.queryByRole('button', { name: /Переименовать S1R1/ })).not.toBeInTheDocument()
+  })
+
+  it('preserves the operator’s group choice while the same joint history and tasks refresh', () => {
+    const selected = row({ id: 2, joint: 'F2' })
+    const other = row({ id: 1, joint: 'F1' })
+    const quota: PercentageLineControlTask = { ...percentageTask(other, 'V000'), issue: 'missing', title: 'Назначить контроль' }
+    const welder = percentageTask(selected, 'V001')
+    const view = (current: WeldRow, tasks: PercentageLineControlTask[], highlight: string) => (
+      <LinePictureOverview row={current} tasks={tasks} highlightedTaskKey={highlight}
+        onRunAction={vi.fn()} onOpenInDispatcher={vi.fn()} />
+    )
+    const { rerender } = render(view(selected, [quota, welder], welder.key))
+    const toggle = () => within(screen.getByRole('region', { name: /Назначить контроль/ })).getAllByRole('button')[0]
+    expect(toggle()).toHaveAttribute('aria-expanded', 'false')
+    fireEvent.click(toggle())
+    rerender(view({ ...selected, isometry: 'ISO-F2' }, [{ ...quota }, welder], welder.key))
+    expect(toggle()).toHaveAttribute('aria-expanded', 'true')
+    fireEvent.click(screen.getByRole('button', { name: 'Свернуть все' }))
+    rerender(view({ ...selected }, [quota, welder], welder.key))
+    expect(toggle()).toHaveAttribute('aria-expanded', 'false')
+    fireEvent.click(screen.getByRole('button', { name: 'Раскрыть все' }))
+    expect(toggle()).toHaveAttribute('aria-expanded', 'true')
+    rerender(view(other, [quota, welder], welder.key))
+    expect(toggle()).toHaveAttribute('aria-expanded', 'false')
+    rerender(view(other, [quota, welder], quota.key))
+    expect(toggle()).toHaveAttribute('aria-expanded', 'true')
   })
 
   it('keeps the selected joint when opening a line quota from the line picture', async () => {

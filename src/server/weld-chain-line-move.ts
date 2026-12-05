@@ -10,12 +10,13 @@ import type { WeldRow } from '@/lib/dispatcher-types'
 import {
   getPstoLineIdentityKey,
   normalizePstoLineIdentity,
+  normalizePstoLineIdentityPart,
   type PstoWeldLineMoveDisposition,
 } from '@/lib/psto-line-assignment'
 import { normalizeJointChainPart, parseJointChainName } from '@/lib/joint-chain'
-import { getJointChainRows } from '@/lib/repeated-joint-row-utils'
+import { compareJointChainRows, resolveJointChainMembers } from '@/lib/repeated-joint-row-utils'
 import { loadControlProcessSettingsFromTransaction } from '@/server/control-process-settings'
-import { normalizeWeldChainLineMovePlan } from '@/server/joint-chain-line-move-guard'
+import { assertNoStoredChainLinksForSingleMove, normalizeWeldChainLineMovePlan } from '@/server/joint-chain-line-move-guard'
 import { getDispatcherDirtyScopes, markDispatcherTaskIndexDirty } from '@/server/dispatcher-task-index-dirty'
 import { assertSecurityScope } from '@/server/security-functions'
 import { syncSystemDocumentsForWeldChangesInTransaction } from '@/server/system-document-index'
@@ -83,7 +84,7 @@ export async function moveWeldJointChainRecord(data: WeldPayload) {
     if (!targetIdentity.projectTitle || !targetIdentity.subtitleCode || !targetIdentity.line) {
       throw new Error('Для переноса цепочки укажите проект, шифр и линию.')
     }
-    if (normalizeJointChainPart(sourceIdentity.line) === normalizeJointChainPart(targetIdentity.line)) {
+    if (normalizePstoLineIdentityPart(sourceIdentity.line) === normalizePstoLineIdentityPart(targetIdentity.line)) {
       throw new Error('Новая линия совпадает с текущей линией цепочки.')
     }
 
@@ -132,8 +133,8 @@ export async function moveWeldJointChainRecord(data: WeldPayload) {
     )
     if (
       getPstoLineIdentityKey(draftSource) !== targetIdentityKey ||
-      normalizeJointChainPart(sourceIdentity.projectTitle) !== normalizeJointChainPart(targetIdentity.projectTitle) ||
-      normalizeJointChainPart(sourceIdentity.subtitleCode) !== normalizeJointChainPart(targetIdentity.subtitleCode) ||
+      normalizePstoLineIdentityPart(sourceIdentity.projectTitle) !== normalizePstoLineIdentityPart(targetIdentity.projectTitle) ||
+      normalizePstoLineIdentityPart(sourceIdentity.subtitleCode) !== normalizePstoLineIdentityPart(targetIdentity.subtitleCode) ||
       normalizeJointChainPart(storedSource.joint) !== normalizeJointChainPart(draftSource.joint)
     ) {
       throw new Error(
@@ -141,11 +142,14 @@ export async function moveWeldJointChainRecord(data: WeldPayload) {
       )
     }
 
-    const chainRows = getJointChainRows(
+    const chain = resolveJointChainMembers(
       sourceScopeRows as WeldRow[],
       storedSource,
       initialContext.systemIndexSettings,
     )
+    if (chain.ambiguity) throw new Error(chain.ambiguity)
+    if (chain.members.length <= 1) await assertNoStoredChainLinksForSingleMove(tx, [storedSource.id], chain.namesakeReason ? [storedSource.id] : [])
+    const chainRows = chain.members.sort((left, right) => compareJointChainRows(left, right, initialContext.systemIndexSettings))
     const hasEarlyCoilDecision = await hasActiveEarlyCoilDecisionForSource(tx, storedSource.id)
     if (chainRows.length <= 1 && !hasEarlyCoilDecision && !storedSource.pstoExceptionBasis) {
       throw new Error(`Цепочка ${rootJoint} уже изменилась. Вернитесь к форме и повторите перенос.`)

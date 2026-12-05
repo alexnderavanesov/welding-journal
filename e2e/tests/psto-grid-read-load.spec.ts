@@ -281,7 +281,7 @@ test('200k ПСТО: paged current-cycle filters and sorting retain raw facts an
     const taskReads = statements.filter(statement => statement.table === 'dispatcher_row_tasks')
     expect(taskReads).toHaveLength(1)
     const taskScopes = taskReads[0]!.parameters.filter(Array.isArray)
-    expect(taskScopes).toHaveLength(2) // active/background branches of one query
+    expect(taskScopes).toHaveLength(1)
     for (const scope of taskScopes) expect([...(scope as number[])].sort((a, b) => a - b)).toEqual(ids)
     return result
   }

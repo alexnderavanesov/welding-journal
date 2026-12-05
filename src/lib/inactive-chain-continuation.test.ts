@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest'
 import type { WeldRow } from './dispatcher-types'
 import { buildRepeatedJointTasks } from './repeated-joint-tasks'
-import { buildDispatcherTaskCodeIndexRows, buildMergedDispatcherTaskCodes } from './dispatcher-task-row-codes'
+import { buildDispatcherTaskCodeIndexRows, buildDispatcherCodesByRowId } from './dispatcher-task-row-codes'
 import { buildJointNextActions } from './joint-next-actions'
 import { evaluateEarlyCoilCandidate } from './early-coil-candidate'
 import { getDispatcherTaskActionSpecs } from './dispatcher-task-actions-model'
@@ -79,7 +79,7 @@ describe('inactive rejected branch: history is retained, continuation is not req
       if (!inactive) expect(tasks[0]).toMatchObject({ kind: 'create', targetJoint })
       const index = buildDispatcherTaskCodeIndexRows(tasks, [current])
       expect(index).toHaveLength(inactive ? 0 : 1)
-      expect(buildMergedDispatcherTaskCodes(index, []).allByRowId.has(1)).toBe(!inactive)
+      expect(buildDispatcherCodesByRowId(index).has(1)).toBe(!inactive)
       expect(current.uzkResult).toBe(uzkResult)
     }
   })

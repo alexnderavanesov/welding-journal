@@ -626,13 +626,8 @@ test('other writer, return to window and idle selection keep the displayed rows;
     await editor(page).getByRole('button', { name: 'Сохранить', exact: true }).click()
     await expect(page.getByText(/уже изменен другим пользователем/)).toBeVisible()
     await expect(editor(page).getByLabel('Изометрия', { exact: true })).toHaveValue('MY-UNSAVED-DRAFT')
-    await Promise.all([
-      page.waitForEvent('dialog').then(async dialog => {
-        expect(dialog.message()).toContain('потерять несохранённые изменения')
-        await dialog.accept()
-      }),
-      editor(page).getByRole('button', { name: 'Отмена', exact: true }).click(),
-    ])
+    await editor(page).getByRole('button', { name: 'Отмена', exact: true }).click()
+    await page.getByRole('button', { name: 'Закрыть без сохранения', exact: true }).click()
     await expect(editor(page)).toBeHidden()
     await page.getByRole('button', { name: 'Обновить таблицу', exact: true }).click()
     await expect(frame(page)).toHaveAttribute('aria-busy', 'false')

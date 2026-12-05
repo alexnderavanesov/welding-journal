@@ -20,15 +20,6 @@ export type DispatcherTaskCodeRow = {
   code: string
 }
 
-export function buildMergedDispatcherTaskCodes(
-  activeTaskRows: DispatcherTaskCodeRow[],
-  backgroundTaskRows: DispatcherTaskCodeRow[],
-) {
-  const activeByRowId = buildDispatcherCodesByRowId(activeTaskRows)
-  const allByRowId = buildDispatcherCodesByRowId([...activeTaskRows, ...backgroundTaskRows])
-  return { activeByRowId, allByRowId }
-}
-
 export function buildDispatcherTaskIndexRows(tasks: DispatcherTask[], rows: WeldRow[]): DispatcherTaskIndexRow[] {
   return buildDispatcherTaskIndexRowsWithMode(tasks, rows, false)
 }
@@ -183,7 +174,7 @@ export function compareDispatcherTaskCodes(left: string, right: string) {
   return systemWarningOrder || left.localeCompare(right, 'ru', { numeric: true })
 }
 
-function buildDispatcherCodesByRowId(taskRows: DispatcherTaskCodeRow[]) {
+export function buildDispatcherCodesByRowId(taskRows: DispatcherTaskCodeRow[]) {
   const result = new Map<number, string>()
   const sets = new Map<number, Set<string>>()
   for (const taskRow of taskRows) {

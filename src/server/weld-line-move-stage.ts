@@ -16,7 +16,7 @@ import { calculateFinalStatus } from '@/lib/weld-status'
 import { buildPstoContextualStageCorrection } from '@/lib/psto-contextual-stage-correction'
 import { loadControlProcessSettingsFromTransaction } from '@/server/control-process-settings'
 import { type SystemDocumentSequenceTransaction } from '@/server/system-document-sequences'
-import { hasPstoLifecycleHistory, loadServerWeldValidationContext } from '@/server/weld-save-validation'
+import { hasPstoLifecycleHistory, type ServerWeldValidationContext } from '@/server/weld-save-validation'
 import { and, sql } from 'drizzle-orm'
 import { getPstoChainDecision, getPstoProgramState } from '@/lib/psto-chain-policy'
 import { normalizePstoLineIdentityPart } from '@/lib/psto-line-assignment'
@@ -43,7 +43,7 @@ export async function preparePstoLineMoveRecordInTransaction({
   tx: SystemDocumentSequenceTransaction
   record: WeldRow
   previousStored: WeldJoint
-  validationContext: Awaited<ReturnType<typeof loadServerWeldValidationContext>>
+  validationContext: ServerWeldValidationContext
   processSettings: Awaited<ReturnType<typeof loadControlProcessSettingsFromTransaction>>
   disposition?: PstoWeldLineMoveDisposition
 }) {

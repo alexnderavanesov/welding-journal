@@ -2,7 +2,7 @@ import { describe, expect, it } from 'vitest'
 import { buildLineConsistencyTasks } from './line-consistency-tasks'
 import { buildPercentageLineControlTasks } from './percentage-line-tasks'
 import { getDispatcherTaskCode, isDispatcherTaskEnabled, DEFAULT_DISPATCHER_SETTINGS } from './dispatcher-settings'
-import { buildDispatcherTaskCodeIndexRows, buildMergedDispatcherTaskCodes } from './dispatcher-task-row-codes'
+import { buildDispatcherTaskCodeIndexRows, buildDispatcherCodesByRowId } from './dispatcher-task-row-codes'
 import { serializeDispatcherTaskIndexPayload, parseDispatcherTaskIndexPayload } from './dispatcher-task-index-payload'
 import type { RepeatedJointTask, WeldRow } from './dispatcher-types'
 import { calculateLineProgram } from './line-program-calculation'
@@ -16,7 +16,7 @@ const row = (id: number, extra: Partial<WeldRow> = {}): WeldRow => ({ id, projec
 function indexed(tasks: RepeatedJointTask[], rows: WeldRow[]) {
   const savedTasks = parseDispatcherTaskIndexPayload(serializeDispatcherTaskIndexPayload(tasks)).tasks
   const storedIndex = buildDispatcherTaskCodeIndexRows(savedTasks, rows)
-  return { savedTasks, storedIndex, virtual: buildMergedDispatcherTaskCodes(storedIndex, []).allByRowId }
+  return { savedTasks, storedIndex, virtual: buildDispatcherCodesByRowId(storedIndex) }
 }
 
 describe('line-program rules through dispatcher persistence and virtual fields', () => {

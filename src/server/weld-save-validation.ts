@@ -155,7 +155,7 @@ function getQualificationSettings(settingsByKey: ReadonlyMap<string, unknown>, o
 export async function loadServerWeldValidationContext(
   db: ValidationDb,
   lineScopeRows: readonly Pick<WeldInput, 'projectTitle' | 'subtitleCode' | 'line'>[],
-): Promise<ServerWeldValidationContext> {
+) {
   const normalizedProjectTitle = sql<string>`lower(btrim(coalesce(${weldJoints.projectTitle}, '')))`
   const normalizedSubtitleCode = sql<string>`lower(btrim(coalesce(${weldJoints.subtitleCode}, '')))`
   const normalizedLine = sql<string>`lower(btrim(coalesce(${weldJoints.line}, '')))`
@@ -249,7 +249,7 @@ export async function loadServerWeldValidationContext(
         cancellationBasis: String(row.cancellationBasis ?? '').trim(),
       },
     ]))),
-  }
+  } satisfies ServerWeldValidationContext
 }
 
 /** Evaluate supplied worksheet facts without returning welder cards, permits or suspensions. */

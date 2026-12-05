@@ -129,12 +129,7 @@ test('journal note spans the full form width at desktop and narrow sizes', async
     await expect(note).toHaveValue('Проверка ширины примечания без сохранения стыка')
     await editor.screenshot({ path: info.outputPath(`journal-note-full-width-${width}.png`) })
   }
-  const discard = page.waitForEvent('dialog').then(async prompt => {
-    expect(prompt.type()).toBe('confirm')
-    expect(prompt.message()).toBe('Закрыть карточку и потерять несохранённые изменения?')
-    await prompt.accept()
-  })
   await editor.getByRole('button', { name: 'Отмена', exact: true }).click()
-  await discard
+  await page.getByRole('button', { name: 'Закрыть без сохранения', exact: true }).click()
   await expect(editor).toHaveCount(0)
 })

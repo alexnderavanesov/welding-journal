@@ -46,7 +46,7 @@ export function WeldFormFooter({
         ) : null}
       </div>
       <div className="flex shrink-0 justify-end gap-2">
-        <Button variant="outline" onClick={onCancel}>
+        <Button variant="outline" data-weld-editor-close onClick={onCancel}>
           Отмена
         </Button>
         <Button onClick={onSave} disabled={busy || Boolean(saveBlockReason)} title={saveBlockReason ?? undefined}>

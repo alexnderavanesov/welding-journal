@@ -12,7 +12,7 @@ import { syncPreHeatTreatmentDocumentsInTransaction } from '@/server/pre-heat-tr
 import { syncSystemDocumentsForWeldChangesInTransaction, upsertSourcedSystemDocumentInTransaction } from '@/server/system-document-index'
 import { withE2eDatabase } from '../database'
 import { cleanupLineProgramProjects, withLineProgramFixture } from '../line-program-fixtures'
-import { rpcName } from '../rpc'
+import { deserializeRpcPayload, rpcName } from '../rpc'
 import { readJournalGrid as raw_readJournalGrid } from '@/server/journal-grid'
 
 const project = 'E2E delete and recreate with shared history'
@@ -272,3 +272,66 @@ const readJournalGrid = asE2eOwner(raw_readJournalGrid, 'welding.view')
 const loadRemoteGeneratedDocument = asE2eOwner(raw_loadRemoteGeneratedDocument, 'documents.export')
 const loadRemoteGeneratedDocumentRows = asE2eOwner(raw_loadRemoteGeneratedDocumentRows, 'documents.view')
 const loadRemoteGeneratedDocumentHistory = asE2eOwner(raw_loadRemoteGeneratedDocumentHistory, 'documents.view')
+
+test('ЗНИ: ПКМ удаляет весь выбор, а архив и счётчик исключают уже удалённые документы', async ({ page }) => {
+  const { rows } = await withLineProgramFixture(async db => {
+    const { rows: joints } = await db.query<{ id: number }>(`insert into weld_joints(project_title,subtitle_code,line,joint)
+      select $1,'BULK','BULK','F'||n from generate_series(1,4) n returning id`, [project])
+    const documents = await db.query<{ id: number; title: string }>(`insert into generated_documents(type,title,file_name,mime_type,row_count)
+      select 'zni','BULK-ZNI-'||n,'document.xlsx','application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',1
+      from generate_series(1,4) n returning id,title`)
+    await db.query('insert into generated_document_weld_joints(document_id,weld_joint_id) select * from unnest($1::int[],$2::int[])',
+      [documents.rows.map(row => row.id), joints.map(row => row.id)])
+    return documents
+  })
+  await page.goto('/documents?type=zni')
+  await page.getByRole('button', { name: 'ЗНИ', exact: true }).click()
+  const counts = async (count: number) => {
+    await expect(page.locator('.document-grid-footer')).toContainText(`Выбрано: ${count}`)
+    await expect(page.getByRole('button', { name: `Архив (${count})`, exact: true })).toBeVisible()
+  }
+  for (const row of rows.slice(0, 3)) await (await documentGridRow(page, row.title)).checkbox.check()
+  await counts(3)
+  await withE2eDatabase(db => db.query('delete from generated_documents where id=$1', [rows[2].id]))
+  await page.reload()
+  await counts(2)
+  const menu = page.getByTestId('context-action-menu')
+  await (await documentGridRow(page, rows[3].title)).titleCell.click({ button: 'right' })
+  await expect(menu.getByText('Удалить', { exact: true })).toBeVisible()
+  await expect(menu.getByText(/Удалить выбранные/)).toHaveCount(0)
+  await page.keyboard.press('Escape')
+
+  const confirm = page.getByRole('dialog').filter({ has: page.getByRole('heading', { name: 'Удалить выбранные документы' }) })
+  const previews: unknown[] = []
+  page.on('request', request => {
+    if (rpcName(request.url()).startsWith('previewGeneratedDocumentDeletion_')) {
+      previews.push(deserializeRpcPayload(request.postData()!))
+    }
+  })
+  const openDeletion = async () => {
+    const before = previews.length
+    await (await documentGridRow(page, rows[0].title)).titleCell.click({ button: 'right' })
+    await menu.getByText('Удалить выбранные (2)', { exact: true }).click()
+    await expect(confirm).toContainText(rows[1].title)
+    expect(previews.slice(before)).toEqual([expect.objectContaining({ data: { type: 'zni', ids: rows.slice(0, 2).map(row => row.id) } })])
+  }
+  await openDeletion()
+  await confirm.getByRole('button', { name: 'Отмена', exact: true }).click()
+  await counts(2)
+  await openDeletion()
+  await withE2eDatabase(db => db.query("update generated_documents set updated_at=updated_at+interval '1 second' where id=$1", [rows[1].id]))
+  await confirm.getByRole('button', { name: 'Удалить', exact: true }).click()
+  await expect(page.getByText(/Документ уже изменен другим пользователем/)).toBeVisible()
+  const surviving = () => withE2eDatabase(async db => (await db.query<{ id: number }>(
+    'select id from generated_documents where id=any($1::int[]) order by id',[rows.map(row => row.id)])).rows.map(row => row.id))
+  expect(await surviving()).toEqual([rows[0].id, rows[1].id, rows[3].id])
+  await page.reload()
+  await openDeletion()
+  const writes: string[] = []
+  page.on('request', request => { if (rpcName(request.url()).startsWith('deleteRemoteGeneratedDocument_')) writes.push(request.url()) })
+  await confirm.getByRole('button', { name: 'Удалить', exact: true }).click()
+  await counts(0)
+  expect(writes).toHaveLength(1)
+  expect(await surviving()).toEqual([rows[3].id])
+  await expect((await documentGridRow(page, rows[3].title)).checkbox).not.toBeChecked()
+})

@@ -540,13 +540,8 @@ export function registerWeldGridContract(report: GridReport) {
     await expect(page.getByRole('heading', { name: editHeading, exact: true })).toBeVisible()
     await page.getByRole('dialog').getByRole('textbox', { name: isWorkflow ? editHeading : 'Линия', exact: true }).fill('AG-')
     if (!isWorkflow) await expect(page.getByRole('dialog').getByRole('button', { name: /^AG-000/ }).first()).toBeVisible()
-    const discardChangedLine = isWorkflow ? undefined : page.waitForEvent('dialog').then(async prompt => {
-      expect(prompt.type()).toBe('confirm')
-      expect(prompt.message()).toBe('Закрыть карточку и потерять несохранённые изменения?')
-      await prompt.accept()
-    })
     await page.keyboard.press('Escape')
-    await discardChangedLine
+    if (!isWorkflow) await page.getByRole('button', { name: 'Закрыть без сохранения', exact: true }).click()
     await expect(page.getByRole('heading', { name: editHeading, exact: true })).toHaveCount(0)
     await expect(page.getByRole('searchbox')).toHaveValue(PROJECT)
     if (isWorkflow) {

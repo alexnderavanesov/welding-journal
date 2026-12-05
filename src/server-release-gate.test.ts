@@ -15,7 +15,7 @@ afterEach(() => vi.unstubAllEnvs())
 
 it('blocks actual production entry before SSR, RPC and maintenance dispatch', async () => {
   const { default: server } = await import('./server')
-  for (const [path, method] of [['/journal', 'GET'], ['/_serverFn/stale-save', 'POST'], ['/api/maintenance/dispatcher-refresh', 'POST']]) {
+  for (const [path, method] of [['/journal', 'GET'], ['/_serverFn/stale-save', 'POST'], ['/api/maintenance/dispatcher-prewarm', 'POST']]) {
     expect((await server.fetch(new Request(`http://local${path}`, { method }))).status).toBe(503)
   }
   expect(handler).not.toHaveBeenCalled()

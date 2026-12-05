@@ -42,8 +42,8 @@ import {
 } from '@/lib/weld-form-save-reasons'
 import { getMissingWeldImportIdentityFields } from '@/lib/weld-import-identity'
 import { validateManualJointName } from '@/lib/joint-name'
-import { normalizeJointChainPart, parseJointChainName } from '@/lib/joint-chain'
-import { getJointChainRows } from '@/lib/repeated-joint-row-utils'
+import { parseJointChainName } from '@/lib/joint-chain'
+import { getNamesakeCorrectionTargetReason, resolveJointChainMembers } from '@/lib/repeated-joint-row-utils'
 import { isSystemWdiMode } from '@/lib/wdi'
 import { ALL_LNK_FIELD_METHODS as LNK_METHODS } from '@/lib/report-config'
 import type { StampSelectOptionLike } from '@/lib/weld-journal-mutation-types'
@@ -56,6 +56,7 @@ import {
   getPstoLineIdentityKey,
   hasPstoLifecycleData,
   normalizePstoLineIdentity,
+  normalizePstoLineIdentityPart,
   type PstoLineIdentity,
   hasPrimaryLnkHistoryBeforePstoAssignment,
 } from '@/lib/psto-line-assignment'
@@ -455,13 +456,18 @@ function getImportPstoLineMoveBlockReason(
 
   const parsedJoint = parseJointChainName(String(existingRow.joint ?? ''), systemIndexSettings)
   const rootJoint = parsedJoint.base || String(existingRow.joint ?? '').trim()
-  const chainRows = getJointChainRows(rowsByLineKey.get(sourceKey) ?? [], existingRow, systemIndexSettings)
+  const { members: chainRows, ambiguity, namesakeReason } = resolveJointChainMembers(rowsByLineKey.get(sourceKey) ?? [], existingRow, systemIndexSettings)
+  if (ambiguity) return ambiguity
+  if (namesakeReason) {
+    const reason = getNamesakeCorrectionTargetReason(rowsByLineKey.get(targetKey) ?? [], candidate, systemIndexSettings)
+    if (reason) return reason
+  }
   const belongsToChain = Boolean(existingRow.pstoExceptionBasis) || parsedJoint.segments.length > 0 || chainRows.length > 1
   if (belongsToChain) {
     const sourceIdentity = normalizePstoLineIdentity(existingRow)
     const projectOrSubtitleChanged = (
-      normalizeJointChainPart(sourceIdentity.projectTitle) !== normalizeJointChainPart(targetIdentity.projectTitle) ||
-      normalizeJointChainPart(sourceIdentity.subtitleCode) !== normalizeJointChainPart(targetIdentity.subtitleCode)
+      normalizePstoLineIdentityPart(sourceIdentity.projectTitle) !== normalizePstoLineIdentityPart(targetIdentity.projectTitle) ||
+      normalizePstoLineIdentityPart(sourceIdentity.subtitleCode) !== normalizePstoLineIdentityPart(targetIdentity.subtitleCode)
     )
     if (projectOrSubtitleChanged) {
       return `Проект и шифр цепочки ${rootJoint} нельзя менять импортом. ` +

@@ -43,7 +43,11 @@ test('subtitle dropdown keeps a compact header, multiple choices, search and pro
     }
     expect(codeBox.x).toBeGreaterThan(projectBox.x + projectBox.width)
     expect(codeBox.width).toBeCloseTo(projectBox.width, 0)
-    expect(codeBox.x + codeBox.width).toBeCloseTo(settingsBox.x + settingsBox.width, 0)
+    const reset = settings.getByRole('button', { name: 'Сбросить параметры статистики' })
+    const resetBox = (await reset.boundingBox())!
+    expect(resetBox.x).toBeGreaterThan(codeBox.x + codeBox.width)
+    expect(resetBox.y).toBeCloseTo(codeBox.y, 0)
+    expect(resetBox.x + resetBox.width).toBeCloseTo(settingsBox.x + settingsBox.width, 0)
     await selectStatisticsProjects(page, project)
     await period.selectOption('custom')
     await page.getByLabel('Период с', { exact: true }).fill('2026-09-01')
@@ -155,6 +159,18 @@ test('subtitle dropdown keeps a compact header, multiple choices, search and pro
     expect(narrowCode.x).toBeCloseTo(narrowProject.x, 0)
     expect(narrowCode.width).toBeCloseTo(narrowProject.width, 0)
     expect(narrowCode.x + narrowCode.width).toBeLessThanOrEqual(420)
+    await settings.getByRole('group', { name: 'Единица' }).getByText('WDI').click()
+    await settings.getByRole('group', { name: 'Тип стыка' }).getByText('F поле').click()
+    await reset.click()
+    await expect(period).toHaveValue('currentMonth')
+    await expect(trigger).toContainText('Все шифры')
+    await expect(projectTrigger).toContainText('Все проекты')
+    await expect.poll(() => {
+      const params = new URL(page.url()).searchParams
+      return ['period','from','to','unit','joints','project','subtitle'].filter(key => params.has(key))
+    }).toEqual([])
+    await expect(page.getByRole('button', { name: 'Скрыть настройки', exact: true })).toBeVisible()
+
   } finally {
     await page.close()
     await cleanupLineProgramProjects([project, otherProject])

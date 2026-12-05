@@ -38,7 +38,7 @@ type JointHistoryOverviewProps = {
   onOpenReport: (row: WeldRow, report: ReportTarget) => void
   onShowInReport: (row: WeldRow) => void
   onEditRow: (row: WeldRow) => void
-  onRunNextAction: (row: WeldRow, action: JointNextAction) => void
+  onRunNextAction?: (row: WeldRow, action: JointNextAction) => void
   onOpenTasks: () => void
 }
 
@@ -66,7 +66,6 @@ export function JointHistoryOverview({
   const preLabel = getJointPreHeatTreatmentLabel(displayRow)
   const pstoLabel = getJointPstoAssignmentLabel(displayRow)
     ?? (cycles.length === 0 ? getJointPstoStartLabel(displayRow) : null)
-  const nextActions = buildJointNextActions(row, dispatcherTasks, controlProcessSettings).slice(0, 1)
   const mainControls = LNK_METHODS.filter((method) => [
     row[method.enabledKey],
     row[method.requestKey],
@@ -107,11 +106,11 @@ export function JointHistoryOverview({
         </div>
       </div>
 
-      <NextActionsPanel
+      {onRunNextAction ? <NextActionsPanel
         row={row}
-        actions={nextActions}
+        actions={buildJointNextActions(row, dispatcherTasks, controlProcessSettings).slice(0, 1)}
         onRunNextAction={onRunNextAction}
-      />
+      /> : null}
 
       <div className="divide-y divide-slate-200">
         <HistorySection title="Сварка">
@@ -208,7 +207,7 @@ function NextActionsPanel({
 }: {
   row: WeldRow
   actions: JointNextAction[]
-  onRunNextAction: JointHistoryOverviewProps['onRunNextAction']
+  onRunNextAction: NonNullable<JointHistoryOverviewProps['onRunNextAction']>
 }) {
   return (
     <section className="mt-4 overflow-hidden rounded-md border border-slate-200 bg-white">

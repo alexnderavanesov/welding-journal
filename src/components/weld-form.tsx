@@ -1,4 +1,6 @@
-import { useWorkspaceNavigationGuard, useWorkspaceParam } from '@/lib/workspace-navigation'
+import { useWorkspaceParam } from '@/lib/workspace-navigation'
+import { useConfirmAction } from '@/lib/confirm-action-context'
+import { discardWorkspaceDraftPrompt, useWorkspaceFormGuard } from '@/lib/use-workspace-form-navigation'
 import { WorkClosureEditor } from './work-closure-editor'
 import { previewControlRequestRemoval } from '@/server/weld-mutations-api'
 import { getClearedControlAssignments } from '@/lib/control-assignment-request-removal'
@@ -48,6 +50,8 @@ import {
 
 export type { StampSelectOption, StampSelectOptions } from '@/lib/weld-form-utils'
 
+const discardWeldDraftPrompt = { ...discardWorkspaceDraftPrompt, focusConfirm: true }
+
 type WeldFormProps = {
   closureAccess?: 'view' | 'edit'
   onOpenRoot?: (id: number) => void
@@ -66,7 +70,7 @@ type WeldFormProps = {
   onRunRootCauseAction?: (action: WorkflowRootCauseAction) => void
 }
 
-export type WeldFormLineIdentity = Pick<WeldInput, 'projectTitle' | 'subtitleCode' | 'line'>
+export type WeldFormLineIdentity = Pick<WeldInput, 'projectTitle' | 'subtitleCode' | 'line'> & { targetJoint?: string }
 
 export type WeldFormPreSaveDecision = {
   status: 'required' | 'resolved' | 'error'
@@ -113,11 +117,14 @@ export function WeldForm({
   const contentRef = useRef<HTMLDivElement | null>(null)
   const fieldRefs = useRef<Partial<Record<WeldFieldKey, HTMLInputElement | HTMLSelectElement | HTMLButtonElement | null>>>({})
   const validationDraft = useDebouncedValue(draft, 120)
+  const targetJoint = value.id && (draft.line !== value.line || draft.projectTitle !== value.projectTitle || draft.subtitleCode !== value.subtitleCode) &&
+    draft.joint !== value.joint ? String(draft.joint ?? '') : undefined
   const lineIdentity = useMemo<WeldFormLineIdentity>(() => ({
     projectTitle: draft.projectTitle,
     subtitleCode: draft.subtitleCode,
     line: draft.line,
-  }), [draft.line, draft.projectTitle, draft.subtitleCode])
+    ...(targetJoint !== undefined ? { targetJoint } : {}),
+  }), [draft.line, draft.projectTitle, draft.subtitleCode, targetJoint])
   const debouncedLineIdentity = useDebouncedValue(lineIdentity, 320)
   const [immediateSaveBlockReason, setImmediateSaveBlockReason] = useState<string | null>(null)
   const fieldsByGroup = useMemo(
@@ -135,10 +142,16 @@ export function WeldForm({
     [draft, fieldsByGroup, isEditing, value],
   )
   const dirty = edited.size > 0
-  const shouldKeepDraft = () => busy || (dirty && !window.confirm('Закрыть карточку и потерять несохранённые изменения?'))
-  useWorkspaceNavigationGuard(dirty || busy, (current, next) =>
-    (current.pathname !== next.pathname || ['editor','field'].some(key => current.searchParams.get(key) !== next.searchParams.get(key))) && shouldKeepDraft())
-  const closeEditor = () => { if (!shouldKeepDraft()) onCancel() }
+  const confirm = useConfirmAction(true)
+  const allowLeave = useWorkspaceFormGuard(dirty, busy, ['editor', 'field'], discardWeldDraftPrompt)
+  const closeEditor = async () => {
+    if (busy) return
+    if (dirty) {
+      if (!await confirm(discardWeldDraftPrompt)) return
+      allowLeave()
+    }
+    onCancel()
+  }
 
   const resolvedStampSelectOptions = useMemo(
     () => resolveStampSelectOptions(stampSelectOptions, validationDraft),
@@ -222,6 +235,7 @@ export function WeldForm({
       if (event.isComposing || contentRef.current?.querySelector('[data-active-closure-editor]')) return
 
       const target = event.target
+      if (event.key === 'Enter' && target instanceof HTMLElement && target.closest('[data-weld-editor-close]')) return
       const isTextArea = target instanceof HTMLTextAreaElement
       const isAltSave = event.altKey && (event.code === 'KeyS' || event.key.toLowerCase() === 's')
       const isSaveShortcut = event.key === 'Enter' || isAltSave

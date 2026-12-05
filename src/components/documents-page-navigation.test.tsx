@@ -94,7 +94,7 @@ vi.mock('@/lib/system-document-storage', () => ({
 }))
 
 vi.mock('@/lib/generated-document-storage', () => ({
-  deleteGeneratedDocument: vi.fn(),
+  deleteGeneratedDocuments: vi.fn(),
   downloadGeneratedDocument,
   downloadGeneratedDocumentArchive: vi.fn(),
   loadGeneratedDocumentHistoryGrid,

@@ -23,7 +23,7 @@ export function WeldFormHeader({ draft, isEditing, onCancel }: WeldFormHeaderPro
         </p>
       </div>
       {isEditing && draft.id && can('history.joint') ? <a href={`/activity?jointId=${draft.id}`} target="_blank" rel="noopener noreferrer" className="ml-auto mr-4 text-sm text-sky-700 underline">История изменений</a> : null}
-      <Button variant="ghost" size="icon" onClick={onCancel} aria-label="Закрыть">
+      <Button variant="ghost" size="icon" data-weld-editor-close onClick={onCancel} aria-label="Закрыть">
         <X className="h-4 w-4" />
       </Button>
     </div>

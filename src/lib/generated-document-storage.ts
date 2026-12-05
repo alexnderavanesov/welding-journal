@@ -63,8 +63,9 @@ export async function loadGeneratedDocument(id: number) {
   return getRemoteGeneratedDocument({ data: { id } })
 }
 
-export async function deleteGeneratedDocument(id: number, expectedUpdatedAt: string) {
-  await deleteRemoteGeneratedDocument({ data: { id, expectedUpdatedAt } })
+export async function deleteGeneratedDocuments(documents: readonly Pick<StoredGeneratedDocument, 'id' | 'updatedAt'>[]) {
+  const targets = documents.map(({ id, updatedAt }) => ({ id, expectedUpdatedAt: updatedAt }))
+  await deleteRemoteGeneratedDocument({ data: targets.length === 1 ? targets[0] : { targets } })
   notifyGeneratedDocumentStorageChanged()
 }
 

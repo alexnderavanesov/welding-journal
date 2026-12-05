@@ -77,7 +77,7 @@ import {
   type StoredDocumentTemplate,
 } from '@/lib/document-template-storage'
 import {
-  deleteGeneratedDocument,
+  deleteGeneratedDocuments,
   downloadGeneratedDocumentArchive,
   downloadGeneratedDocument,
   loadGeneratedDocumentHistoryGrid,
@@ -141,6 +141,7 @@ import {
   WELD_JOINTS_QUERY_KEY,
 } from '@/lib/weld-query-utils'
 import { getDocumentGenerationData, getDocumentGenerationScopeOptions } from '@/server/weld-read-api'
+import { previewGeneratedDocumentDeletion } from '@/server/generated-documents'
 import { buildWeldColumnValueFilter, parseWeldColumnChoiceFilter } from '@/lib/weld-table-filtering'
 import {
   DOCUMENT_HISTORY_COLUMNS_STORAGE_KEY,
@@ -1346,7 +1347,7 @@ function GeneratedDocumentsPanel({
     ...request, search: request.search ?? gridSearch, types: [...historyTypes], columnFilters: request.selectionOnly ? {} : columnFilters,
     ...(request.selectionOnly || navigationDocumentId === null ? {} : { documentId: navigationDocumentId }),
   })
-  const { selectedDocuments, setSelectedDocuments, resolveDocuments, sourceRevision, refresh, selectionError, selectionPending } =
+  const { selectedDocuments, setSelectedDocuments, removeFromSelection, resolveDocuments, resolveSelection, sourceRevision, refresh, selectionError, selectionPending } =
     useDocumentGridController(historyStorageKey, loadRows, JSON.stringify([columnFilters, navigationDocumentId, gridSearch]))
   const hasActiveFilters = hasDocumentHistoryFilters(columnFilters)
   useDocumentEscapeKey({
@@ -1359,19 +1360,31 @@ function GeneratedDocumentsPanel({
     clearFocus()
     setColumnFilters(current => { const next = { ...current }; if (value) next[key] = value; else delete next[key]; return next })
   }
-  const deleteDocumentRecord = async (documentRecord: StoredGeneratedDocument) => {
+  const mayDelete = allowDelete && can('documents.delete')
+  const deleteDocumentRecords = async (clicked: StoredGeneratedDocument, useSelection = false) => {
+    if (!mayDelete) return
     setOpenRowsError(null)
     try {
-      if (!(await requireDeletePassword(`удаление документа «${documentRecord.title}»`))) return
+      const documents = useSelection
+        ? await resolveSelection(ids => previewGeneratedDocumentDeletion({ data: { type: documentType, ids: ids.map(Number) } }))
+        : [clicked]
+      if (!documents?.length) return
+      const multiple = documents.length > 1
+      const action = multiple ? `удаление выбранных документов (${documents.length})` : `удаление документа «${clicked.title}»`
+      if (!(await requireDeletePassword(action))) return
       const confirmed = await confirmAction({
-        title: 'Удалить документ',
-        itemName: documentRecord.title,
-        description: `Документ «${documentLabel}» связан с ${documentRecord.rowCount} ${formatJointCount(documentRecord.rowCount)}. После удаления поле «${documentFieldLabel}» у этих стыков будет очищено.`,
-        warning: 'Документ будет удален из истории сформированных документов. Это действие нельзя отменить.',
+        title: multiple ? 'Удалить выбранные документы' : 'Удалить документ',
+        itemName: multiple ? `Выбрано: ${documents.length} · ${documents.slice(0, 3).map(doc => doc.title).join(', ')}${documents.length > 3 ? '…' : ''}` : clicked.title,
+        description: multiple
+          ? `Документы «${documentLabel}» будут удалены из истории. Поле «${documentFieldLabel}» у связанных стыков будет очищено.`
+          : `Документ «${documentLabel}» связан с ${clicked.rowCount} ${formatJointCount(clicked.rowCount)}. После удаления поле «${documentFieldLabel}» у этих стыков будет очищено.`,
+        warning: multiple ? 'В выбор входят и отмеченные документы, скрытые фильтрами. Это действие нельзя отменить.' : 'Это действие нельзя отменить.',
       })
-      if (confirmed) await deleteGeneratedDocument(documentRecord.id, documentRecord.updatedAt)
+      if (!confirmed) return
+      await deleteGeneratedDocuments(documents)
+      removeFromSelection(new Set(documents.map(doc => doc.id)))
     } catch (error) {
-      setOpenRowsError(getDocumentActionErrorMessage(error, 'Не удалось удалить документ. Обновите историю и проверьте его состояние.'))
+      setOpenRowsError(getDocumentActionErrorMessage(error, 'Не удалось удалить документы. Обновите историю и проверьте выбор.'))
     }
   }
   const openDocumentRows = async (documentRecord: StoredGeneratedDocument) => {
@@ -1452,7 +1465,7 @@ function GeneratedDocumentsPanel({
     {documentRecord.rowCount === 1 ? <DocumentHistoryActionButton title="Открыть картину стыка" tone="sky" disabled={openingRowsDocumentId === documentRecord.id} onClick={() => void openDocumentJointHistory(documentRecord)}><GitBranch className="h-4 w-4" /></DocumentHistoryActionButton> : null}
     {onRepeat ? <DocumentHistoryActionButton title="Повторить с параметрами" tone="violet" onClick={() => onRepeat(documentRecord)}><SlidersHorizontal className="h-4 w-4" /></DocumentHistoryActionButton> : null}
     <DocumentHistoryActionButton disabled={!can('documents.export')} title="Скачать Excel" onClick={() => void downloadDocumentRecord(documentRecord)}><Download className="h-4 w-4" /></DocumentHistoryActionButton>
-    {allowDelete ? <DocumentHistoryActionButton title="Удалить документ" tone="rose" onClick={() => void deleteDocumentRecord(documentRecord)}><Trash2 className="h-4 w-4" /></DocumentHistoryActionButton> : null}
+    {mayDelete ? <DocumentHistoryActionButton title="Удалить документ" tone="rose" onClick={() => void deleteDocumentRecords(documentRecord)}><Trash2 className="h-4 w-4" /></DocumentHistoryActionButton> : null}
   </div>
   if (rawFocus && focus?.kind !== 'generated') return <DocumentFocusUnavailable onClear={clearFocus} />
   return <section className="min-w-0 rounded-md border border-[#cbdde6] bg-white">
@@ -1475,7 +1488,8 @@ function GeneratedDocumentsPanel({
       </>}
       onRowContextMenu={(documentRecord, event) => {
         setKeyboardMenu(Boolean(event.keyboard))
-                  const bulkItems = selectedDocuments.some(selected => selected.id === documentRecord.id) && selectedDocuments.length > 1
+                  const isBulkSelection = selectedDocuments.length > 1 && selectedDocuments.some(selected => selected.id === documentRecord.id)
+                  const bulkItems = isBulkSelection
                     ? [
                         { id: 'download-selected-archive', label: `Скачать выбранные архивом (${selectedDocuments.length})`, icon: Archive, onSelect: () => downloadSelectedArchive() },
                         { type: 'separator' as const, id: 'bulk-separator' },
@@ -1499,9 +1513,9 @@ function GeneratedDocumentsPanel({
                       { id: 'copy-cells', label: 'Копировать ячейки', icon: Copy, description: 'Ctrl+C · ячейки всего выбранного диапазона', onSelect: event.copyCells },
                       { id: 'open-document', label: 'Предпросмотр', icon: FileText, onSelect: () => openDocumentRecord(documentRecord) },
                       { id: 'download-document', label: 'Скачать Excel', icon: Download, disabled: !can('documents.export'), onSelect: () => downloadDocumentRecord(documentRecord) },
-                      ...(allowDelete ? [
+                      ...(mayDelete ? [
                         { type: 'separator' as const, id: 'delete-separator' },
-                        { id: 'delete-document', label: 'Удалить', icon: Trash2, danger: true, onSelect: () => deleteDocumentRecord(documentRecord) },
+                        { id: 'delete-document', label: isBulkSelection ? `Удалить выбранные (${selectedDocuments.length})` : 'Удалить', icon: Trash2, danger: true, onSelect: () => deleteDocumentRecords(documentRecord, isBulkSelection) },
                       ] : []),
                     ],
                   })

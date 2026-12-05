@@ -116,14 +116,14 @@ describe('document registry grid bounded query execution', () => {
       metadata, documentVersion: 'v42', specialistsRevision: 7, specialists: { first: { id: 9, name: 'Иванов' }, second: null }, updatedAt: '2026-10-04' }
     const execute = vi.fn().mockResolvedValueOnce({ rows: [{
       rows: kind === 'group' ? [{ groupKey: ['multiple'], childCount: 200_000 }] : [document],
-      rowCount: 1, total: 200_000, matchingSelectedIds: [42],
+      rowCount: 1, total: 200_000, matchingSelectedIds: [42], ...(kind === 'selection' ? {} : { unavailableSelectedIds: [43] }),
     }] })
     const limit = vi.fn().mockResolvedValue([{ value: '4' }])
     const select = vi.fn(() => ({ from: () => ({ where: () => ({ limit }) }) }))
     const transaction = vi.fn(async callback => callback({ execute, select }))
     vi.mocked(requireDb).mockReturnValue({ transaction } as unknown as ReturnType<typeof requireDb>)
     const request = normalizeSystemDocumentHistoryGridRequest({ ...block, type: 'pstoConclusion',
-      selectedIds: ['system-document:42'], ...(kind === 'group' ? { rowGroupCols: ['line'] } : {}),
+      selectedIds: ['system-document:42', 'system-document:43'], ...(kind === 'group' ? { rowGroupCols: ['line'] } : {}),
       ...(kind === 'selection' ? { selectionOnly: true } : {}),
     })
     const result = await loadIndexedSystemDocumentHistoryGrid(request)
@@ -133,6 +133,7 @@ describe('document registry grid bounded query execution', () => {
     expect(select).toHaveBeenCalledTimes(1) // Existing initialized-index check.
     expect(limit).toHaveBeenCalledTimes(1)
     expect(result.matchingSelectedIds).toEqual(['system-document:42'])
+    expect(result.unavailableSelectedIds).toEqual(kind === 'selection' ? undefined : ['system-document:43'])
     if (kind !== 'group') expect(result.rows[0]).toMatchObject({
       id: 'system-document:42', documentId: 42, sourceKind: 'pstoCycle', cycleSequences: [2, 4],
       methodCode: 'ТВМТ', methodCodes: ['ТВМТ'], rowCount: 5, positionCount: 7,
@@ -141,6 +142,7 @@ describe('document registry grid bounded query execution', () => {
     })
     const query = new PgDialect().sqlToQuery(execute.mock.calls[0][0])
     expect(query.sql).not.toContain('"generated_document_weld_joints"')
+    expect(query.sql.includes('as "unavailableSelectedIds"')).toBe(kind !== 'selection')
     expect(query.sql).not.toContain('"weld_joints"')
     expect(query.sql).toContain("'cycleSequences',")
     expect(query.sql).not.toContain("'sourcePositions',") // Composition is not projected into summary metadata.

@@ -11,7 +11,7 @@ import { buildRepeatedJointDraft } from './repeated-joint-draft'
 import { buildLayeredControlAssignment, getLayeredControlContextActionBlockReason } from './layered-control-rules'
 import { getSupportJointRuleIssues } from './support-joint-rules'
 import { parseDispatcherTaskIndexPayload, serializeDispatcherTaskIndexPayload } from './dispatcher-task-index-payload'
-import { buildDispatcherTaskCodeIndexRows, buildMergedDispatcherTaskCodes } from './dispatcher-task-row-codes'
+import { buildDispatcherTaskCodeIndexRows, buildDispatcherCodesByRowId } from './dispatcher-task-row-codes'
 
 const support = (values: Partial<WeldRow> = {}): WeldRow => ({ id: 1, projectTitle: 'P', subtitleCode: 'S', line: 'L',
   joint: 'ОП-1', connectionType: 'Т1', d1: 57, t1: 3, weldDate: '2026-11-01', hasVik: 'да', hasUzk: 'да', hasPvk: 'да', ...values })
@@ -75,7 +75,7 @@ describe('Т-06/07 support control and continuation workflows', () => {
       const persisted = parseDispatcherTaskIndexPayload(serializeDispatcherTaskIndexPayload(tasks)).tasks
       const index = buildDispatcherTaskCodeIndexRows(persisted, chain)
       expect(index.length).toBeGreaterThan(0)
-      expect(buildMergedDispatcherTaskCodes(index, []).allByRowId.has(source.id)).toBe(true)
+      expect(buildDispatcherCodesByRowId(index).has(source.id)).toBe(true)
       expect(getCoilTransitionModeForSource({ officialRejectedRows: chain, sourceRow: source, earlyCoilDecisionSourceRowIds: new Set([source.id]) })).toBeNull()
       expect(evaluateEarlyCoilCandidate(chain, source).reason).toContain('Для Т катушка запрещена')
     }

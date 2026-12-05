@@ -33,7 +33,11 @@ type LineTaskGroup = {
 
 const LINE_TASK_PREVIEW_LIMIT = 3
 
-export function LinePictureOverview({
+export function LinePictureOverview(props: LinePictureOverviewProps) {
+  return <LinePictureContent key={`${props.row.id}:${props.highlightedTaskKey ?? ''}`} {...props} />
+}
+
+function LinePictureContent({
   row,
   tasks,
   onRunAction,
@@ -50,16 +54,16 @@ export function LinePictureOverview({
     () => getInitiallyExpandedGroupKeys(groups, row, highlightedTaskKey),
     [groups, highlightedTaskKey, row],
   )
-  const [expandedGroupKeys, setExpandedGroupKeys] = useState(initiallyExpandedKeys)
-  const allGroupsExpanded = groups.length > 0 && groups.every((group) => expandedGroupKeys.has(group.key))
+  // The full joint and refreshed tasks may arrive after an operator clicks.
+  // Keep explicit choices for this picture; new groups still use their defaults.
+  const [groupChoices, setGroupChoices] = useState(() => new Map<string, boolean>())
+  const isExpanded = (key: string, choices = groupChoices) => choices.get(key) ?? initiallyExpandedKeys.has(key)
+  const allGroupsExpanded = groups.length > 0 && groups.every(group => isExpanded(group.key))
   const affectedJointCount = countAffectedJoints(lineTasks)
 
-  useEffect(() => {
-    setExpandedGroupKeys(initiallyExpandedKeys)
-  }, [initiallyExpandedKeys])
-
-  const toggleAllGroups = () => {
-    setExpandedGroupKeys(allGroupsExpanded ? new Set() : new Set(groups.map((group) => group.key)))
+  const toggleAllGroups = () => setGroupChoices(new Map(groups.map(group => [group.key, !allGroupsExpanded])))
+  const toggleGroup = (key: string) => {
+    setGroupChoices(current => new Map(current).set(key, !isExpanded(key, current)))
   }
 
   return (
@@ -120,8 +124,8 @@ export function LinePictureOverview({
               group={group}
               currentRow={row}
               highlightedTaskKey={highlightedTaskKey}
-              expanded={expandedGroupKeys.has(group.key)}
-              onToggle={() => setExpandedGroupKeys((current) => toggleSetValue(current, group.key))}
+              expanded={isExpanded(group.key)}
+              onToggle={() => toggleGroup(group.key)}
               onRunAction={onRunAction}
             />
           ))}
@@ -180,13 +184,6 @@ function getInitiallyExpandedGroupKeys(
     .filter((group) => group.tasks.some((task) => isDispatcherTaskDirectlyRelatedToJoint(task, row)))
     .map((group) => group.key)
   return new Set(currentJointGroups.length > 0 ? currentJointGroups : groups[0] ? [groups[0].key] : [])
-}
-
-function toggleSetValue(values: Set<string>, value: string) {
-  const next = new Set(values)
-  if (next.has(value)) next.delete(value)
-  else next.add(value)
-  return next
 }
 
 function countAffectedJoints(tasks: readonly RepeatedJointTask[]) {

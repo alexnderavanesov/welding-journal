@@ -1,4 +1,6 @@
 import { isControlEnabledValue } from '@/lib/control-availability-values'
+import { checkCreateWeldDuplicate } from './weld-create-duplicate'
+import type { CreateWeldPayload } from './weld-contracts'
 import { prepareCardPreHeatTreatment, finishCardPreHeatTreatment } from './pre-heat-treatment-chain'
 import { getNewPreHeatTreatmentInheritance } from '@/lib/new-pre-heat-treatment'
 import { lockPreHeatTreatmentFillCounters } from './pre-heat-treatment-fill'
@@ -212,7 +214,7 @@ export async function lockRequestDocumentAdvisoryKeys(
   `)
 }
 
-export async function createWeldJoint({ data }: { data: WeldPayload }) {
+export async function createWeldJoint({ data }: { data: CreateWeldPayload }) {
   await assertSecurityScope('edit')
   const db = requireDb()
   return db.transaction(async (tx) => {
@@ -237,6 +239,7 @@ export async function createWeldJoint({ data }: { data: WeldPayload }) {
       previousRows: new Map(),
       context: validationContext,
     })
+    checkCreateWeldDuplicate(record, validationContext.programRules.rows, data.duplicateReview)
     await prepareTechnologyCardWeldWrites(tx, [record], new Map())
     const [created] = await tx
       .insert(weldJoints)

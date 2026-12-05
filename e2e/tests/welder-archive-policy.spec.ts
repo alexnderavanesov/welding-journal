@@ -100,12 +100,8 @@ test('клейма: поиск по части, архив внизу и сох�
   await editJournalJoint(page, id)
   const dialog = page.getByRole('dialog')
   async function discardJointChanges() {
-    const discard = page.waitForEvent('dialog').then(async prompt => {
-      await prompt.accept()
-      expect(prompt.type()).toBe('confirm')
-      expect(prompt.message()).toBe('Закрыть карточку и потерять несохранённые изменения?')
-    })
-    await Promise.all([discard, dialog.getByRole('button', { name: 'Отмена', exact: true }).click()])
+    await dialog.getByRole('button', { name: 'Отмена', exact: true }).click()
+    await page.getByRole('button', { name: 'Закрыть без сохранения', exact: true }).click()
     await expect(dialog).toBeHidden()
   }
   const labels = (['stamp1K', 'stamp1KFact', 'stamp1Z', 'stamp1ZFact'] as const).map(key => FIELD_BY_KEY.get(key)!.label)

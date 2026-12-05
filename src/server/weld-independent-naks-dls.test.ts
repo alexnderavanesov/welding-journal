@@ -9,7 +9,7 @@ import { DEFAULT_SYSTEM_INDEX_SETTINGS } from '@/lib/system-index-settings'
 import { DEFAULT_SAVE_CHECK_SETTINGS } from '@/lib/save-check-settings'
 import { DEFAULT_DISPATCHER_REMINDER_SETTINGS, DEFAULT_DISPATCHER_SETTINGS, getDispatcherTaskCode } from '@/lib/dispatcher-settings'
 import { buildVisibleDispatcherTasks } from '@/lib/dispatcher-task-builder'
-import { buildDispatcherTaskCodeIndexRows, buildMergedDispatcherTaskCodes } from '@/lib/dispatcher-task-row-codes'
+import { buildDispatcherTaskCodeIndexRows, buildDispatcherCodesByRowId } from '@/lib/dispatcher-task-row-codes'
 import { parseDispatcherTaskIndexPayload, serializeDispatcherTaskIndexPayload } from '@/lib/dispatcher-task-index-payload'
 import { getOfficialStampCompatibilityIssues, getOfficialStampCompatibilitySaveBlockReason } from '@/lib/welder-stamp-compatibility'
 import { validateServerWeldRecords } from './weld-save-validation'
@@ -67,7 +67,7 @@ it.each([false, true])('checks NAKS and DLS independently for the two current st
     expect(JSON.stringify(stored)).toContain(dlsIssues[0].message)
     const index = buildDispatcherTaskCodeIndexRows(stored, [record])
     expect(index).toContainEqual({ rowId: 1, taskKey: 'code:СП-02', code: 'СП-02' })
-    expect(buildMergedDispatcherTaskCodes(index, []).allByRowId.get(1)).toContain('СП-02')
+    expect(buildDispatcherCodesByRowId(index).get(1)).toContain('СП-02')
     // Unrelated corrections retain the debt rather than falsely approving DLS.
     const previous = { ...record } as unknown as WeldJoint
     record.weldingJournalNote = 'correction'

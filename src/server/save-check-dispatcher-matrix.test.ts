@@ -13,7 +13,7 @@ import type { WeldInput } from '@/lib/weld-fields'
 import type { WeldRow } from '@/lib/dispatcher-types'
 import type { WelderStampRecord } from '@/lib/welder-stamp-types'
 import { getWeldFormSaveBlockReason } from '@/lib/weld-form-save-reasons'
-import { buildDispatcherTaskCodeIndexRows, buildMergedDispatcherTaskCodes } from '@/lib/dispatcher-task-row-codes'
+import { buildDispatcherTaskCodeIndexRows, buildDispatcherCodesByRowId } from '@/lib/dispatcher-task-row-codes'
 import { parseDispatcherTaskIndexPayload, serializeDispatcherTaskIndexPayload } from '@/lib/dispatcher-task-index-payload'
 import { validateServerWeldRecords, type ServerWeldValidationContext } from '@/server/weld-save-validation'
 
@@ -40,7 +40,7 @@ describe('every stored-data ZV / DZ pair', () => {
     const stored = parseDispatcherTaskIndexPayload(serializeDispatcherTaskIndexPayload(tasks)).tasks
     const index = buildDispatcherTaskCodeIndexRows(stored, [record as WeldRow])
     expect(index).toContainEqual({ rowId: 1, taskKey: 'code:СП-03', code: 'СП-03' })
-    expect(buildMergedDispatcherTaskCodes(index, []).allByRowId.get(1)).toContain('СП-03')
+    expect(buildDispatcherCodesByRowId(index).get(1)).toContain('СП-03')
     const backfill = { ...record, stamp1K: 'A1', stamp1Z: 'A1', }
     const save = () => validateServerWeldRecords({ records: [backfill], previousRows: new Map([[1, record as WeldJoint]]), context, importMode })
     expect(save).toThrow('СП-02') // Permit expired before the actual welding date.

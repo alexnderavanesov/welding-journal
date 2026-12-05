@@ -8,7 +8,6 @@ import { buildNormalizedLnkResultText } from './lnk-system-order-sql'
 import { isLayeredControlCompositeFieldKey, LAYERED_CONTROL_WAITING_LABEL } from '@/lib/layered-control-documents'
 import {
 appSettings,
-dispatcherBackgroundRowTasks,
 dispatcherRowTasks,
 duplicateControls,
 generatedDocuments,
@@ -508,24 +507,14 @@ export function buildDispatcherTaskWhere(filter: NonNullable<ReturnType<typeof p
   if (filter.mode === 'all') return sql`true`
 
   if (filter.mode === 'codes' && filter.codes.length === 0) return sql`false`
-  const activeTaskClauses: SQL[] = [eq(dispatcherRowTasks.weldJointId, weldJoints.id)]
-  const backgroundTaskClauses: SQL[] = [eq(dispatcherBackgroundRowTasks.weldJointId, weldJoints.id)]
-  if (filter.mode === 'codes') {
-    activeTaskClauses.push(inArray(dispatcherRowTasks.code, filter.codes))
-    backgroundTaskClauses.push(inArray(dispatcherBackgroundRowTasks.code, filter.codes))
-  }
-  const matchingActiveTask = requireDb()
+  const match = requireDb()
     .select({ value: sql`1` })
     .from(dispatcherRowTasks)
-    .where(and(...activeTaskClauses))
-  const matchingBackgroundTask = requireDb()
-    .select({ value: sql`1` })
-    .from(dispatcherBackgroundRowTasks)
-    .where(and(...backgroundTaskClauses))
-
-  return filter.mode === 'without'
-    ? and(notExists(matchingActiveTask), notExists(matchingBackgroundTask)) ?? sql`false`
-    : or(exists(matchingActiveTask), exists(matchingBackgroundTask)) ?? sql`false`
+    .where(and(
+      eq(dispatcherRowTasks.weldJointId, weldJoints.id),
+      filter.mode === 'codes' ? inArray(dispatcherRowTasks.code, filter.codes) : undefined,
+    ))
+  return filter.mode === 'without' ? notExists(match) : exists(match)
 }
 
 export function normalizedTextEquals(column: SQLWrapper, value: unknown) {

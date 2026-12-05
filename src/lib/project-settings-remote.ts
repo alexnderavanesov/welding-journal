@@ -4,7 +4,6 @@ export const PROJECT_SETTING_KEYS = {
   controlProcesses: 'control-processes',
   dataList: 'data-list',
   dispatcher: 'dispatcher',
-  dispatcherBackground: 'dispatcher-background',
   dispatcherReminders: 'dispatcher-reminders',
   other: 'other',
   requestConclusion: 'request-conclusion',

@@ -6,7 +6,7 @@ import { compactLineProgramDemand, summarizeLineProgram } from './line-program-o
 import { createProgramRowSelector } from './line-program-selection'
 import { buildPercentageLineControlTasks } from './percentage-line-tasks'
 import { buildLineConsistencyTasks } from './line-consistency-tasks'
-import { buildDispatcherTaskCodeIndexRows, buildMergedDispatcherTaskCodes } from './dispatcher-task-row-codes'
+import { buildDispatcherTaskCodeIndexRows, buildDispatcherCodesByRowId } from './dispatcher-task-row-codes'
 import { parseDispatcherTaskIndexPayload, serializeDispatcherTaskIndexPayload } from './dispatcher-task-index-payload'
 import { applyProgramPatch, previewProgramChanges } from './line-program-workspace'
 import { getProgramRemovalHints } from './line-program-excess'
@@ -105,7 +105,7 @@ describe('additional control counts toward demand once per joint (28 September c
       const tasks = buildPercentageLineControlTasks(rows)
       const saved = parseDispatcherTaskIndexPayload(serializeDispatcherTaskIndexPayload(tasks)).tasks
       const indexed = buildDispatcherTaskCodeIndexRows(saved, rows)
-      return { tasks, indexed, virtual: buildMergedDispatcherTaskCodes(indexed, []).allByRowId }
+      return { tasks, indexed, virtual: buildDispatcherCodesByRowId(indexed) }
     }
     expect(getCodes(original).tasks.filter(task => task.issue === 'missing')).toHaveLength(2)
     const after = getCodes(original.map(row => row.id === 1 ? { ...row, hasRk: 'дополнительный', hasPvk: 'дополнительный' } : row))

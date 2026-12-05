@@ -60,7 +60,7 @@ import { WELD_TABLE_SELECT } from '@/server/weld-server-shared'
 import { buildNumberArrayMatch } from '@/server/weld-request-utils'
 import { syncProgramChainStates } from './line-program-chain-state'
 import type { DocumentHistoryGridRequest, DocumentHistoryGridResult } from '@/lib/document-history-grid'
-import { buildDocumentHistoryGridSql, documentHistoryTextSort, normalizeDocumentHistoryGridResult, withDocumentHistoryGridSearch } from './document-history-grid'
+import { buildDocumentHistoryGridSql, documentHistoryTextSort, normalizeDocumentHistoryGridResult, withDocumentHistoryGridSearch, withDocumentSelectionAvailability } from './document-history-grid'
 import { systemDocumentGridValue } from '@/lib/document-history-values'
 import { DOCUMENT_JOINTS_REVISION, documentJointCompositionColumn, documentJointCompositionSearch, needsDocumentJointCompositionFilter, withDocumentJointCompositionFilter } from './document-joint-composition'
 import { assertWholeWorkflowDocumentReference, workflowDocumentReferenceArea, workflowDocumentStorageTypes, type WorkflowDocumentArea } from '@/lib/workflow-document-area'
@@ -372,7 +372,7 @@ export function buildIndexedSystemDocumentHistoryGridSql(request: IndexedSystemD
     source: and(location?.sourcePredicate, !request.selectionOnly && !request.documentId ? documentReferenceCandidate(request.search) : undefined) }
   const baseQuery = (ids?: SQL) => withDocumentJointCompositionFilter(
     buildIndexedSystemDocumentHistoryBaseQuery(request.type, storageTypes, request.documentId, true, ids, ids ? undefined : predicates), 'documentId', compositionFilter)
-  return buildDocumentHistoryGridSql({
+  const query = buildDocumentHistoryGridSql({
     baseQuery: baseQuery(),
     columnFilters, filterKeys: SYSTEM_DOCUMENT_HISTORY_FILTER_KEYS,
     searchExpressions: systemHistorySearchExpressions('document_history'),
@@ -391,6 +391,7 @@ export function buildIndexedSystemDocumentHistoryGridSql(request: IndexedSystemD
       hydrate: ids => baseQuery(ids),
     },
   })
+  return output ? query : withDocumentSelectionAvailability(query, request, storageTypes, 'system')
 }
 
 export async function prepareSystemDocumentHistoryOutput(tx: SystemDocumentSequenceTransaction, request: IndexedSystemDocumentHistoryGridRequest) {

@@ -6,7 +6,7 @@ import { DEFAULT_SYSTEM_INDEX_SETTINGS as settings } from './system-index-settin
 import { getDispatcherTaskCode, isDispatcherTaskEnabled, DEFAULT_DISPATCHER_SETTINGS } from './dispatcher-settings'
 import { getDispatcherTaskActionSpecs } from './dispatcher-task-actions-model'
 import { buildJointNextActions } from './joint-next-actions'
-import { buildDispatcherTaskCodeIndexRows, buildMergedDispatcherTaskCodes } from './dispatcher-task-row-codes'
+import { buildDispatcherTaskCodeIndexRows, buildDispatcherCodesByRowId } from './dispatcher-task-row-codes'
 import { parseDispatcherTaskIndexPayload, serializeDispatcherTaskIndexPayload } from './dispatcher-task-index-payload'
 
 const root: WeldRow = { id: 1, joint: 'S1', projectTitle: 'P', subtitleCode: 'S', line: 'L', connectionType: 'С17', weldDate: '2026-09-01',
@@ -92,7 +92,7 @@ describe('explicit correction of a mistakenly recorded physical coil', () => {
     expect(getDispatcherTaskActionSpecs(tasks[0])[0].id).toBe('restore-coil')
     const saved = parseDispatcherTaskIndexPayload(serializeDispatcherTaskIndexPayload(tasks)).tasks
     const index = buildDispatcherTaskCodeIndexRows(saved, [savedRoot])
-    expect([...buildMergedDispatcherTaskCodes(index, []).allByRowId]).toEqual([[1, 'СП-09']])
+    expect([...buildDispatcherCodesByRowId(index)]).toEqual([[1, 'СП-09']])
     expect(buildJointNextActions(savedRoot, tasks).some(action => action.kind === 'complete')).toBe(false)
     expect(buildJointNextActions(savedRoot, tasks)[0].taskActionId).toBe('restore-coil')
   })

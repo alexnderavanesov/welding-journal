@@ -2,7 +2,7 @@ import { describe, expect, it } from 'vitest'
 import { buildVisibleDispatcherTasks } from './dispatcher-task-builder'
 import { DEFAULT_DISPATCHER_SETTINGS, DEFAULT_DISPATCHER_REMINDER_SETTINGS, getDispatcherTaskCode, type DispatcherSettings } from './dispatcher-settings'
 import { buildJointNextActions } from './joint-next-actions'
-import { buildDispatcherTaskCodeIndexRows, buildMergedDispatcherTaskCodes } from './dispatcher-task-row-codes'
+import { buildDispatcherTaskCodeIndexRows, buildDispatcherCodesByRowId } from './dispatcher-task-row-codes'
 import { captureProgramChainStates } from './line-program-chain-state'
 import { getEarlyCoilDecisionKey } from './early-coil-decision'
 import { isClearedErroneousCoilRow, isSafeEarlyCoilReplacementRow } from './early-coil-candidate'
@@ -28,7 +28,7 @@ describe('recovery paths with every dispatcher rule enabled', () => {
     const rows = fixture(), tasks = visible(rows)
     const structural = tasks.filter(task => getDispatcherTaskCode(task) === 'СП-09')
     expect(structural.length).toBeGreaterThan(0)
-    const codes = buildMergedDispatcherTaskCodes(buildDispatcherTaskCodeIndexRows(tasks, rows), []).allByRowId
+    const codes = buildDispatcherCodesByRowId(buildDispatcherTaskCodeIndexRows(tasks, rows))
     for (const task of structural) {
       expect(codes.get(task.row.id)).toContain('СП-09')
       expect(buildJointNextActions(task.row, tasks)[0]).toMatchObject({ kind: 'dispatcherTask' })

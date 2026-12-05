@@ -15,7 +15,7 @@ import {
   DISPATCHER_TASK_FILTER_KEY,
   buildDispatcherTaskCodeIndexRows,
   buildDispatcherTaskIndexRows,
-  buildMergedDispatcherTaskCodes,
+  buildDispatcherCodesByRowId,
   buildDispatcherTaskServerFilters,
   buildWeldColumnFilterOptionsRequestFilters,
   getDispatcherTasksForJointPicture,
@@ -338,12 +338,10 @@ describe('dispatcher task row codes', () => {
     expect(persistedRows).toEqual([
       { rowId: 1, taskKey: 'sp-01-1', code: 'СП-06' },
     ])
-    const { activeByRowId, allByRowId } = buildMergedDispatcherTaskCodes(
+    const codes = buildDispatcherCodesByRowId(
       persistedRows.map(({ rowId, code }) => ({ rowId, code })),
-      [],
     )
-    expect(activeByRowId.get(1)).toBe('СП-06')
-    expect(allByRowId.get(1)).toBe('СП-06')
+    expect(codes.get(1)).toBe('СП-06')
   })
 
   it('persists an accepted early-coil recovery task as СП-09 in the virtual field', () => {
@@ -353,12 +351,10 @@ describe('dispatcher task row codes', () => {
     expect(persistedRows).toEqual([
       { rowId: 1, taskKey: 'early-coil-1', code: 'СП-09' },
     ])
-    const { activeByRowId, allByRowId } = buildMergedDispatcherTaskCodes(
+    const codes = buildDispatcherCodesByRowId(
       persistedRows.map(({ rowId, code }) => ({ rowId, code })),
-      [],
     )
-    expect(activeByRowId.get(1)).toBe('СП-09')
-    expect(allByRowId.get(1)).toBe('СП-09')
+    expect(codes.get(1)).toBe('СП-09')
   })
 
   it('indexes one chain rename task on every row changed by the atomic plan', () => {
@@ -374,27 +370,8 @@ describe('dispatcher task row codes', () => {
       { rowId: 2, taskKey: 'rename-chain-2', code: 'СП-09' },
       { rowId: 3, taskKey: 'rename-chain-2', code: 'СП-09' },
     ])
-    const { allByRowId } = buildMergedDispatcherTaskCodes(persistedRows, [])
-    expect(allByRowId.get(2)).toBe('СП-09')
-    expect(allByRowId.get(3)).toBe('СП-09')
-  })
-
-  it('keeps active codes separate while exposing the union in the virtual field', () => {
-    const { activeByRowId, allByRowId } = buildMergedDispatcherTaskCodes(
-      [
-        { rowId: 1, code: 'СП-02' },
-        { rowId: 2, code: 'ДЗ-24' },
-      ],
-      [
-        { rowId: 1, code: 'ДЗ-24' },
-        { rowId: 1, code: 'СП-02' },
-        { rowId: 3, code: 'ДЗ-01' },
-      ],
-    )
-
-    expect(activeByRowId.get(1)).toBe('СП-02')
-    expect(allByRowId.get(1)).toBe('СП-02, ДЗ-24')
-    expect(activeByRowId.has(3)).toBe(false)
-    expect(allByRowId.get(3)).toBe('ДЗ-01')
+    const codes = buildDispatcherCodesByRowId(persistedRows)
+    expect(codes.get(2)).toBe('СП-09')
+    expect(codes.get(3)).toBe('СП-09')
   })
 })

@@ -7,6 +7,7 @@ type CreateReportChainDialogPropsOptions = {
   initialTab: ChainDialogProps['initialTab']
   focusedTaskKey: ChainDialogProps['focusedTaskKey']
   chainRows: ChainDialogProps['rows']
+  chainNotice?: string
   transitions: ChainDialogProps['transitions']
   earlyCoilCandidates: ChainDialogProps['earlyCoilCandidates']
   dispatcherTasks: ChainDialogProps['dispatcherTasks']
@@ -44,6 +45,7 @@ export function createReportChainDialogProps({
   initialTab,
   focusedTaskKey,
   chainRows,
+  chainNotice,
   transitions,
   earlyCoilCandidates,
   dispatcherTasks,
@@ -82,6 +84,7 @@ export function createReportChainDialogProps({
           initialTab,
           focusedTaskKey,
           rows: chainRows,
+          chainNotice,
           transitions,
           earlyCoilCandidates,
           dispatcherTasks,

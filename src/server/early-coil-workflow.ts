@@ -17,7 +17,7 @@ import {
 } from '@/lib/early-coil-decision'
 import { getCoilJointNames, normalizeJointChainPart, parseRepeatedJointName } from '@/lib/joint-chain'
 import { getCoilParentBranchJoint } from '@/lib/joint-chain-transitions'
-import { getJointChainRows } from '@/lib/repeated-joint-row-utils'
+import { getJointChainRows, resolveJointChainMembers } from '@/lib/repeated-joint-row-utils'
 import { buildRepeatedJointDraft } from '@/lib/repeated-joint-draft'
 import type { WeldRow } from '@/lib/dispatcher-types'
 import { getPstoLineIdentityKey } from '@/lib/psto-line-assignment'
@@ -105,11 +105,12 @@ export async function createEarlyCoilDecision({
 
     const hydratedScopeRows = await hydrateRows(tx, scopeRows)
     const systemContext = await loadServerWeldValidationContext(tx, scopeRows)
-    const chainRows = getJointChainRows(
+    const { members: chainRows, namesakeReason } = resolveJointChainMembers(
       hydratedScopeRows,
       sourceRow,
       systemContext.systemIndexSettings,
     )
+    if (namesakeReason) throw new Error(namesakeReason)
     const documentedRowIds = await loadDocumentedRowIds(tx, chainRows.map((row) => row.id))
     const hydratedSource = chainRows.find((row) => row.id === sourceRow.id)
     if (!hydratedSource) throw new Error('Не удалось определить цепочку исходного стыка.')

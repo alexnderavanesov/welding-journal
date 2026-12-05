@@ -63,13 +63,8 @@ test('operator corrects a joint: cancellation, save, another report and reopenin
     const editor = page.getByRole('dialog').filter({ has: page.getByRole('heading', { name: 'Редактирование стыка', exact: true }) })
     const isometry = editor.getByRole('textbox', { name: 'Изометрия', exact: true })
     await isometry.fill('ACCIDENTAL-CHANGE')
-    const discard = page.waitForEvent('dialog').then(async prompt => {
-      expect(prompt.type()).toBe('confirm')
-      expect(prompt.message()).toBe('Закрыть карточку и потерять несохранённые изменения?')
-      await prompt.accept()
-    })
     await editor.getByRole('button', { name: 'Отмена', exact: true }).click()
-    await discard
+    await page.getByRole('button', { name: 'Закрыть без сохранения', exact: true }).click()
     await expect(editor).toBeHidden()
     expect(await read()).toEqual(original)
     await editJournalJoint(page, id)

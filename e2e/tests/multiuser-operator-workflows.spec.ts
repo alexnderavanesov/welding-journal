@@ -112,8 +112,8 @@ test('five signed-in operators save in three sections and two open cards cannot 
     expect((await save(loser)).error?.message).toContain('изменен другим пользователем')
     expect((await clients[loser].call('getWeldJointById', { id: ids[0] }, 'GET')).isometry).toBe(values[winner])
     const losingPage = clients[loser].page
-    const discard = losingPage.waitForEvent('dialog').then(dialog => dialog.accept())
-    await Promise.all([discard, editors[loser].getByRole('button', { name: 'Отмена', exact: true }).click()])
+    await editors[loser].getByRole('button', { name: 'Отмена', exact: true }).click()
+    await losingPage.getByRole('button', { name: 'Закрыть без сохранения', exact: true }).click()
     await losingPage.reload()
     editors[loser] = await openJoint(losingPage, joint)
     const reviewed = editors[loser].getByLabel('Изометрия', { exact: true })

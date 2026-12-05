@@ -1228,8 +1228,9 @@ test('journal: draft preservation and saving an ordinary change', async ({ page 
       const next = original.startsWith('AGS-AUDIT-') ? 'AGS-ISO-000000018001' : 'AGS-AUDIT-000000018001'
       await field.fill(next)
       if (process.env.SCALE_NAVIGATION === '1' && n === 0) {
-        const url = page.url(), prompt = page.waitForEvent('dialog').then(d => d.dismiss())
-        await page.evaluate(() => history.back()); await prompt
+        const url = page.url()
+        await page.evaluate(() => history.back())
+        await page.getByRole('button', { name: 'Остаться', exact: true }).click()
         await expect(page).toHaveURL(url); await expect(field).toHaveValue(next)
       }
       await measure('journal:save-visible:' + n,async () => {

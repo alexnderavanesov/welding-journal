@@ -8,7 +8,7 @@ import { buildPercentageLineControlTasks } from './percentage-line-tasks'
 import { buildLineConsistencyTasks } from './line-consistency-tasks'
 import { buildJointCoreDataCheckTasks, buildSupportJointCheckTasks } from './repeated-joint-check-tasks'
 import { getDispatcherTaskCode } from './dispatcher-settings'
-import { buildDispatcherTaskCodeIndexRows, buildMergedDispatcherTaskCodes } from './dispatcher-task-row-codes'
+import { buildDispatcherTaskCodeIndexRows, buildDispatcherCodesByRowId } from './dispatcher-task-row-codes'
 import { serializeDispatcherTaskIndexPayload, parseDispatcherTaskIndexPayload } from './dispatcher-task-index-payload'
 
 const row = (id: number, extra: Partial<WeldRow> = {}): WeldRow => ({ id, lineProgramId: 1, projectTitle: 'P', subtitleCode: 'S', line: 'L', joint: `ОП${id}`, connectionType: 'Т1',
@@ -18,7 +18,7 @@ const row = (id: number, extra: Partial<WeldRow> = {}): WeldRow => ({ id, linePr
 function indexed(tasks: RepeatedJointTask[], rows: WeldRow[]) {
   const persisted = parseDispatcherTaskIndexPayload(serializeDispatcherTaskIndexPayload(tasks)).tasks
   const entries = buildDispatcherTaskCodeIndexRows(persisted, rows)
-  return buildMergedDispatcherTaskCodes(entries, []).allByRowId
+  return buildDispatcherCodesByRowId(entries)
 }
 
 describe('support quotas integrated with live settings and dispatcher', () => {
