@@ -2,6 +2,9 @@
 @tailwind components;
 @tailwind utilities;
 
+:root { --grid-copy-color: #edf3f8; }
+.ag-root { --ag-range-selection-highlight-color: var(--grid-copy-color); }
+
 @layer components {
   /* Keep Safari's contact picker out of document titles and work-closure inputs. */
   .document-template-title-input::-webkit-contacts-auto-fill-button,

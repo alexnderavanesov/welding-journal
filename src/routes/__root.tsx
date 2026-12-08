@@ -1,3 +1,4 @@
+import { flashGridTextSelection } from '@/lib/grid-copy-feedback'
 import { DocumentSaveRecovery } from '@/components/document-save-recovery'
 import { useEffect, type ReactNode } from 'react'
 import { QueryClientProvider } from '@tanstack/react-query'
@@ -63,7 +64,7 @@ function RootDocument({ children }: Readonly<{ children: ReactNode }>) {
       <head>
         <HeadContent />
       </head>
-      <body>
+      <body onCopyCapture={flashGridTextSelection}>
         {children}
         <section
           id="app-bootstrap-recovery"

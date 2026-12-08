@@ -12,7 +12,7 @@ const write = vi.fn().mockResolvedValue(undefined)
 beforeEach(() => { vi.clearAllMocks(); Object.defineProperty(navigator, 'clipboard', { configurable: true, value: { writeText: write } }) })
 afterEach(() => vi.unstubAllGlobals())
 function setup(load: (request: DocumentHistoryGridRequest) => Promise<DocumentHistoryGridResult<Row>>, size = 250) {
-  const api = { isDestroyed: () => false, getColumnState: () => [], getFocusedCell: () => null,
+  const api = { isDestroyed: () => false, getGridElement: () => document.createElement('div'), getColumnState: () => [], getFocusedCell: () => null,
     getCellRanges: vi.fn(() => [range(size - 1)]), getAllDisplayedColumns: () => [column], forEachNode: () => undefined,
     getServerSideGroupLevelState: () => [{ route: [], rowCount: size, lastRowIndexKnown: true }], getDisplayedRowCount: () => size }
   const error = vi.fn(), select = vi.fn()

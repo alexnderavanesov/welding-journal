@@ -1,0 +1,12 @@
+[data-selectable-table]:focus { outline: none; }
+[data-selectable-table] [data-range-cell] {
+  --range-edge: #0284c7;
+  background-color: #d3e6f4;
+  box-shadow: inset var(--range-left, 0) 0 var(--range-edge), inset var(--range-right, 0) 0 var(--range-edge),
+    inset 0 var(--range-top, 0) var(--range-edge), inset 0 var(--range-bottom, 0) var(--range-edge);
+}
+[data-selectable-table] [data-range-cell~="anchor"] { background-color: #fff; }
+[data-range-cell~="left"] { --range-left: 1px; }
+[data-range-cell~="right"] { --range-right: -1px; }
+[data-range-cell~="top"] { --range-top: 1px; }
+[data-range-cell~="bottom"] { --range-bottom: -1px; }

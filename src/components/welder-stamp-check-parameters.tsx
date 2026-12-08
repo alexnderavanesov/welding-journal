@@ -1,3 +1,4 @@
+import { SelectableTable } from './selectable-table'
 import { useState } from 'react'
 import { Info, PanelsTopLeft, Table2 } from 'lucide-react'
 import { WelderStampCheckExample } from './welder-stamp-check-example'
@@ -93,7 +94,7 @@ export function WelderStampCheckParameters() {
       </div>
 
       <div role="region" aria-label="Таблица параметров проверки клейм" className="min-w-0 rounded-lg border border-slate-200 bg-white">
-        <table className="block w-full border-separate border-spacing-0 text-left text-sm leading-6 xl:table xl:table-fixed">
+        <SelectableTable className="block w-full border-separate border-spacing-0 text-left text-sm leading-6 xl:table xl:table-fixed">
           <caption className="sr-only">Проверка клейм по типу соединения, материалам, количеству сварщиков и способам сварки</caption>
           <colgroup className="hidden xl:table-column-group"><col className="w-[17%]" /><col className="w-[38%]" /><col className="w-[45%]" /></colgroup>
           <thead className="sticky top-14 z-20 hidden bg-slate-100 text-xs text-slate-700 xl:table-header-group">
@@ -136,7 +137,7 @@ export function WelderStampCheckParameters() {
               ))}
             </tbody>
           ))}
-        </table>
+        </SelectableTable>
       </div>
 
       <aside aria-label="Важно при проверке клейм" className="rounded-lg border border-slate-200 bg-white p-4">

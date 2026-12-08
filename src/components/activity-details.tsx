@@ -1,3 +1,4 @@
+import { useTableCellSelection } from './selectable-table'
 import { useId, useMemo, useState } from 'react'
 import { useQuery } from '@tanstack/react-query'
 import { ChevronDown, ChevronRight, Search } from 'lucide-react'
@@ -37,6 +38,9 @@ export function ActivityDetailPage({ rows, page, hasNext }: { rows: ActivityReco
   const [automaticOpen, setAutomaticOpen] = useState(false)
   const automaticId = useId()
   const groups = useMemo(() => splitActivityOrigins(rows), [rows])
+  if (rows.length === 1 && rows[0].entity === 'line_scheme_revisions') {
+    return <p className="break-words text-sm text-slate-800">{activityRecordTitle(rows[0])}</p>
+  }
   const classified = groups.user.length > 0 || groups.automatic.length > 0
   const needle = search.trim().toLocaleLowerCase('ru')
   const matches = (row: ActivityRecord) => !needle || (row.entity === 'generated_document_weld_joints'
@@ -113,12 +117,13 @@ function ActivityRecordChanges({ row }: { row: ActivityRecord }) {
   </>
 }
 function ChangeTable({ row, changes }: { row: ActivityRecord; changes: PresentedChange[] }) {
+  const selection = useTableCellSelection()
   const comparison = row.kind === 'update'
-  return <div className="activity-change-table" role="table" aria-label="Изменения записи">
-    <div role="row" className={`hidden gap-4 bg-slate-50/40 px-4 py-2 text-xs font-medium text-slate-500 sm:grid ${comparison ? 'grid-cols-[minmax(0,1fr)_minmax(0,1.5fr)_minmax(0,1.5fr)]' : 'grid-cols-[minmax(0,1fr)_minmax(0,3fr)]'}`}>
+  return <div {...selection} className="activity-change-table" role="table" aria-label="Изменения записи">
+    <div role="row" className={`hidden bg-slate-50/40 py-2 text-xs font-medium text-slate-500 sm:grid [&>*]:px-4 ${comparison ? 'grid-cols-[minmax(0,1fr)_minmax(0,1.5fr)_minmax(0,1.5fr)]' : 'grid-cols-[minmax(0,1fr)_minmax(0,3fr)]'}`}>
       <span role="columnheader">Поле</span>{comparison ? <><span role="columnheader">Было</span><span role="columnheader">Стало</span></> : <span role="columnheader">{row.kind === 'create' ? 'Сохранено' : 'До удаления'}</span>}
     </div>
-    {changes.map(change => <div key={change.key} role="row" className={`grid gap-3 border-t border-slate-100 px-4 py-3 text-sm sm:gap-4 ${comparison ? 'sm:grid-cols-[minmax(0,1fr)_minmax(0,1.5fr)_minmax(0,1.5fr)]' : 'sm:grid-cols-[minmax(0,1fr)_minmax(0,3fr)]'}`}>
+    {changes.map(change => <div key={change.key} role="row" className={`grid gap-3 border-t border-slate-100 px-4 py-3 text-sm sm:gap-0 sm:p-0 sm:[&>*]:px-4 sm:[&>*]:py-3 ${comparison ? 'sm:grid-cols-[minmax(0,1fr)_minmax(0,1.5fr)_minmax(0,1.5fr)]' : 'sm:grid-cols-[minmax(0,1fr)_minmax(0,3fr)]'}`}>
       <div role="rowheader" className="break-words font-medium text-slate-600">{change.label}</div>
       {(comparison ? ['before', 'after'] as const : [row.kind === 'create' ? 'after' : 'before'] as const).map(side => <div key={side} role="cell" className={`min-w-0 ${side === 'before' && comparison ? 'text-slate-500' : 'text-slate-800'}`}>
         <span className="mb-1 block text-xs text-slate-400 sm:hidden">{comparison ? side === 'before' ? 'Было' : 'Стало' : row.kind === 'create' ? 'Сохранено' : 'До удаления'}</span>

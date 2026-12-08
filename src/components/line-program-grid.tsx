@@ -1,3 +1,4 @@
+import { copyFocusedGridCell } from '@/lib/grid-copy-feedback'
 import { gridHeaderKeyboard } from '@/lib/grid-header-keyboard'
 import './grid-keyboard.css'
 import { useJournalResizeBuffer } from '@/lib/use-journal-resize-buffer'
@@ -278,6 +279,7 @@ function Grid<T>(props: Props<T>) {
     className={`program-ag-grid grid-result-motion ${pageScroll ? 'program-ag-grid-windowed' : virtual ? 'program-ag-grid-virtual' : 'program-ag-grid-page'}`}
     onContextMenu={rowMenu} onKeyDownCapture={event => {
       if (!(event.target instanceof Element) || event.target.closest('[data-program-grid]') !== root.current) return
+      if (copyFocusedGridCell(event)) return
       if (api && gridHeaderKeyboard(event, api, { openFilter: id => { popupColumn.current = id } })) return
       if (kind === 'assignments' && event.key === ' ' && !event.altKey && !event.ctrlKey && !event.metaKey && !event.shiftKey
         && !event.target.closest('button, a, input, textarea, select, [contenteditable=true]')) {

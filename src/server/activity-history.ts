@@ -43,7 +43,14 @@ export async function listActivityHistory(input: HistoryRequest) {
   // JS Date truncates microseconds and can skip the remainder of an equal-time group.
   const cursorTimestamp = cursorTime && input.cursor ? sql`${input.cursor.time}::timestamptz` : undefined
   if (from && from > until) throw new Error('Начало периода позже окончания.')
-  const rows = await requireDb().select({ ...getTableColumns(auditOperations), cursorTime: sql<string>`${auditOperations.createdAt}::text` }).from(auditOperations).where(and(
+  const db = requireDb()
+  const schemeDetail = db.select({ label: auditChanges.label }).from(auditChanges).where(and(
+    eq(auditChanges.operationId, auditOperations.id), eq(auditChanges.area, 'schemes'), eq(auditChanges.entity, 'line_scheme_revisions'),
+  )).limit(1)
+  const schemeLabel = !input.jointId && hasPermission(identity, 'schemes.view')
+    ? sql<string | null>`case when ${auditOperations.action} = 'saveLineSchemePoints' then ${schemeDetail} end`
+    : sql<null>`null`
+  const rows = await db.select({ ...getTableColumns(auditOperations), schemeLabel, cursorTime: sql<string>`${auditOperations.createdAt}::text` }).from(auditOperations).where(and(
     lte(auditOperations.createdAt, until), from ? sql`${auditOperations.createdAt} >= ${from}` : undefined,
     input.actorId === '@operator' ? isNull(auditOperations.actorId) : input.actorId ? eq(auditOperations.actorId, String(input.actorId).slice(0, 200)) : undefined,
     input.action?.startsWith('source:') ? eq(auditOperations.source, input.action.slice(7)) : input.action && !input.action.startsWith('kind:') ? eq(auditOperations.action, String(input.action).slice(0, 200)) : undefined,

@@ -1,3 +1,4 @@
+import { SelectableTable } from './selectable-table'
 import { Checkbox } from '@/components/ui/checkbox'
 import { FieldHelp } from './field-help'
 import { ACCESS_AREAS, ACCESS_ACTIONS, AREA_ACTIONS, type AccessArea, type AccessAction, type Permission } from '@/lib/access-permissions'
@@ -61,7 +62,7 @@ export function PermissionEditor({ value, onChange, disabled = false }: {
   return <div className="space-y-4">
     <p className="text-sm leading-6 text-slate-500">Наведите на <span className="font-medium text-slate-700">ⓘ</span> или нажмите, чтобы прочитать пояснение. Действие автоматически включает просмотр раздела. Прочерк — отдельного разрешения нет.</p>
     <div className="min-w-[850px] rounded-xl border border-slate-200">
-      <table className="w-full min-w-[850px] table-fixed text-sm">
+      <SelectableTable className="w-full min-w-[850px] table-fixed text-sm">
         <thead className="sticky top-0 z-10 bg-slate-50 text-slate-600"><tr><th scope="col" className="w-[26%] px-4 py-3 text-left font-medium">Раздел и настройки</th>{(Object.entries(ACCESS_ACTIONS) as [AccessAction, string][]).map(([action, label]) => {
           const permissions = COLUMN_PERMISSIONS[action]
           const all = permissions.every(permission => value.includes(permission))
@@ -86,7 +87,7 @@ export function PermissionEditor({ value, onChange, disabled = false }: {
           {(Object.keys(ACCESS_ACTIONS) as AccessAction[]).map(action => <td key={action} className="px-2 py-3 text-center">{action === 'view'
             ? checkbox(permission, `${label}: Просмотр`) : <span aria-label="Не применяется" className="text-slate-300">—</span>}</td>)}
         </tr>)}</tbody>
-      </table>
+      </SelectableTable>
     </div>
   </div>
 }

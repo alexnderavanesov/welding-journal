@@ -42,11 +42,16 @@
   font-weight: 500;
   color: #334155;
 }
-.connection-rules-grid .connection-rule-merged {
+.connection-rules-grid .connection-rule-cell:has(.connection-rule-shared) {
   display: flex;
   align-items: center;
   text-align: center;
+  overflow: visible;
+  z-index: 1;
 }
+.connection-rules-grid .ag-cell-value:has(.connection-rule-shared) { overflow: visible; }
+.connection-rule-shared { pointer-events: none; }
+.connection-rule-shared a { pointer-events: auto; }
 .connection-rules-popup-layer { position: fixed; inset: 0; z-index: 160; pointer-events: none; }
 .connection-rules-popup-layer > * { pointer-events: auto; }
 .connection-rules-grid .ag-full-width-row {

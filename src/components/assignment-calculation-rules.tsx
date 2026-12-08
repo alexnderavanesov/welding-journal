@@ -1,3 +1,4 @@
+import { SelectableTable } from './selectable-table'
 import { BookOpenText, Calculator } from 'lucide-react'
 import { ASSIGNMENT_CALCULATION_TOPICS } from '@/lib/assignment-calculation-guide'
 
@@ -21,11 +22,11 @@ export function AssignmentCalculationRules() {
           <div className="space-y-3 px-4 py-4 sm:px-5">
             {topic.paragraphs.map(paragraph => <p key={paragraph} className="text-sm leading-6 text-slate-600">{paragraph}</p>)}
             {topic.table ? <div className="overflow-x-auto rounded-md border border-slate-200" role="region" aria-label={`Примеры: ${topic.title}`} tabIndex={0}>
-              <table className="w-full min-w-[32rem] border-collapse text-left text-sm leading-6">
+              <SelectableTable className="w-full min-w-[32rem] border-collapse text-left text-sm leading-6">
                 <caption className="sr-only">{topic.title}</caption>
                 <thead className="bg-slate-50 text-slate-700"><tr>{topic.table.headers.map(header => <th key={header} scope="col" className="px-3 py-2.5 font-medium">{header}</th>)}</tr></thead>
                 <tbody className="divide-y divide-slate-100">{topic.table.rows.map(row => <tr key={row.join('|')} className="even:bg-slate-50/50">{row.map((cell, index) => index === 0 ? <th key={index} scope="row" className="px-3 py-2.5 align-top font-medium text-slate-800">{cell}</th> : <td key={index} className="px-3 py-2.5 align-top text-slate-600">{cell}</td>)}</tr>)}</tbody>
-              </table>
+              </SelectableTable>
             </div> : null}
           </div>
         </section>)}

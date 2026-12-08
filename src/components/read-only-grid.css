@@ -6,7 +6,8 @@
 .read-only-grid-page .ag-grid-viewport { overflow-y: hidden; }
 /* Keep AG's scroll partner measurable; display:none makes it retry every 10ms. */
 .read-only-grid-page .ag-body-vertical-scroll { opacity: 0 !important; visibility: visible !important; pointer-events: none; }
-.read-only-grid .ag-cell { border-right: 1px solid #edf1f5; }
+/* Let AG paint focus and range edges above ordinary column separators. */
+.read-only-grid > .program-grid-frame .ag-root-wrapper { --ag-column-border: 1px solid #edf1f5; }
 /* The neighbouring header already draws its resize handle at this boundary. */
 .read-only-grid .ag-header .ag-grid-pinned-right-cells > .ag-grid-container-wrapper { border-left: 0; }
 .read-only-grid .ag-header .ag-grid-pinned-left-cells > .ag-grid-container-wrapper { border-right: 0; }

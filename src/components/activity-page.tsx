@@ -1,3 +1,4 @@
+import { CellSelectionModule, ClipboardModule } from 'ag-grid-enterprise'
 import { useWorkspaceNavigation } from '@/lib/workspace-navigation'
 import { useMemo, useState } from 'react'
 import { useQuery } from '@tanstack/react-query'
@@ -16,6 +17,7 @@ import type { HistoryRequest } from '@/server/activity-history'
 
 const formatTime = (time: string | Date) => new Date(time).toLocaleString('ru-RU', { timeZone: 'Europe/Moscow' })
 type ActivityRow = Awaited<ReturnType<typeof listActivityHistory>>['rows'][number]
+const MODULES = [CellSelectionModule, ClipboardModule]
 const EMPTY_ROWS: ActivityRow[] = []
 const DEFAULT_COLUMN: ColDef<ActivityRow> = { sortable: false, filter: false, resizable: true, suppressHeaderMenuButton: true, minWidth: 160 }
 const rowId = ({ data }: { data: ActivityRow }) => data.id
@@ -47,7 +49,7 @@ export function ActivityPanel({ embedded = false }: { embedded?: boolean }) {
   const columns = useMemo<ColDef<ActivityRow>[]>(() => [
     { field: 'createdAt', filter: ACTIVITY_SERVER_FILTER, filterParams: { buttons: [] }, headerName: 'Дата и время · МСК', width: 205, valueFormatter: ({ value }) => formatTime(value) },
     { field: 'actorName', filter: ACTIVITY_SERVER_FILTER, filterParams: { buttons: [] }, headerName: 'Автор', flex: 1, minWidth: 220, cellClass: 'font-medium' },
-    { field: 'action', filter: ACTIVITY_SERVER_FILTER, filterParams: { buttons: [] }, headerName: 'Действие', flex: 1.4, minWidth: 260, valueGetter: ({ data }) => data ? activityActionLabel(data.action, data.area) : '' },
+    { field: 'action', filter: ACTIVITY_SERVER_FILTER, filterParams: { buttons: [] }, headerName: 'Действие', flex: 1.4, minWidth: 260, valueGetter: ({ data }) => data ? [activityActionLabel(data.action, data.area), data.schemeLabel].filter(Boolean).join(' · ') : '', tooltipValueGetter: ({ value }) => value },
     { colId: 'details', headerName: 'Подробности', width: 145, minWidth: 145, resizable: false,
       cellRenderer: ({ data }: ICellRendererParams<ActivityRow>) => data ? <Button variant="ghost" size="sm" onClick={() => setOpened(data)}>Подробности</Button> : null },
   ], [update])
@@ -69,7 +71,7 @@ export function ActivityPanel({ embedded = false }: { embedded?: boolean }) {
       <div className="flex shrink-0 flex-wrap items-center gap-2 border-b border-slate-100 px-4 py-3 text-xs text-slate-500"><Clock3 className="h-4 w-4" />Сначала новые события · время МСК<FieldHelp label="С какого момента ведётся история">История начинается с включения персонального доступа. Прежним изменениям авторы не назначаются. Поиск и фильтры в заголовках столбцов действуют по всей доступной истории.</FieldHelp><div className="ml-auto flex flex-wrap gap-2">{filters.from || filters.until || filters.actorId || filters.action ? <Button variant="ghost" size="sm" onClick={() => refresh(true)}><RotateCcw className="h-4 w-4" />Сбросить фильтры</Button> : null}<Button variant="ghost" size="sm" disabled={history.isFetching} onClick={() => refresh()}><RefreshCw className="h-4 w-4" />Обновить журнал</Button></div></div>
       {history.error ? <p role="alert" className="p-4 text-sm text-rose-700">{history.error.message} <button type="button" className="underline" onClick={() => void history.refetch()}>Повторить загрузку</button></p> : null}
       <ActivityFilterContext.Provider value={{ filters, change: changeFilters }}>
-        <ReadOnlyGrid<ActivityRow> label="Журнал действий" columnFilters enableFilterHandlers rowData={history.data?.rows ?? EMPTY_ROWS} columnDefs={columns} defaultColDef={DEFAULT_COLUMN} getRowId={rowId}
+        <ReadOnlyGrid<ActivityRow> label="Журнал действий" modules={MODULES} cellSelection suppressCutToClipboard suppressClipboardPaste columnFilters enableFilterHandlers rowData={history.data?.rows ?? EMPTY_ROWS} columnDefs={columns} defaultColDef={DEFAULT_COLUMN} getRowId={rowId}
           loading={history.isPending} rowHeight={46} headerHeight={42} onRowDoubleClicked={event => { if (event.data) setOpened(event.data) }}
           onCellKeyDown={event => { if ((event.event as KeyboardEvent)?.key === 'Enter' && event.data && !(event.event?.target instanceof Element && event.event.target.closest('button'))) setOpened(event.data) }} />
       </ActivityFilterContext.Provider>

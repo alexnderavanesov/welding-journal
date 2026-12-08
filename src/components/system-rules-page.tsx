@@ -8,7 +8,7 @@ import {
   RowAutoHeightModule, LocaleModule, CellStyleModule, RowStyleModule, RowApiModule, CellApiModule, ScrollApiModule, EventApiModule, RenderApiModule,
   type ColDef, type GridApi, type ICellRendererParams, type PostProcessPopupParams,
 } from 'ag-grid-community'
-import { ColumnMenuModule, RowGroupingModule } from 'ag-grid-enterprise'
+import { CellSelectionModule, ClipboardModule, ColumnMenuModule, RowGroupingModule } from 'ag-grid-enterprise'
 import { Search, X, RotateCcw } from 'lucide-react'
 import { Button } from './ui/button'
 import { Input } from './ui/input'
@@ -22,7 +22,7 @@ import { ASSIGNMENT_WARNINGS_HREF, CHECK_PARAMETERS_HREF, getSystemRulesSection,
 import './system-rules-page.css'
 
 const MODULES = [ClientSideRowModelModule, ClientSideRowModelApiModule, ColumnApiModule, CustomFilterModule, QuickFilterModule,
-  RowAutoHeightModule, LocaleModule, CellStyleModule, RowStyleModule, RowApiModule, CellApiModule, ScrollApiModule, EventApiModule, RenderApiModule, RowGroupingModule, ColumnMenuModule]
+  RowAutoHeightModule, LocaleModule, CellStyleModule, RowStyleModule, RowApiModule, CellApiModule, ScrollApiModule, EventApiModule, RenderApiModule, RowGroupingModule, ColumnMenuModule, CellSelectionModule, ClipboardModule]
 const LOCALE = {
   noRowsToShow: 'Правила не найдены. Измените поиск или сбросьте фильтры.', noMatchingRows: 'Правила не найдены',
   pinColumn: 'Закрепить столбец', pinLeft: 'Слева', pinRight: 'Справа', noPin: 'Не закреплять',
@@ -46,14 +46,37 @@ const DEFAULT_COLUMN: ColDef<ConnectionRule> = {
 
 const RULE_LINK_CLASS = 'text-sky-700 underline decoration-sky-300 underline-offset-2 outline-none hover:text-sky-900 focus-visible:ring-2 focus-visible:ring-sky-400'
 
-function RuleValue({ data, value, colDef }: ICellRendererParams<ConnectionRule>) {
-  if (data?.checkParametersLink) return <a href={CHECK_PARAMETERS_HREF} className="connection-rule-text text-sky-700 underline decoration-sky-300 underline-offset-2 outline-none hover:text-sky-900 focus-visible:ring-2 focus-visible:ring-sky-400">Параметры проверки</a>
+function RuleText({ data, value, colDef }: ICellRendererParams<ConnectionRule>) {
+  if (data?.checkParametersLink) return <span className="connection-rule-text"><a href={CHECK_PARAMETERS_HREF} className={RULE_LINK_CLASS}>Параметры проверки</a></span>
   const field = colDef?.field
   if (field && data?.assignmentWarningColumns?.some(column => column === field)) {
     const text = String(value ?? ''), label = 'с предупреждением', index = text.indexOf(label)
     if (index >= 0) return <span className="connection-rule-text">{text.slice(0, index)}<a href={ASSIGNMENT_WARNINGS_HREF} className={RULE_LINK_CLASS} title="Открыть настройки предупреждений">{label}</a>{text.slice(index + label.length)}</span>
   }
   return <span className="connection-rule-text">{value}</span>
+}
+
+// Share only the label. Each underlying column keeps its own mouse target,
+// selection border and clipboard value even where adjacent rules are equal.
+function RuleValue(params: ICellRendererParams<ConnectionRule>) {
+  const { column, api, data } = params
+  if (!column || !data) return null
+  const columns = api.getAllDisplayedColumns().filter(col => col.getPinned() === column.getPinned()).map(col => col.getColId())
+  const index = columns.indexOf(column.getColId())
+  for (let i = 0; i <= index;) {
+    const field = columns[i]
+    const span = field === 'c' || field === 'u' || field === 't' ? connectionRuleSpan(data, field, SUPPORT_CONNECTION_RULES_PENDING, columns) : 1
+    if (i + span > index) {
+      if (i !== index) return <span className="sr-only">{params.value}</span>
+      if (span > 1) {
+        const rest = columns.slice(i + 1, i + span)
+        return <div className="connection-rule-shared" style={{ width: `calc(100% + ${rest.map(id => `var(--rule-width-${id})`).join(' + ')})` }}><RuleText {...params} /></div>
+      }
+      break
+    }
+    i += span
+  }
+  return <RuleText {...params} />
 }
 
 export function SystemRulesPage() {
@@ -133,18 +156,18 @@ function ConnectionRulesTable({ active }: { active: boolean }) {
   useWorkspaceGridFilters(readyApi, 'ruleFilters', active, 'values')
   const [count, setCount] = useState(CONNECTION_RULES.length)
   const [filtered, setFiltered] = useState(false)
+  const syncWidths = useCallback(({ api }: { api: GridApi<ConnectionRule> }) => {
+    for (const column of api.getAllDisplayedColumns()) {
+      root.current?.style.setProperty(`--rule-width-${column.getColId()}`, `${column.getActualWidth()}px`)
+    }
+  }, [])
   const columns = useMemo<ColDef<ConnectionRule>[]>(() => [
     { field: 'section', headerName: 'Раздел', rowGroup: true, hide: true, filter: false, getQuickFilterText: ({ value }) => String(value ?? '') },
     { field: 'parameter', headerName: 'Параметр', pinned: 'left', width: 270, minWidth: 230, flex: 0, cellClass: 'connection-rule-cell connection-rule-parameter', cellRenderer: ({ value }: ICellRendererParams<ConnectionRule>) => <span className="connection-rule-text">{value}</span> },
-    ...(['c', 'u', 't'] as const).map<ColDef<ConnectionRule>>(field => {
-      const span: NonNullable<ColDef<ConnectionRule>['colSpan']> = ({ data, api, column }) => connectionRuleSpan(data, field, SUPPORT_CONNECTION_RULES_PENDING,
-        api.getAllDisplayedColumns().filter(candidate => candidate.getPinned() === column.getPinned()).map(candidate => candidate.getColId()))
-      return {
-        field, headerName: field === 'c' ? 'С — стыковое' : field === 'u' ? 'У — угловое' : `Т — опора${SUPPORT_CONNECTION_RULES_PENDING ? ' · запланировано' : ''}`,
-        colSpan: span, cellRenderer: RuleValue,
-        cellClassRules: { 'connection-rule-merged': params => span(params) > 1 },
-      }
-    }),
+    ...(['c', 'u', 't'] as const).map<ColDef<ConnectionRule>>(field => ({
+      field, headerName: field === 'c' ? 'С — стыковое' : field === 'u' ? 'У — угловое' : `Т — опора${SUPPORT_CONNECTION_RULES_PENDING ? ' · запланировано' : ''}`,
+      cellRenderer: RuleValue,
+    })),
   ], [])
   const updateCount = useCallback(() => {
     let matched = 0
@@ -166,15 +189,16 @@ function ConnectionRulesTable({ active }: { active: boolean }) {
       <div ref={root} className="connection-rules-grid" role="region" aria-label="Сравнение правил С, У и Т">
         <div className="program-grid-frame rounded-lg bg-white">
         <AgGridProvider modules={MODULES} licenseKey={import.meta.env.VITE_AG_GRID_LICENSE_KEY || undefined}><AgGridReact<ConnectionRule>
-          gridId="connection-rules" theme={GRID_THEMES.quartz} rowData={CONNECTION_RULES} columnDefs={columns} defaultColDef={DEFAULT_COLUMN}
+          cellSelection suppressClipboardPaste suppressCutToClipboard gridId="connection-rules" theme={GRID_THEMES.quartz} rowData={CONNECTION_RULES} columnDefs={columns} defaultColDef={DEFAULT_COLUMN}
           localeText={LOCALE} getRowId={({ data }) => data.id} groupDisplayType="groupRows" groupDefaultExpanded={-1}
           groupRowRendererParams={{ suppressCount: true }} groupMaintainOrder suppressAggFuncInHeader
           quickFilterText={search.trim()} includeHiddenColumnsInQuickFilter animateRows={false}
           suppressCellFocus={false} suppressColumnMoveAnimation ensureDomOrder enableFilterHandlers headerHeight={44}
           suppressGroupRowsSticky suppressScrollOnNewData popupParent={popupParent} postProcessPopup={positionPopup}
-          onGridReady={({ api: ready }) => { api.current = ready; setReadyApi(ready); updateCount() }}
+          onGridReady={({ api: ready }) => { api.current = ready; setReadyApi(ready); syncWidths({ api: ready }); updateCount() }}
           onFilterChanged={updateCount}
-          onDisplayedColumnsChanged={({ api }) => api.refreshCells({ columns: ['c', 'u', 't'], force: true })}
+          onColumnResized={syncWidths}
+          onDisplayedColumnsChanged={event => { syncWidths(event); event.api.refreshCells({ columns: ['c', 'u', 't'], force: true }) }}
           onGridPreDestroyed={() => { api.current = null }}
         /></AgGridProvider>
         </div>

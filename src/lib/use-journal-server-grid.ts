@@ -1,3 +1,4 @@
+import { captureGridCopyFeedback } from './grid-copy-feedback'
 import { useCallback, useEffect, useImperativeHandle, useMemo, useRef, useState } from 'react'
 import { writeDeferredTextToClipboard } from './clipboard'
 import { flushSync } from 'react-dom'
@@ -674,8 +675,11 @@ export function useJournalServerGrid(options: {
       if (current.current.source?.identity !== identity || JSON.stringify(getRange('copy')) !== JSON.stringify(data)) throw new Error('Выборка или диапазон изменились. Повторите копирование.')
       return value
     })
+    const flash = captureGridCopyFeedback(current.current.api, new Set(data.parts.flatMap(part => part.columns)))
     const write = writeDeferredTextToClipboard(text)
-    void write.catch(error => {
+    void write.then(() => {
+      if (!controller.signal.aborted && copyRequest.current === controller) flash()
+    }, error => {
       if (!controller.signal.aborted) {
         // Permission can fail before the deferred item is ready. Stop the
         // potentially large server copy instead of computing unused output.

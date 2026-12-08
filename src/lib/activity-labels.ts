@@ -73,6 +73,7 @@ const accountLabels: Record<string, string> = {
   'account.invite.requested': 'Повтор приглашения', 'account.recovery.requested': 'Отправка восстановления',
 }
 const operationLabels: Record<string, string> = {
+  saveLineSchemePoints: 'Сохранение разметки',
   saveJointWorkClosures: 'Закрытие работ в карточке', saveBulkWorkClosures: 'Массовое заполнение закрытия работ',
   saveJournalCellEdits: 'Ввод в ячейках журнала', pasteJournalCells: 'Вставка в ячейки журнала', createWeldJoint: 'Создание стыка', createWeldJoints: 'Создание стыков', updateWeldJoint: 'Изменение стыка', updateWeldJoints: 'Изменение стыков',
   deleteWeldJoint: 'Удаление стыка', deleteWeldJoints: 'Удаление стыков', deleteObsoleteRepeatedJoint: 'Удаление неактуального повторного стыка',

@@ -1,3 +1,4 @@
+import { copyFocusedGridCell } from '@/lib/grid-copy-feedback'
 import { useWorkspaceGridFilters } from '@/lib/use-workspace-grid-filters'
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import { AgGridProvider, AgGridReact, type AgGridReactProps } from 'ag-grid-react'
@@ -100,7 +101,7 @@ export function ReadOnlyGrid<T>({ label, filterLocation, pageScroll = false, exp
     })
   }, [api, expandedIds, props.rowData])
   return <div ref={root} className={`read-only-grid ${pageScroll ? 'read-only-grid-page' : 'read-only-grid-dialog'}`}
-    onKeyDownCapture={event => { if (api) gridHeaderKeyboard(event, api) }}>
+    onKeyDownCapture={event => { if (!props.cellSelection && copyFocusedGridCell(event)) return; if (api) gridHeaderKeyboard(event, api) }}>
     {filterLocation && api ? <GridFilterLocation api={api} name={filterLocation} /> : null}
     <div className="program-grid-frame">
       <AgGridProvider modules={MODULES} licenseKey={import.meta.env.VITE_AG_GRID_LICENSE_KEY || undefined}>
@@ -108,7 +109,7 @@ export function ReadOnlyGrid<T>({ label, filterLocation, pageScroll = false, exp
           theme={GRID_THEMES.quartz} localeText={LOCALE}
           rowBuffer={5} rowHeight={36} headerHeight={38} animateRows={false}
           suppressScrollOnNewData suppressRowTransform suppressColumnMoveAnimation
-          suppressDragLeaveHidesColumns enableCellTextSelection ensureDomOrder
+          suppressDragLeaveHidesColumns enableCellTextSelection={!props.cellSelection} ensureDomOrder
           detailRowAutoHeight suppressFocusAfterRefresh
           popupParent={columnFilters ? popupParent : undefined} postProcessPopup={postProcessPopup}
           {...props}

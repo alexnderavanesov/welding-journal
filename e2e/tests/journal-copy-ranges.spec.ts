@@ -1,3 +1,4 @@
+import { expectGridCopyFlash } from '../grid-copy-feedback'
 import { expect, test, type Page } from '@playwright/test'
 import { cleanupLineProgramProjects, withLineProgramFixture } from '../line-program-fixtures'
 import { WELD_FIELDS } from '../../src/lib/weld-fields'
@@ -41,6 +42,26 @@ test('separate ranges copy only values, including unloaded rows', async ({ page 
   await page.keyboard.press('ControlOrMeta+c')
   await expect.poll(() => copied(page)).toBe(Array.from({ length: 11 }, (_, i) => `C${String(i + 96).padStart(3, '0')}`).join('\n') + '\nCOPY\nCOPY')
 })
+test('only copied visible cells flash after the clipboard completes', async ({ page }) => {
+  await select(page, [{ first: 0, last: 0, columns: ['joint'] }, { first: 1, last: 1, columns: ['line'] }])
+  await page.evaluate(() => {
+    navigator.clipboard.write = async items => {
+      await (await items[0].getType('text/plain')).text()
+      document.body.dataset.pendingCopy = 'yes'
+      await new Promise<void>(resolve => document.addEventListener('finish-test-copy', () => resolve(), { once: true }))
+    }
+  })
+  const cell = page.locator('.ag-row[row-index="0"] .ag-cell[col-id="joint"]')
+  await page.keyboard.press('ControlOrMeta+c')
+  await expect(page.locator('body')).toHaveAttribute('data-pending-copy', 'yes')
+  expect(await cell.evaluate(el => el.getAnimations().some(a => a.id === 'grid-copy'))).toBe(false)
+  await page.evaluate(() => document.dispatchEvent(new Event('finish-test-copy')))
+  await expectGridCopyFlash(cell)
+  await expectGridCopyFlash(page.locator('.ag-row[row-index="1"] .ag-cell[col-id="line"]'))
+  expect(await page.locator('.ag-root').evaluate(el => el.getAnimations({ subtree: true }).filter(a => a.id === 'grid-copy').length)).toBe(2)
+  await expect.poll(() => cell.evaluate(el => el.getAnimations().some(a => a.id === 'grid-copy'))).toBe(false)
+})
+
 test('Russian Windows Ctrl+C copies the complete unloaded range once', async ({ page, context }) => {
   await select(page, [{ first: 95, last: 105, columns: ['joint'] }])
   await page.evaluate(() => navigator.clipboard.writeText('UNCHANGED'))
@@ -103,6 +124,7 @@ test('copy keeps native text selection in filters and reports denied clipboard a
   })
   await page.keyboard.press('ControlOrMeta+c')
   await expect(page.getByText(/Браузер не разрешил копирование/)).toBeVisible()
+  expect(await page.locator('.ag-root').evaluate(el => el.getAnimations({ subtree: true }).filter(a => a.id === 'grid-copy').length)).toBe(0)
   await expect(page.getByText('Копируем…', { exact: true })).toHaveCount(0)
   expect(await copied(page)).toBe(PROJECT)
 })

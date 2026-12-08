@@ -27,7 +27,7 @@ it.each(['unmount', 'query', 'regroup'].flatMap(reason => ['writeText', 'Clipboa
     write: async (items: DeferredClipboardItem[]) => { await items[0].data['text/plain']; await writeText() },
   } })
   const api = {
-    isDestroyed: () => false,
+    isDestroyed: () => false, getGridElement: () => document.createElement('div'),
     setGridOption: (_key: string, value: IServerSideDatasource<WeldRow>) => { datasource = value },
     clearCellSelection: vi.fn(), getRowGroupColumns: () => [], forEachNode: () => {},
     getAllDisplayedColumns: () => [{ getColId: () => 'joint' }],
@@ -75,7 +75,7 @@ it('stops the server copy when clipboard permission is refused before the respon
     write: vi.fn().mockRejectedValue(new DOMException('Clipboard permission denied', 'NotAllowedError')),
   } })
   const api = {
-    isDestroyed: () => false,
+    isDestroyed: () => false, getGridElement: () => document.createElement('div'),
     setGridOption: (_key: string, value: IServerSideDatasource<WeldRow>) => { datasource = value },
     clearCellSelection: vi.fn(), getRowGroupColumns: () => [], forEachNode: () => {},
     getAllDisplayedColumns: () => [{ getColId: () => 'joint' }],

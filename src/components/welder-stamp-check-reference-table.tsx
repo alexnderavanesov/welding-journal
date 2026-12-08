@@ -1,3 +1,4 @@
+import { SelectableTable } from './selectable-table'
 import { useCallback, useRef, useState, type KeyboardEvent, type UIEvent } from 'react'
 import { Filter, Search, X } from 'lucide-react'
 import {
@@ -74,7 +75,7 @@ function ReferenceTable({ title, headers, rows, examples = false }: {
       </button>}
     </div>
     <div role="region" aria-label={examples ? 'Табличные примеры проверки клейм' : title}>
-      <table role="table" className="block w-full rounded-lg border border-slate-200 bg-white text-left text-sm leading-6">
+      <SelectableTable role="table" className="block w-full rounded-lg border border-slate-200 bg-white text-left text-sm leading-6">
         <caption className="sr-only">{title}</caption>
         {/* Separate horizontal scrollers let the header stick to the page,
             without creating an inner vertical viewport. Keep native table roles. */}
@@ -106,7 +107,7 @@ function ReferenceTable({ title, headers, rows, examples = false }: {
             Ничего не найдено. Измените поиск или <button type="button" className="text-sky-700 underline underline-offset-2" onClick={reset}>сбросьте фильтры</button>.
           </td></tr>}
         </tbody>
-      </table>
+      </SelectableTable>
     </div>
     {active && <StampCheckReferenceFilter key={active.column} title={headers[active.column]} anchor={active.anchor}
       options={[...options.values()].sort((a, b) => a.label.localeCompare(b.label, 'ru', { numeric: true }))}

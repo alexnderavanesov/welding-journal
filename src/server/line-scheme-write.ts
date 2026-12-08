@@ -3,7 +3,7 @@ import { PublicRequestError } from '@/lib/public-request-error'
 import { createHash, randomUUID } from 'node:crypto'
 import { and, eq, sql } from 'drizzle-orm'
 import { requireDb } from '@/db'
-import { linePrograms, lineSchemeBundles, lineSchemeFiles, lineSchemePoints, lineSchemeReceipts, lineSchemeRevisions } from '@/db/schema'
+import { auditChanges, auditOperations, linePrograms, lineSchemeBundles, lineSchemeFiles, lineSchemePoints, lineSchemeReceipts, lineSchemeRevisions } from '@/db/schema'
 import { assertPermission, hasPermission, type AccessIdentity, type Permission } from '@/lib/access-permissions'
 import { SCHEME_LOCK_MS, schemeId, schemeToken, schemeChangeNumber, validateSchemeChanges, type SchemeChanges, type SchemeLease } from '@/lib/line-schemes'
 import { lockAccessChanges, requireCurrentActor } from './account-management'
@@ -121,7 +121,7 @@ export async function schemeMutation<T extends Record<string, unknown>>(data: Sc
 
 export async function saveSchemePoints(data: SchemeWriteRequest & { revisionId: string; revisionVersion: number; changes: SchemeChanges }) {
   schemeToken(data.revisionId); schemeId(data.revisionVersion); validateSchemeChanges(data.changes)
-  return schemeMutation(data, 'schemes.edit', 'points', { revisionId: data.revisionId, revisionVersion: data.revisionVersion, changes: data.changes }, async (tx, bundle) => {
+  return schemeMutation(data, 'schemes.edit', 'points', { revisionId: data.revisionId, revisionVersion: data.revisionVersion, changes: data.changes }, async (tx, bundle, actor) => {
     const [line] = await tx.select({ lineId: linePrograms.id, line: linePrograms.line, projectTitle: linePrograms.projectTitle, subtitleCode: linePrograms.subtitleCode }).from(linePrograms).where(eq(linePrograms.id, bundle.lineProgramId))
     if (!line) throw new Error('Линия удалена. Доступны просмотр и удаление PDF.')
     const [revision] = await tx.select().from(lineSchemeRevisions).where(and(eq(lineSchemeRevisions.id, data.revisionId), eq(lineSchemeRevisions.bundleId, bundle.id))).for('update')
@@ -169,7 +169,18 @@ export async function saveSchemePoints(data: SchemeWriteRequest & { revisionId: 
     }
     const movedAnnotations = await saveSchemeAnnotations(tx, revision.id, data.changes.annotations)
     await saveSchemeDimensions(tx, revision.id, data.changes.dimensions, data.changes.upsert.filter(point => byId.has(point.id) && byId.get(point.id)!.page !== point.page).map(point => point.id), movedAnnotations)
-    const [next] = await tx.update(lineSchemeRevisions).set({ version: revision.version + 1, pageRotations: data.changes.pageRotations }).where(eq(lineSchemeRevisions.id, revision.id)).returning({ version: lineSchemeRevisions.version })
+    const operationId = randomUUID()
+    const label = [line.projectTitle, line.subtitleCode, line.line, revision.fileName, revision.changeNumber && `Изм. ${revision.changeNumber}`].filter(Boolean).join(' · ')
+    // PostgreSQL executes both modifying CTEs with the revision update in one round trip.
+    const operation = tx.$with('scheme_operation').as(tx.insert(auditOperations).values({
+      id: operationId, actorId: actor.id, actorName: actor.name, action: 'saveLineSchemePoints', area: 'schemes', source: 'application',
+    }))
+    const detail = tx.$with('scheme_detail').as(tx.insert(auditChanges).values({
+      operationId, entity: 'line_scheme_revisions', entityId: revision.id, label, area: 'schemes', kind: 'update', changes: {},
+    }))
+    const [next] = await tx.with(operation, detail).update(lineSchemeRevisions)
+      .set({ version: revision.version + 1, pageRotations: data.changes.pageRotations })
+      .where(eq(lineSchemeRevisions.id, revision.id)).returning({ version: lineSchemeRevisions.version })
     return { revisionVersion: next.version, points: writes.map(point => ({ id: point.id, physicalId: point.physicalId })), operationId: data.operationId }
   }, data.changes.upsert.some(point => point.rootId !== undefined || point.physicalId !== undefined))
 }

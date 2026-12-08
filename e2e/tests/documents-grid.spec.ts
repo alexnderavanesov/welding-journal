@@ -1,3 +1,4 @@
+import { expectGridCopyFlash } from '../grid-copy-feedback'
 import { expect, test, type BrowserContext, type Locator, type Page, type Response } from '@playwright/test'
 import { eq } from 'drizzle-orm'
 import pg from 'pg'
@@ -597,16 +598,19 @@ test('document grid browser: registry return restores a distant position, explic
     await page.mouse.move(box.x + box.width / 2, Math.min(850, box.y + 180))
     await page.mouse.wheel(0, delta)
   }
-  // Read the first actually visible row, excluding AG Grid's buffered DOM rows.
+  // Sticky group headers keep their original row index even thousands of
+  // pixels down the list. Verify the scrolling rows and the viewport itself.
   const firstVisible = () => grid.evaluate(element => {
-    const viewport = element.querySelector('.ag-grid-viewport')!.getBoundingClientRect()
+    const scroller = element.querySelector<HTMLElement>('.ag-grid-viewport')!
+    const viewport = scroller.getBoundingClientRect()
     const header = element.querySelector('.ag-header')!.getBoundingClientRect()
     const top = Math.max(viewport.top, header.bottom), bottom = Math.min(viewport.bottom, window.innerHeight)
     return Array.from(element.querySelectorAll<HTMLElement>('.ag-row[row-id]'))
+      .filter(row => !row.closest('.ag-grid-sticky-top-rows-container, .ag-grid-sticky-bottom-rows-container'))
       .map(row => ({ id: row.getAttribute('row-id'), index: Number(row.getAttribute('row-index')), rect: row.getBoundingClientRect() }))
       .filter(row => row.rect.bottom > top + 1 && row.rect.top < bottom - 1)
       .sort((left, right) => left.rect.top - right.rect.top)
-      .map(row => ({ id: row.id, index: row.index }))[0] ?? null
+      .map(row => ({ id: row.id, index: row.index, scrollTop: Math.round(scroller.scrollTop) }))[0] ?? null
   })
   const returnToRegistry = async (grouped = false) => {
     const position = await firstVisible()
@@ -1614,6 +1618,7 @@ test('document grid parity: clipboard copies complete ranges from leaf, header a
   await page.keyboard.press('Shift+ArrowRight')
   await page.keyboard.press('Shift+ArrowDown')
   await copy(expected)
+  await expectGridCopyFlash(cell)
   await expect(grid.getByText('Количество: 4', { exact: true })).toBeVisible()
   const projectHeader = grid.locator('.ag-header-cell[col-id="project"]')
   await projectHeader.focus()

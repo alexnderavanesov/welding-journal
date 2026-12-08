@@ -118,7 +118,7 @@
 .program-stuck-control .ag-grid-pinned-right-cells { translate: var(--program-sticky-scroll-right, 0px) 0; }
 /* Mouse clicks retain the familiar row appearance; keyboard navigation keeps
    a subtle focus cue, and native buttons/inputs retain their own focus styles. */
-.program-ag-grid .ag-cell-focus { border-color: transparent !important; outline: none; }
+.program-ag-grid .ag-cell-focus:not(.ag-cell-range-selected) { border-color: transparent !important; border-right-color: var(--program-focus-divider, transparent) !important; outline: none; }
 .program-ag-grid .ag-cell:focus-visible { box-shadow: none; }
 html[data-program-keyboard="true"] .program-ag-grid .ag-cell:focus-visible { box-shadow: inset 0 0 0 1px #7dd3fc; }
 /* Paint within the control: outer rings are clipped by AG Grid cells.
@@ -194,7 +194,7 @@ html[data-program-keyboard="true"] .program-ag-grid[data-program-grid="assignmen
 /* Appearance changes update live tables without remounting their editors. */
 .program-ag-grid[data-program-density="compact"] .ag-cell { padding-block: 2px; }
 .program-ag-grid[data-program-density="spacious"] .ag-cell { padding-block: 12px; }
-.program-ag-grid[data-program-vertical-borders="true"] .ag-cell { border-right-color: #dce5ed !important; }
+.program-ag-grid[data-program-vertical-borders="true"] > .program-grid-frame .ag-root-wrapper { --program-focus-divider: #dce5ed; --ag-column-border: 1px solid var(--program-focus-divider); }
 .program-ag-grid[data-program-theme="alpine"] .ag-row:is(.program-line-neutral, .program-line-needs-work, .program-line-finished) { background: #eaf2f9; }
 .program-ag-grid[data-program-theme="balham"] .ag-row:is(.program-line-neutral, .program-line-needs-work, .program-line-finished) { background: #f5f7f3; }
 

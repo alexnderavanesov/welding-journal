@@ -4,8 +4,8 @@ import { PDFDocument } from 'pdf-lib'
 import { chmod, stat, realpath } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { dirname, basename, join } from 'node:path'
-import { eq, and, inArray } from 'drizzle-orm'
-import { assertSafeE2eDatabaseUrl } from '../e2e/database'
+import { eq, and, inArray, sql } from 'drizzle-orm'
+import { assertSafeE2eDatabaseUrl, E2E_DATABASE_NAME } from '../e2e/database'
 
 assertSafeE2eDatabaseUrl(process.env.DATABASE_URL ?? '')
 assert.equal(process.env.LINE_SCHEME_STORAGE_DRIVER || 'local', 'local', 'This fixture must not access S3')
@@ -21,11 +21,14 @@ const { handleSchemeFile } = await import('../src/server/line-scheme-http')
 const { readSchemePointPage, readSchemeBundle, readSchemeLines, readSchemeFilterOptions } = await import('../src/server/line-scheme-read')
 const { createSchemeFileStore } = await import('../src/server/line-scheme-files')
 const db = requireDb(), store = createSchemeFileStore(process.env.LINE_SCHEME_STORAGE_PATH!)
+assert.equal((await db.execute(sql`select current_database() as name`)).rows[0].name, E2E_DATABASE_NAME)
+const { listActivityHistory, getActivityDetails } = await import('../src/server/activity-history')
 const [user] = await db.select().from(authUsers).where(eq(authUsers.role, 'owner'))
 assert(user, 'Prepared E2E owner is required')
 const actor = toAccessIdentity(user), token = randomUUID(), secondToken = randomUUID()
 const pdf = await PDFDocument.create(); pdf.addPage(); pdf.addPage(); const bytes = await pdf.save()
 let checks = 0
+const project = `E2E scheme contracts ${randomUUID()}`
 const accountIds: string[] = []
 const check = () => { checks++ }
 // Synthetic setup only, on the verified disposable target. Actual scheme
@@ -33,7 +36,7 @@ const check = () => { checks++ }
 const fixture = <T>(run: () => Promise<T>) => accessContext.exit(run)
 try {
   await runWithAccess(actor, 'line-scheme-integration', [], async () => {
-    const lines = await fixture(async () => db.insert(linePrograms).values(['A', 'B'].map(line => ({ projectTitle: 'E2E scheme contracts', subtitleCode: 'API', line, pstoAssignment: 'unassigned' as const }))).returning())
+    const lines = await fixture(async () => db.insert(linePrograms).values(['A', 'B'].map(line => ({ projectTitle: project, subtitleCode: 'API', line, pstoAssignment: 'unassigned' as const }))).returning())
     const joints = await fixture(async () => db.insert(weldJoints).values(lines.map(line => ({ lineProgramId: line.id, projectTitle: line.projectTitle, subtitleCode: line.subtitleCode, line: line.line, joint: 'S1', officiality: 'действующий', revisionActuality: 'актуальная', connectionType: 'С', weldDate: '2026-11-01', hasVik: 'Да', pstoRequired: 'Нет' }))).returning())
     await db.insert(weldJointProgramStates).values(joints.map(row => ({ weldJointId: row.id, kind: 'primary', physicalRootId: row.id })))
     const opened = await openScheme({ lineId: lines[0].id, token }), bundleId = opened.bundle!.id
@@ -49,12 +52,13 @@ try {
       await assert.rejects(() => publishSchemeFile({ ...payload, changeNumber: '02' }), /уже использован/)
       return result
     }
-    const placedCount = async () => (await readSchemeLines({ filters: { projectTitle: ['E2E scheme contracts'], line: ['A'] } })).rows[0].placedCount
+    const placedCount = async () => (await readSchemeLines({ filters: { projectTitle: [project], line: ['A'] } })).rows[0].placedCount
     assert.equal(await placedCount(), 0)
     const original = await upload(bundleId, opened.bundle!.version)
     const point = { id: randomUUID(), rootId: joints[0].id, page: 1, x: .123456789, y: .876543219 }
     const save = { bundleId, token, version: original.version, operationId: randomUUID(), revisionId: original.revisionId, revisionVersion: 1, changes: { upsert: [point], remove: [] as string[] } }
-    const saved = await saveSchemePoints(save)
+    const [saved, concurrentReplay] = await Promise.all([saveSchemePoints(save), saveSchemePoints(save)])
+    assert.deepEqual(concurrentReplay, saved)
     assert.equal(await placedCount(), 1)
     assert.equal(saved.revisionVersion, 2); assert.deepEqual(await saveSchemePoints(save), saved)
     const read = await readSchemePointPage({ revisionId: original.revisionId, page: 1 }); assert.equal(read.points[0].x, point.x); assert.equal(read.points[0].joint.label, 'S1'); check()
@@ -73,6 +77,32 @@ try {
     assert.equal((await updateSchemeLease({ bundleId, token })).owned, false)
     assert.equal((await openScheme({ lineId: lines[0].id, token: secondToken })).lease.owned, true)
     await assert.rejects(() => saveSchemePoints({ ...save, version: activate.version, revisionVersion: 2, operationId: randomUUID() }), /потеряно/); check()
+    // A replay, all rejected saves above, and file operations leave one event.
+    const history = (actorId = actor.id) => listActivityHistory({ actorId, action: 'saveLineSchemePoints' })
+    const label = `${project} · API · A · Fixture.pdf · Изм. 01`
+    const entries = (await history()).rows.filter(row => row.schemeLabel === label)
+    assert.equal(entries.length, 1)
+    const [event] = entries
+    assert.equal(event.actorName, actor.name)
+    const detail = async () => (await getActivityDetails({ operationId: event.id })).rows
+    const details = await detail()
+    assert.equal(details.length, 1)
+    assert.equal(details[0].entityId, original.revisionId)
+    assert.equal(details[0].jointId, null)
+    assert.deepEqual(details[0].changes, {})
+    const reader = { ...actor, role: 'user' as const }
+    await runWithAccess({ ...reader, permissions: ['history.view'] }, 'read-history', [], async () => {
+      assert.equal((await history()).rows.length, 0)
+      assert.equal((await detail()).length, 0)
+    })
+    await runWithAccess({ ...reader, permissions: ['schemes.view'] }, 'read-history', [], async () => {
+      await assert.rejects(history, /Недостаточно прав/)
+      await assert.rejects(detail, /Недостаточно прав/)
+    })
+    await runWithAccess({ ...reader, permissions: ['history.view', 'schemes.view'] }, 'read-history', [], async () => {
+      assert((await history()).rows.some(row => row.id === event.id && row.schemeLabel === label))
+      assert.equal((await detail())[0].label, label)
+    })
     const other = await openScheme({ lineId: lines[1].id, token }), otherPdf = await upload(other.bundle!.id, other.bundle!.version)
     const collisionId = randomUUID()
     const outcomes = await Promise.allSettled([
@@ -82,6 +112,8 @@ try {
         changes: { upsert: [{ ...point, id: collisionId, rootId: joints[1].id, x: .8 }], remove: [] } }),
     ])
     assert.equal(outcomes.filter(result => result.status === 'fulfilled').length, 1)
+    const collisionEvents = (await history()).rows.filter(row => row.schemeLabel?.startsWith(`${project} · API · `))
+    assert.equal(collisionEvents.length, 2) // Initial save plus the one committed concurrent writer.
     const [collision] = await db.select().from(lineSchemePoints).where(eq(lineSchemePoints.id, collisionId))
     assert.equal(collision.x, collision.revisionId === original.revisionId ? point.x : .8); check()
     const [viewer] = await fixture(async () => db.insert(authUsers).values({ id: randomUUID(), email: `${randomUUID()}@e2e.test`, name: 'Only scheme viewer', emailVerified: true, status: 'active', permissions: ['schemes.view'] }).returning())
@@ -108,11 +140,16 @@ try {
       assert.equal((await db.select().from(weldJoints).where(eq(weldJoints.id, joints[0].id))).length, 1)
       await updateSchemeLease({ bundleId, token: editorToken, release: true })
     }); check()
+    assert.deepEqual((await history(viewer.id)).rows, [])
+    const editorEvents = (await history(editor.id)).rows
+    assert.equal(editorEvents.length, 1)
+    assert.equal(editorEvents[0].actorName, editor.name)
+    assert.equal(editorEvents[0].schemeLabel, label)
     assert((await openScheme({ lineId: lines[0].id, token: secondToken })).lease.owned)
     // Renaming the stable line updates every revision without touching its PDF.
     await fixture(async () => db.update(linePrograms).set({ line: 'A-renamed' }).where(eq(linePrograms.id, lines[0].id)))
     assert.equal((await readSchemeBundle(db, bundleId)).line, 'A-renamed')
-    const listed = await readSchemeLines({ search: 'E2E scheme contracts' }); assert.equal(listed.total, 2); assert.equal(listed.rows.find(row => row.lineId === lines[0].id)?.welded, 1); check()
+    const listed = await readSchemeLines({ search: project }); assert.equal(listed.total, 2); assert.equal(listed.rows.find(row => row.lineId === lines[0].id)?.welded, 1); check()
     const beforeDelete = await readSchemeBundle(db, bundleId)
     await changeSchemeRevision({ bundleId, token: secondToken, version: beforeDelete.version, operationId: randomUUID(), revisionId: original.revisionId, action: 'delete' })
     const afterDelete = await readSchemeBundle(db, bundleId)
@@ -121,10 +158,11 @@ try {
     assert.equal((await db.select().from(lineSchemePoints).where(eq(lineSchemePoints.revisionId, original.revisionId))).length, 0)
     assert((await db.select().from(lineSchemeReceipts).where(eq(lineSchemeReceipts.bundleId, bundleId))).length >= 5); check()
     assert.equal((await db.select().from(lineSchemeRevisions).where(and(eq(lineSchemeRevisions.bundleId, bundleId), eq(lineSchemeRevisions.id, archive.revisionId)))).length, 1)
+    assert((await history()).rows.some(row => row.id === event.id && row.schemeLabel === label))
     const replacement = await upload(other.bundle!.id, otherPdf.version, token, 'delete')
     assert.equal((await db.select().from(lineSchemeRevisions).where(eq(lineSchemeRevisions.id, otherPdf.revisionId))).length, 0)
     assert.equal((await readSchemePointPage({ revisionId: replacement.revisionId, page: 1 })).points.length, 0); check()
-    assert.equal((await readSchemeLines({ filters: { projectTitle: ['E2E scheme contracts'], line: ['B'] } })).rows[0].placedCount, 0)
+    assert.equal((await readSchemeLines({ filters: { projectTitle: [project], line: ['B'] } })).rows[0].placedCount, 0)
     // Values beyond the first 50 rows and 100 suggestions remain searchable.
     await fixture(() => db.insert(linePrograms).values(Array.from({ length: 125 }, (_, i) => ({ projectTitle: 'E2E scheme filters', subtitleCode: i < 100 ? 'FIRST' : 'LAST', line: `F-${String(i).padStart(3, '0')}` }))))
     const filterScope = { search: 'E2E scheme filters' }
@@ -207,7 +245,7 @@ try {
   console.log(JSON.stringify({ schemeContracts: checks, leaseAndVersions: true, idempotency: true, crossBundleCollision: true, liveArchive: true, fileIsolation: true }))
 } finally {
   try {
-    await fixture(() => cleanupLineSchemeProjects(['E2E scheme contracts', 'E2E scheme filters', 'E2E scheme percent', 'E2E deletion-only scheme']))
+    await fixture(() => cleanupLineSchemeProjects([project, 'E2E scheme filters', 'E2E scheme percent', 'E2E deletion-only scheme']))
     if (accountIds.length) await fixture(() => db.delete(authUsers).where(inArray(authUsers.id, accountIds)))
   } finally { await closeDatabase() }
 }

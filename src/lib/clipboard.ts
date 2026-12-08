@@ -27,14 +27,20 @@ export async function copyTextToClipboard(value: string) {
   }
 
   if (typeof document.execCommand !== 'function') return false
+  const previous = document.activeElement
   const input = document.createElement('textarea')
   input.value = text
   input.setAttribute('readonly', '')
   input.style.position = 'fixed'
   input.style.opacity = '0'
   document.body.appendChild(input)
-  input.select()
-  const copied = document.execCommand('copy')
-  input.remove()
-  return copied
+  try {
+    input.select()
+    return document.execCommand('copy')
+  } catch {
+    return false
+  } finally {
+    input.remove()
+    if (previous instanceof HTMLElement && previous.isConnected && document.activeElement === document.body) previous.focus({ preventScroll: true })
+  }
 }

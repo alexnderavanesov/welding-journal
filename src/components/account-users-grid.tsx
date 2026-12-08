@@ -1,5 +1,6 @@
+import { CellSelectionModule, ClipboardModule } from 'ag-grid-enterprise'
 import { createContext, useContext, useMemo, useState, type CSSProperties, type ReactNode } from 'react'
-import { QuickFilterModule, type ColDef, type GridApi, type ICellRendererParams, type IHeaderParams } from 'ag-grid-community'
+import { QuickFilterModule, type ColDef, type GridApi, type ICellRendererParams, type IHeaderParams, type ProcessCellForClipboard } from 'ag-grid-community'
 import { ReadOnlyGrid } from './read-only-grid'
 import { Button } from './ui/button'
 import { FieldHelp } from './field-help'
@@ -12,7 +13,7 @@ import './account-users-grid.css'
 type Row = AccountListUser & { roleLabel: string; statusLabel: string; activityLabel: string }
 const GridContext = createContext<{ selfId?: string; actions: (user: AccountListUser) => ReactNode }>({ actions: () => null })
 const ActivityTime = createContext(0)
-const MODULES = [QuickFilterModule]
+const MODULES = [QuickFilterModule, CellSelectionModule, ClipboardModule]
 const collator = new Intl.Collator('ru', { numeric: true, sensitivity: 'base' })
 const compareText = (a: unknown, b: unknown) => collator.compare(String(a ?? ''), String(b ?? ''))
 function FilterValue({ value }: { value: string }) { return <span className="account-user-filter-value" title={value}>{value}</span> }
@@ -88,11 +89,23 @@ export default function AccountUsersGrid({ users, selfId, available, now, search
   const [shown, setShown] = useState(users.length), [filtered, setFiltered] = useState(false)
   const rows = useMemo(() => users.map(user => ({ ...user, roleLabel: accountRoleLabel(user.role),
     statusLabel: accountStatusLabel(user.status), activityLabel: accountActivityLabel(user, available) })), [users, available])
+  const copyCell: ProcessCellForClipboard<Row> = ({ node, column, value }) => {
+    const user = node?.data
+    if (!user) return ''
+    switch (column.getColId()) {
+      case 'name': return [user.name, user.email, user.title].filter(Boolean).join(' · ')
+      case 'roleLabel': return [user.roleLabel, user.role === 'user' ? `${user.permissions.length} разрешений` : 'Все рабочие права'].join(' · ')
+      case 'statusLabel': return user.linkExpiresAt ? `${user.statusLabel} · Ссылка до ${new Date(user.linkExpiresAt).toLocaleString('ru-RU', { timeZone: 'Europe/Moscow' })} МСК` : user.statusLabel
+      case 'activityLabel': return user.activityLabel === 'Был(а) на сайте' && user.lastActiveAt
+        ? `${user.activityLabel} · ${formatAccountActivityTime(user.lastActiveAt, now)?.label ?? ''}` : user.activityLabel
+      default: return value ?? ''
+    }
+  }
   const context = useMemo(() => ({ selfId, actions: renderActions }), [selfId, renderActions])
   return <GridContext.Provider value={context}><ActivityTime.Provider value={now}>
     <div className="account-users-grid" style={{ '--account-users-grid-height': `${Math.min(600, Math.max(160, shown * 108 + 62))}px` } as CSSProperties}>
-      <ReadOnlyGrid<Row> label="Пользователи и права" columnFilters popupClassName="account-users-filter" modules={MODULES} rowData={rows} columnDefs={COLUMNS}
-        defaultColDef={DEFAULT_COLUMN} getRowId={rowId} rowHeight={108} headerHeight={44}
+      <ReadOnlyGrid<Row> label="Пользователи и права" cellSelection suppressCutToClipboard suppressClipboardPaste columnFilters popupClassName="account-users-filter" modules={MODULES} rowData={rows} columnDefs={COLUMNS}
+        processCellForClipboard={copyCell} defaultColDef={DEFAULT_COLUMN} getRowId={rowId} rowHeight={108} headerHeight={44}
         quickFilterText={search} quickFilterParser={parseSearch} quickFilterMatcher={matchSearch}
         onGridReady={event => setApi(event.api)}
         onModelUpdated={event => { setShown(event.api.getDisplayedRowCount()); setFiltered(event.api.isColumnFilterPresent()) }} />

@@ -758,7 +758,7 @@ for (const [mode, active] of Object.entries(operatingProfiles))
     const lookups: Lookup[] = []
     const operators: string[] = []
     let auditGroups: Array<{ area: string; action: string; operations: number }> = []
-    let auditEvents: Array<{ area: string; action: string; at: number }> = []
+    let auditEvents: Array<{ area: string; action: string; actorId: string; at: number }> = []
     const stages: Array<{ name: string; at: number }> = []
     function stage(name: string) {
       stages.push({ name, at: Date.now() })
@@ -1041,7 +1041,7 @@ for (const [mode, active] of Object.entries(operatingProfiles))
         async (db) =>
           (
             await db.query(
-              `select area,action,
+              `select area,action,actor_id as "actorId",
       (extract(epoch from created_at)*1000)::float8 as at
       from audit_operations where actor_id=any($1::text[]) and created_at between to_timestamp($2::float8/1000)
       and to_timestamp($3::float8/1000) and area!='access' order by created_at,id`,
@@ -1052,13 +1052,15 @@ for (const [mode, active] of Object.entries(operatingProfiles))
       const expectedAudit = [
         { operator: 1, area: 'lnk', action: 'changeSystemDocumentDate' },
         { operator: 2, area: 'psto', action: 'changeSystemDocumentDate' },
+        ...(process.env.SCALE_PRE_SCHEME_ACTIVITY === '1' ? [] : [{ operator: 3, area: 'schemes', action: 'saveLineSchemePoints' }]),
         { operator: 4, area: 'welding', action: 'importWeldJoints' },
         { operator: 0, area: 'welding', action: 'updateWeldJoint' },
       ].filter((entry) => active.includes(entry.operator) && entry.operator !== reader)
-      auditGroups = expectedAudit.map(({ area, action }) => ({
+      auditGroups = expectedAudit.map(({ area, action, operator }) => ({
         area,
         action,
-        operations: auditEvents.filter((event) => event.area === area && event.action === action).length,
+        operations: auditEvents.filter((event) => event.area === area && event.action === action &&
+          event.actorId === operators[solo ? 0 : active.indexOf(operator)]).length,
       }))
       expect(auditEvents).toHaveLength(rounds * expectedAudit.length)
       for (const group of auditGroups) expect(group.operations, group.area + ' ' + group.action).toBe(rounds)

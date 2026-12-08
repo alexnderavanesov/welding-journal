@@ -1,3 +1,4 @@
+import { captureGridCopyFeedback } from './grid-copy-feedback'
 import { useEffect, useMemo, useRef, useState } from 'react'
 import type { GridApi, IRowNode } from 'ag-grid-community'
 import { isDocumentHistoryGroupRow, type DocumentHistoryGridRequest, type DocumentHistoryGridResult, type DocumentHistoryGroupRow } from './document-history-grid'
@@ -316,7 +317,9 @@ export function useDocumentGridQuery<T extends Identity>(options: {
         assertCurrent()
         return lines.join('\n')
       })()
+      const flash = captureGridCopyFeedback(current.current.api, new Set(ranges.flatMap(part => part.columns)))
       await writeDeferredTextToClipboard(text)
+      if (requestId === copyGeneration.current) flash()
     } catch (error) {
       if (requestId === copyGeneration.current) {
         // Stop subsequent batches if clipboard permission was refused early.

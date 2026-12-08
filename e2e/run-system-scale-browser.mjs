@@ -9,6 +9,9 @@ import { join, resolve, sep } from 'node:path'
 const [variant, fixtureDirectory, bundlePath, outputDirectory, filter] = process.argv.slice(2)
 assert.match(variant ?? '', /^(pilot|candidate|previous|reference|cold|mixed(?:-(?:candidate|previous|reference|memory-previous))?)$/)
 const mixed = variant.startsWith('mixed')
+// Only an explicitly selected historical bundle may omit scheme saves from its audit.
+const preSchemeActivity = process.env.SCALE_PRE_SCHEME_ACTIVITY === '1'
+if (preSchemeActivity) assert(['mixed-previous', 'mixed-memory-previous', 'mixed-reference'].includes(variant))
 const inspectMixedHeap = mixed && ['inspect retained journal memory', 'trace journal heap after cache expiry'].includes(filter)
 const traceMixedJournal = process.env.SCALE_OPERATOR_TRACE_JOURNAL === '1'
 if (traceMixedJournal) {
@@ -111,6 +114,7 @@ const out = resolve(outputDirectory)
 await mkdir(out,{recursive:true})
 assert.equal((await readdir(out)).length,0,'Choose a new output directory. Playwright clears the output directory at startup.')
 const env = { PATH: process.env.PATH, HOME: process.env.HOME, TMPDIR: tmpdir(), LANG: 'ru_RU.UTF-8',
+  ...(preSchemeActivity ? { SCALE_PRE_SCHEME_ACTIVITY: '1' } : {}),
   ...settings, DATABASE_URL:'postgresql://welding:welding@127.0.0.1:5432/' + owner.name,
   ...(finalMixedPass ? {SCALE_OPERATOR_COMPARISON_PASS:'final'} : {}),
   ...(inspectMixedHeap ? {SCALE_OPERATOR_INSPECT_HEAP:'1'} : {}),

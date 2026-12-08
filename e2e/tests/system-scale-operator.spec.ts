@@ -407,16 +407,17 @@ test('registries: line program, assignments and grouped joints', async ({ page }
     const lines = page.locator('[data-program-grid=lines]')
     await visible(lines.locator('.ag-row'))
     const focused=process.env.AUDIT_SCALE_NESTED_ONLY==='1'
+    const {withE2eDatabase}=await import('../database')
+    const facts=await withE2eDatabase(async db=>(await db.query<{line:string;percent:number}>(
+      'select line,weld_control_percent as percent from line_programs order by project_title,subtitle_code,line,id',
+    )).rows)
+    const full=facts.filter(row=>Number(row.percent)===100)
+    const contextSelector='[data-section-metric=lines] [data-metric-value], span:has(+ nav[aria-label="Страницы линий"])'
+    const counts=(count:number)=>new RegExp(`^(?:${count}|1–30 из ${count} линий)$`)
+    const rowSelector=(first:string)=>`[data-program-grid=lines] .ag-row[row-index="0"] [col-id=line] button[aria-label="Расчёт линии ${first}"]`
+    expect(full.length).toBeGreaterThan(0)
     if(focused) {
-      const {withE2eDatabase}=await import('../database')
-      const facts=await withE2eDatabase(async db=>(await db.query<{line:string;percent:number}>(
-        'select line,weld_control_percent as percent from line_programs order by project_title,subtitle_code,line,id',
-      )).rows)
-      const full=facts.filter(row=>Number(row.percent)===100)
       expect([facts.length,full.length]).toEqual([4823,4821])
-      const contextSelector='[data-section-metric=lines] [data-metric-value], span:has(+ nav[aria-label="Страницы линий"])'
-      const counts=(count:number)=>new RegExp(`^(?:${count}|1–30 из ${count} линий)$`)
-      const rowSelector=(first:string)=>`[data-program-grid=lines] .ag-row[row-index="0"] [col-id=line] button[aria-label="Расчёт линии ${first}"]`
       const entries=[]
       for(let n=0;n<repeats;n++) {
         await button(page,'Все линии').click()
@@ -462,7 +463,8 @@ test('registries: line program, assignments and grouped joints', async ({ page }
       await visible(page.locator(rowSelector(facts[0].line)))
     }
     for (let n = 0; n < (focused?0:repeats); n++) for (const tab of ['100%-ные линии','Процентные линии','Опоры','Все линии']) {
-      const target=tab==='Опоры' ? supportButton : tab==='Процентные линии'
+      const fullTab=tab==='100%-ные линии'
+      const target=fullTab ? rowSelector(full[0].line) : tab==='Опоры' ? supportButton : tab==='Процентные линии'
         ? '[data-program-grid=lines] .ag-row button[aria-label="Расчёт линии AGS-L-00003"]' : undefined
       await measure('program:' + tab + ':' + n, async () => {
         await button(page,tab).click()
@@ -471,7 +473,8 @@ test('registries: line program, assignments and grouped joints', async ({ page }
         if (tab === 'Опоры') await visible(view.getByRole('columnheader',{name:/УЗК · зачтено/}))
         if (tab !== 'Опоры') await visible(view.getByRole('columnheader',{name:/РК\/УЗК · зачтено/}))
         if (target) await visible(page.locator(target))
-      },target ? {selector:target}:undefined)
+        if (fullTab) await page.locator(contextSelector).filter({hasText:counts(full.length)}).first().waitFor({state:'attached'})
+      },target ? {selector:target, ...(fullTab ? {contextText:{selector:contextSelector,pattern:counts(full.length).source}} : {})}:undefined)
     }
     const stamp=button(page,'Клеймо Q000')
     const calculation=button(page,'Расчёт линии AGS-HEAVY-4000-A')

@@ -325,9 +325,10 @@ test('правила: фильтр короткой таблицы не обре
   await expect(grid.locator('.ag-cell[col-id="t"]')).not.toHaveCSS('text-align', 'center')
   await expect.poll(() => common.evaluate(element => {
     const cell = element.getBoundingClientRect()
+    const last = element.closest('.ag-row')!.querySelector('.ag-cell[col-id="u"]')!.getBoundingClientRect()
     const range = document.createRange(); range.selectNodeContents(element.querySelector('.connection-rule-text')!)
     const text = range.getBoundingClientRect()
-    return Math.max(Math.abs(text.x + text.width / 2 - cell.x - cell.width / 2), Math.abs(text.y + text.height / 2 - cell.y - cell.height / 2))
+    return Math.max(Math.abs(text.x + text.width / 2 - (cell.left + last.right) / 2), Math.abs(text.y + text.height / 2 - cell.y - cell.height / 2))
   })).toBeLessThan(2)
   // Once the same columns are in different pinned areas they are separate cells.
   const uHeader = grid.locator('.ag-header-cell[col-id="u"]')
@@ -413,8 +414,9 @@ test('правила С/У/Т и параметры проверки сохра�
   await expect.poll(() => rulesGrid.locator('.connection-rule-cell').evaluateAll(cells => cells.flatMap(cell => {
     const bounds = cell.getBoundingClientRect(), text = cell.querySelector('.connection-rule-text')
     if (!text || !text.textContent?.trim()) return []
+    const labelBounds = cell.querySelector('.connection-rule-shared')?.getBoundingClientRect() ?? bounds
     const range = document.createRange(); range.selectNodeContents(text)
-    return [...range.getClientRects()].some(rect => rect.left < bounds.left - 1 || rect.right > bounds.right + 1 || rect.top < bounds.top - 1 || rect.bottom > bounds.bottom + 1)
+    return [...range.getClientRects()].some(rect => rect.left < labelBounds.left - 1 || rect.right > labelBounds.right + 1 || rect.top < bounds.top - 1 || rect.bottom > bounds.bottom + 1)
       ? [cell.getAttribute('col-id') + ': ' + text.textContent] : []
   }))).toEqual([])
   await page.screenshot({ path: 'outputs/t-op-system-rules-760.png' })
